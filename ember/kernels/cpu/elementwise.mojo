@@ -225,6 +225,78 @@ def formula[
     parallel_vectorize[simd_width_of[dtype]()](size, body)
 
 
+comptime MAP_SLOTS = 16
+"""The length of the address vector and of the scalar vector of `formulas`.
+A SIMD vector needs a power of two, so it is more than the 12 values that the
+`map_` functions with several outputs take."""
+
+comptime OutputsFn[dtype: DType, n: Int, outs: Int] = def[w: Int](
+    Array[SIMD[dtype, w], n]
+) thin -> Array[SIMD[dtype, w], outs]
+"""A function of `n` values with `outs` results: f(values)[k] is the new
+value k.
+
+Parameters:
+    dtype: The element type.
+    n: The number of values.
+    outs: The number of results.
+"""
+
+
+def formulas[
+    dtype: DType,
+    //,
+    n: Int,
+    outs: Int,
+    scalars: Int,
+    f: OutputsFn[dtype, n, outs],
+](
+    addresses: SIMD[DType.int64, MAP_SLOTS],
+    constants: SIMD[dtype, MAP_SLOTS],
+    size: Int,
+):
+    """Write the first `outs` tensors in place, in one loop: value k
+    becomes f(values)[k] for `size` contiguous elements, where value j is
+    element i of a tensor or one scalar.
+
+    Each step loads every value before it stores a result, so a result may
+    depend on the old elements of every output. Three loops of `formula`
+    read and write ten tensors for an AdamW step. This loop reads four and
+    writes three.
+
+    Parameters:
+        dtype: The element type.
+        n: The number of values, at most `MAP_SLOTS`.
+        outs: The number of results. The first `outs` values are tensors.
+        scalars: Bit j is set if value j is the scalar `constants[j]`, and
+            clear if it is read from the memory at `addresses[j]`.
+        f: The function.
+
+    Args:
+        addresses: The address of the first element of each tensor. The
+            outputs do not share memory.
+        constants: The scalars.
+        size: The number of elements.
+    """
+
+    def body[w: Int](i: Int) {imm addresses, imm constants}:
+        var values = Array[SIMD[dtype, w], n](fill=SIMD[dtype, w](0))
+        comptime for j in range(n):
+            comptime if (scalars >> j) & 1 == 1:
+                values[j] = SIMD[dtype, w](constants[j])
+            else:
+                values[j] = MutPointer[Scalar[dtype], MutAnyOrigin](
+                    unsafe_from_address=Int(addresses[j])
+                ).unsafe_load[width=w](i)
+        var results = f[w](values)
+        comptime for k in range(outs):
+            MutPointer[Scalar[dtype], MutAnyOrigin](
+                unsafe_from_address=Int(addresses[k])
+            ).unsafe_store(i, results[k])
+
+    parallel_vectorize[simd_width_of[dtype]()](size, body)
+
+
 @always_inline
 def binary_scalar[
     dtype: DType, //, f: BinaryFn[dtype]

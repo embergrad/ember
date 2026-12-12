@@ -17,6 +17,7 @@ The launch functions queue the kernel on the context's stream and return
 without waiting.
 """
 
+from std.collections import Array
 from std.math import ceildiv
 from std.sys import size_of
 
@@ -24,8 +25,10 @@ from max.gpu import global_idx
 from max.gpu.host import DeviceAttribute, DeviceContext
 
 from ember.kernels.cpu.elementwise import (
+    MAP_SLOTS,
     MAP_VALUES,
     BinaryFn,
+    OutputsFn,
     UnaryFn,
     Values,
     ValuesFn,
@@ -156,6 +159,57 @@ def _formula_kernel[
                         unsafe_from_address=Int(addresses[j])
                     ).unsafe_load(e)
             dst.unsafe_store(e, f[1](values))
+
+
+def _formulas_kernel[
+    dtype: DType,
+    n: Int,
+    outs: Int,
+    scalars: Int,
+    aligned: Bool,
+    f: OutputsFn[dtype, n, outs],
+](
+    addresses: SIMD[DType.int64, MAP_SLOTS],
+    constants: SIMD[dtype, MAP_SLOTS],
+    size: Int64,
+):
+    """Value k = f(values)[k] for the first `outs` values: value j is a
+    scalar if bit j of `scalars` is set, else an element of the tensor at
+    `addresses[j]`. A thread loads all its values before it stores one."""
+    var i = Int(global_idx.x) * _WIDTH[dtype]
+    var count = Int(size)
+    comptime align = _ALIGNED[dtype] if aligned else size_of[dtype]()
+    if i + _WIDTH[dtype] <= count:
+        var values = Array[SIMD[dtype, _WIDTH[dtype]], n](
+            fill=SIMD[dtype, _WIDTH[dtype]](0)
+        )
+        comptime for j in range(n):
+            comptime if (scalars >> j) & 1 == 1:
+                values[j] = SIMD[dtype, _WIDTH[dtype]](constants[j])
+            else:
+                values[j] = GpuPointer[dtype](
+                    unsafe_from_address=Int(addresses[j])
+                ).unsafe_load[width=_WIDTH[dtype], alignment=align](i)
+        var results = f[_WIDTH[dtype]](values)
+        comptime for k in range(outs):
+            GpuPointer[dtype](
+                unsafe_from_address=Int(addresses[k])
+            ).unsafe_store[alignment=align](i, results[k])
+    else:
+        for e in range(i, count):
+            var values = Array[SIMD[dtype, 1], n](fill=Scalar[dtype](0))
+            comptime for j in range(n):
+                comptime if (scalars >> j) & 1 == 1:
+                    values[j] = constants[j]
+                else:
+                    values[j] = GpuPointer[dtype](
+                        unsafe_from_address=Int(addresses[j])
+                    ).unsafe_load(e)
+            var results = f[1](values)
+            comptime for k in range(outs):
+                GpuPointer[dtype](
+                    unsafe_from_address=Int(addresses[k])
+                ).unsafe_store(e, results[k])
 
 
 def _binary_scalar_kernel[
@@ -307,6 +361,68 @@ def formula[
     else:
         ctx.enqueue_function[_formula_kernel[dtype, n, scalars, False, f]](
             dst,
+            addresses,
+            constants,
+            Int64(size),
+            grid_dim=_blocks[dtype](size),
+            block_dim=_BLOCK,
+        )
+
+
+def formulas[
+    dtype: DType,
+    //,
+    n: Int,
+    outs: Int,
+    scalars: Int,
+    f: OutputsFn[dtype, n, outs],
+](
+    ctx: DeviceContext,
+    addresses: SIMD[DType.int64, MAP_SLOTS],
+    constants: SIMD[dtype, MAP_SLOTS],
+    size: Int,
+) raises:
+    """Queue one kernel that writes the first `outs` tensors in place:
+    value k becomes f(values)[k] for `size` contiguous elements, where
+    value j is element i of a tensor or one scalar.
+
+    Parameters:
+        dtype: The element type.
+        n: The number of values, at most `MAP_SLOTS`.
+        outs: The number of results. The first `outs` values are tensors.
+        scalars: Bit j is set if value j is the scalar `constants[j]`, and
+            clear if it is read from the memory at `addresses[j]`.
+        f: The function.
+
+    Args:
+        ctx: The context of the GPU that holds the memory.
+        addresses: The address of the first element of each tensor, and 0
+            for a scalar. The outputs do not share memory.
+        constants: The scalars.
+        size: The number of elements.
+
+    Raises:
+        An error if the launch fails.
+    """
+    if size == 0:
+        return
+    var bits = 0
+    for j in range(n):
+        bits |= Int(addresses[j])
+    if bits % _ALIGNED[dtype] == 0:
+        ctx.enqueue_function[
+            _formulas_kernel[dtype, n, outs, scalars, True, f]
+        ](
+            addresses,
+            constants,
+            Int64(size),
+            grid_dim=_blocks[dtype](size),
+            block_dim=_BLOCK,
+        )
+    else:
+        ctx.enqueue_function[
+            _formulas_kernel[dtype, n, outs, scalars, False, f]
+        ](
             addresses,
             constants,
             Int64(size),

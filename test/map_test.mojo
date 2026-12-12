@@ -409,6 +409,324 @@ def check_map_errors(mut results: TensorTestResults) raises:
         )
 
 
+# --- Formulas with several results. ----------------------------------------
+
+
+def _cross[
+    d: DType, w: Int
+](a: SIMD[d, w], b: SIMD[d, w]) -> Tuple[SIMD[d, w], SIMD[d, w]]:
+    """Each result needs the old element of the other output."""
+    return (b * 2, a + b)
+
+
+def _rotate[
+    d: DType, w: Int
+](a: SIMD[d, w], b: SIMD[d, w], c: SIMD[d, w]) -> Tuple[
+    SIMD[d, w], SIMD[d, w], SIMD[d, w]
+]:
+    return (b, c, a)
+
+
+def _first_moment[
+    d: DType, w: Int
+](m: SIMD[d, w], g: SIMD[d, w], beta1: SIMD[d, w]) -> SIMD[d, w]:
+    return beta1 * m + (1 - beta1) * g
+
+
+def _second_moment[
+    d: DType, w: Int
+](v: SIMD[d, w], g: SIMD[d, w], beta2: SIMD[d, w]) -> SIMD[d, w]:
+    return beta2 * v + (1 - beta2) * g * g
+
+
+def _descend[
+    d: DType, w: Int
+](
+    p: SIMD[d, w],
+    m: SIMD[d, w],
+    v: SIMD[d, w],
+    shrink: SIMD[d, w],
+    step: SIMD[d, w],
+    eps: SIMD[d, w],
+) -> SIMD[d, w]:
+    return shrink * p - step * m / (math.sqrt(v) + eps)
+
+
+def _moments[
+    d: DType, w: Int
+](
+    m: SIMD[d, w],
+    v: SIMD[d, w],
+    g: SIMD[d, w],
+    beta1: SIMD[d, w],
+    beta2: SIMD[d, w],
+) -> Tuple[SIMD[d, w], SIMD[d, w]]:
+    return (
+        _first_moment[d, w](m, g, beta1),
+        _second_moment[d, w](v, g, beta2),
+    )
+
+
+def _adamw[
+    d: DType, w: Int
+](
+    p: SIMD[d, w],
+    m: SIMD[d, w],
+    v: SIMD[d, w],
+    g: SIMD[d, w],
+    beta1: SIMD[d, w],
+    beta2: SIMD[d, w],
+    shrink: SIMD[d, w],
+    step: SIMD[d, w],
+    eps: SIMD[d, w],
+) -> Tuple[SIMD[d, w], SIMD[d, w], SIMD[d, w]]:
+    """An AdamW step: nine values, of which the first three are written."""
+    var m2 = _first_moment[d, w](m, g, beta1)
+    var v2 = _second_moment[d, w](v, g, beta2)
+    return (_descend[d, w](p, m2, v2, shrink, step, eps), m2, v2)
+
+
+def _twelve[
+    d: DType, w: Int
+](
+    a: SIMD[d, w],
+    b: SIMD[d, w],
+    c: SIMD[d, w],
+    e: SIMD[d, w],
+    f: SIMD[d, w],
+    g: SIMD[d, w],
+    h: SIMD[d, w],
+    i: SIMD[d, w],
+    j: SIMD[d, w],
+    k: SIMD[d, w],
+    l: SIMD[d, w],
+    m: SIMD[d, w],
+) -> Tuple[SIMD[d, w], SIMD[d, w]]:
+    """Each value has its own weight, so a value in the wrong place shows."""
+    var low = a + 2 * b + 4 * c + 8 * e + 16 * f + 32 * g
+    var high = h + 2 * i + 4 * j + 8 * k + 16 * l + 32 * m
+    return (low + 64 * high, low - high)
+
+
+def _positive[dtype: DType](n: Int) -> Tensor[dtype]:
+    """Values between 0 and 0.01, as second moments."""
+    var t = Tensor[dtype]([n])
+    t.rand()
+    return t * 0.01
+
+
+def _check_outputs_device[
+    dtype: DType
+](
+    mut results: TensorTestResults,
+    device: Device,
+    name: String,
+    atol: Float64,
+) raises:
+    """`map_` with two and three results on `device`, against each element
+    calculated alone and against one `map_` for each output."""
+    for n in [1, 3, 4, 7, 17, 1001, 70001]:
+        var tag = String(" ", name, " n=", n)
+        var a = _signed[dtype](n)
+        var b = _signed[dtype](n)
+        var c = _signed[dtype](n)
+        # Two values, two results.
+        var cross_a = Tensor[dtype]([n])
+        var cross_b = Tensor[dtype]([n])
+        for i in range(n):
+            cross_a.store(i, b.load(i) * 2)
+            cross_b.store(i, a.load(i) + b.load(i))
+        var x = a.to(device).copy()
+        var y = b.to(device).copy()
+        map_[_cross[dtype, ...]](x, y)
+        results.assert_close(
+            _worst(cross_a, x), 0, "two results, first" + tag, atol=atol
+        )
+        results.assert_close(
+            _worst(cross_b, y), 0, "two results, second" + tag, atol=atol
+        )
+        # Three values, three results: each tensor gets the next one.
+        x = a.to(device).copy()
+        y = b.to(device).copy()
+        var z = c.to(device).copy()
+        map_[_rotate[dtype, ...]](x, y, z)
+        results.assert_close(_worst(b, x), 0, "three results, first" + tag)
+        results.assert_close(_worst(c, y), 0, "three results, second" + tag)
+        results.assert_close(_worst(a, z), 0, "three results, third" + tag)
+        # An AdamW step: one pass against one pass for each tensor, bit for
+        # bit. The scalars are of the element type and Float64.
+        var g = (_signed[dtype](n) * 0.025).to(device)
+        var beta1 = Scalar[dtype](0.9)
+        var beta2 = 0.999
+        var shrink = Scalar[dtype](0.99999)
+        var step = 0.0015
+        var eps = Scalar[dtype](1e-8)
+        var p1 = a.to(device).copy()
+        var m1 = (b * 0.025).to(device).copy()
+        var v1 = _positive[dtype](n).to(device).copy()
+        var p3 = p1.copy()
+        var m3 = m1.copy()
+        var v3 = v1.copy()
+        var m2 = m1.copy()
+        var v2 = v1.copy()
+        for _ in range(2):
+            map_[_adamw[dtype, ...]](
+                p1, m1, v1, g, beta1, beta2, shrink, step, eps
+            )
+            map_[_first_moment[dtype, ...]](m3, g, beta1)
+            map_[_second_moment[dtype, ...]](v3, g, beta2)
+            map_[_descend[dtype, ...]](p3, m3, v3, shrink, step, eps)
+            map_[_moments[dtype, ...]](m2, v2, g, beta1, beta2)
+        results.assert_close(_worst(p3, p1), 0, "AdamW, p" + tag, atol=0)
+        results.assert_close(_worst(m3, m1), 0, "AdamW, m" + tag, atol=0)
+        results.assert_close(_worst(v3, v1), 0, "AdamW, v" + tag, atol=0)
+        results.assert_close(_worst(m3, m2), 0, "moments, m" + tag, atol=0)
+        results.assert_close(_worst(v3, v2), 0, "moments, v" + tag, atol=0)
+        # Twelve values: tensors and scalars in turn.
+        var s1 = Scalar[dtype](0.5)
+        var s2 = 0.25 * Float64(n % 3 + 1)
+        var sum_ = Tensor[dtype]([n])
+        var difference = Tensor[dtype]([n])
+        for i in range(n):
+            var u = a.load(i)
+            var v = b.load(i)
+            var t = c.load(i)
+            var low = (
+                u + 2 * v + 4 * t + 8 * s1 + 16 * u + 32 * Scalar[dtype](s2)
+            )
+            var high = (
+                v + 2 * t + 4 * s1 + 8 * u + 16 * Scalar[dtype](s2) + 32 * v
+            )
+            sum_.store(i, low + 64 * high)
+            difference.store(i, low - high)
+        var da = a.to(device)
+        var db = b.to(device)
+        var dc = c.to(device)
+        x = da.copy()
+        y = db.copy()
+        map_[_twelve[dtype, ...]](x, y, dc, s1, da, s2, db, dc, s1, da, s2, db)
+        results.assert_close(
+            _worst(sum_, x), 0, "twelve values, first" + tag, atol=512 * atol
+        )
+        results.assert_close(
+            _worst(difference, y),
+            0,
+            "twelve values, second" + tag,
+            atol=512 * atol,
+        )
+    # Rows of a slice start one element in: on a GPU, not 16-byte aligned.
+    var wide = Tensor[dtype]([3, 33])
+    wide.rand()
+    var on_device = wide.to(device).copy()
+    var row1 = on_device.slice(0, 1, 1, 32)
+    var row2 = on_device.slice(2, 1, 1, 32)
+    map_[_cross[dtype, ...]](row1, row2)
+    var expected1 = Tensor[dtype]([1, 32])
+    var expected2 = Tensor[dtype]([1, 32])
+    for j in range(32):
+        expected1[0, j] = wide[2, j + 1] * 2
+        expected2[0, j] = wide[0, j + 1] + wide[2, j + 1]
+    results.assert_close(
+        _worst(expected1, on_device.slice(0, 1, 1, 32)),
+        0,
+        String("misaligned views, first ", name),
+        atol=atol,
+    )
+    results.assert_close(
+        _worst(expected2, on_device.slice(2, 1, 1, 32)),
+        0,
+        String("misaligned views, second ", name),
+        atol=atol,
+    )
+    # The row between them is not written.
+    results.assert_close(
+        _worst(wide.slice(1, 0, 1, 33), on_device.slice(1, 0, 1, 33)),
+        0,
+        String("the row between the outputs ", name),
+        atol=0,
+    )
+
+
+def check_map_outputs(mut results: TensorTestResults) raises:
+    print("\nTest: map_ with several results on the CPU")
+    _check_outputs_device[F32](results, Device.cpu(), "float32", 2e-6)
+    _check_outputs_device[F64](results, Device.cpu(), "float64", 1e-14)
+    if gpu_count() == 0:
+        print("\nSkipped: map_ with several results on the GPU (no GPU)")
+        return
+    print("\nTest: map_ with several results on the GPU")
+    _check_outputs_device[F32](
+        results, Device.gpu(), "float32 on the GPU", 2e-6
+    )
+    _check_outputs_device[F64](
+        results, Device.gpu(), "float64 on the GPU", 1e-14
+    )
+
+
+def _raises_cross(mut a: Tensor[F32], mut b: Tensor[F32]) -> Bool:
+    try:
+        map_[_cross[F32, ...]](a, b)
+    except:
+        return True
+    return False
+
+
+def check_map_outputs_errors(mut results: TensorTestResults) raises:
+    print("\nTest: map_ with several results refuses what it cannot run")
+    var a = Tensor[F32]([4, 6])
+    var b = Tensor[F32]([4, 6])
+    var c = Tensor[F32]([6, 4])
+    a.rand()
+    b.rand()
+    c.rand()
+    results.assert_close(
+        Float64(Int(not _raises_cross(a, b))), 1, "two tensors run"
+    )
+    results.assert_close(
+        Float64(Int(_raises_cross(a, c))), 1, "outputs, shapes differ"
+    )
+    var same = a.view()
+    results.assert_close(
+        Float64(Int(_raises_cross(a, same))), 1, "one tensor as two outputs"
+    )
+    # Rows 0 to 2 and rows 1 to 3 of one tensor share two rows.
+    var upper = a.slice(0, 0, 3, 6)
+    var lower = a.slice(1, 0, 3, 6)
+    results.assert_close(
+        Float64(Int(_raises_cross(upper, lower))), 1, "outputs that overlap"
+    )
+    # Rows 0 to 1 and rows 2 to 3 do not.
+    var top = a.slice(0, 0, 2, 6)
+    var bottom = a.slice(2, 0, 2, 6)
+    results.assert_close(
+        Float64(Int(not _raises_cross(top, bottom))),
+        1,
+        "two parts of one tensor run",
+    )
+    var gaps = a.slice(0, 1, 4, 4)
+    var whole = b.slice(0, 0, 4, 4)
+    results.assert_close(
+        Float64(Int(_raises_cross(whole, gaps))),
+        1,
+        "an output that is not contiguous",
+    )
+    var before = a.copy()
+    var raised = False
+    try:
+        map_[_moments[F32, ...]](a, b, c, 0.9, 0.999)
+    except:
+        raised = True
+    results.assert_close(Float64(Int(raised)), 1, "an input, shapes differ")
+    results.assert_close(
+        _worst(before, a), 0, "a refused call writes nothing", atol=0
+    )
+    if gpu_count() > 0:
+        var on_gpu = b.gpu()
+        results.assert_close(
+            Float64(Int(_raises_cross(a, on_gpu))), 1, "outputs on two devices"
+        )
+
+
 def _gradient(device: Device, x: Tensor[F32]) raises -> Tensor[F32]:
     """The gradient of sum(gelu(x)) from the tape, on `device`."""
     var tape = Tape[F32]()
@@ -734,6 +1052,8 @@ def map_test() raises:
     check_map(results)
     check_log(results)
     check_map_errors(results)
+    check_map_outputs(results)
+    check_map_outputs_errors(results)
     check_map_on_tape(results)
     check_map_inputs_on_tape(results)
     check_uniform_gradients(results)

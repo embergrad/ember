@@ -84,6 +84,7 @@ docs-api:
 	@uv run python docs/gen_api.py build/ember.json docs/reference
 	@uv run python docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
 	@uv run python docs/gen_python_api.py python/ember docs/reference/python.md --check
+	@uv run python scripts/gen_map_outputs.py --check
 
 docs: docs-api
 	@uv run --group docs mkdocs build --strict

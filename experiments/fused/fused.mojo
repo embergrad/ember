@@ -109,31 +109,25 @@ def normalize[
     return (x - mean) / sqrt(variance + eps) * gamma + beta
 
 
-def first_moment[
-    w: Int
-](m: SIMD[F32, w], g: SIMD[F32, w], beta1: SIMD[F32, w]) -> SIMD[F32, w]:
-    return beta1 * m + (1 - beta1) * g
-
-
-def second_moment[
-    w: Int
-](v: SIMD[F32, w], g: SIMD[F32, w], beta2: SIMD[F32, w]) -> SIMD[F32, w]:
-    return beta2 * v + (1 - beta2) * g * g
-
-
-def adamw[
+def adamw_step[
     w: Int
 ](
     p: SIMD[F32, w],
     m: SIMD[F32, w],
     v: SIMD[F32, w],
+    g: SIMD[F32, w],
+    beta1: SIMD[F32, w],
+    beta2: SIMD[F32, w],
     shrink: SIMD[F32, w],
     step: SIMD[F32, w],
     eps: SIMD[F32, w],
-) -> SIMD[F32, w]:
-    """The AdamW update of a parameter, with the bias corrections folded
-    into `step` and `eps` and the weight decay into `shrink`."""
-    return shrink * p - step * m / (sqrt(v) + eps)
+) -> Tuple[SIMD[F32, w], SIMD[F32, w], SIMD[F32, w]]:
+    """One AdamW step: the new parameter and both new moments. The bias
+    corrections are folded into `step` and `eps` and the weight decay into
+    `shrink`."""
+    var m2 = beta1 * m + (1 - beta1) * g
+    var v2 = beta2 * v + (1 - beta2) * g * g
+    return (shrink * p - step * m2 / (sqrt(v2) + eps), m2, v2)
 
 
 # --- The cases. ------------------------------------------------------------
@@ -513,9 +507,17 @@ struct AdamW(Case):
         )
 
     def fused(mut self) raises:
-        map_[first_moment](self.m, self.g, self.beta1)
-        map_[second_moment](self.v, self.g, self.beta2)
-        map_[adamw](self.p, self.m, self.v, self.shrink, self.step, self.eps)
+        map_[adamw_step](
+            self.p,
+            self.m,
+            self.v,
+            self.g,
+            self.beta1,
+            self.beta2,
+            self.shrink,
+            self.step,
+            self.eps,
+        )
 
     def result(mut self) raises -> Tensor[F32]:
         self.fused()

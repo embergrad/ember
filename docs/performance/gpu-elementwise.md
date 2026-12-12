@@ -80,10 +80,31 @@ the formula depends on the count. Mojo does not match a parameter whose type dep
 length of an inferred argument list (`cannot be converted`). A list of types also cannot stand
 before the `//` that makes the formula the first parameter.
 
-A formula has one output. An optimizer step that updates three tensors is three kernels. An
-AdamW step for 16,777,216 parameters takes 1.75 ms. One kernel of `torch.compile` writes all
-three and takes 1.28 ms. The in-place calls of `torch.optim` take 3.22 ms. The [fused formulas
+### Several outputs
+
+`map_` also takes a formula with two or three results and writes them into its first two or
+three tensors. The kernel is `_formulas_kernel`. It differs from `_formula_kernel` in two
+points. The formula returns its results as an array. The outputs are the first addresses of
+the address vector, so the kernel has no argument for them. The two vectors have 16 places,
+because a SIMD vector needs a power of two. `map_` takes up to 12 values.
+
+A thread loads all its values before it stores a result. A result can therefore use the old
+elements of every output. For the same reason the outputs must not share memory: `map_`
+compares their address ranges and raises an error.
+
+An AdamW step for 16,777,216 parameters reads four tensors and writes three. As three
+formulas, one for each tensor, it was three kernels that read and wrote ten tensors: 1.75 ms.
+As one formula it takes 1.27 ms. One kernel of `torch.compile` takes 1.28 ms, and the in-place
+calls of `torch.optim` take 3.22 ms. The [fused formulas
 experiment](../experiments/fused.md) has this and seven other formulas.
+
+An optimizer that a user writes as one formula is as fast as a built-in one. The experiment
+compares `Adam.step()` with [Adam as a formula](../experiments/fused.md#an-optimizer-as-a-formula)
+of ten values. On the GPU both take 1.27 ms for 16,777,216 parameters. At 65,536 parameters the
+formula takes 6.4 µs and `Adam.step()` 13.3 µs, because the built-in step is two launches.
+
+`map_` with several results is 21 functions: two or three results, for each count of values
+up to 12. `scripts/gen_map_outputs.py` writes them into `ember/ops/map.mojo`.
 
 ### tanh
 

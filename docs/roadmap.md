@@ -176,9 +176,12 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   thread over all of K. 1024 x 1024 x 1024 of equal elements is off by 1.1e-5, 3 times
   cuBLAS's error. Smaller products with a long K run in
   [slices](performance/gpu-matmul.md#ordered-slices).
-- `map` takes at most eight values and writes one tensor: a step that updates three tensors
-  is three passes. On the tape it takes one to three inputs in Mojo, and up to seven
+- `map` takes at most eight values and writes one tensor. `map_` also writes two or three
+  tensors from one formula of up to 12 values, in Mojo only. On the tape `map` takes one to
+  three inputs in Mojo, and up to seven
   arrays and numbers through `ember.compile` in Python.
+- In a captured step, the scalars of a formula keep the values of the capture. An optimizer
+  that a user writes as a formula cannot change a scalar from step to step there.
 - A formula of `ember.compile` has one output, does not broadcast and contains no
   reduction. Each formula compiles for about 5 s at its first call on a machine.
 - A formula computes the gradient for a parameter into a new tensor and copies it into

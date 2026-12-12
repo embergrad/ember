@@ -29,7 +29,7 @@ function into a `map` formula.
 | Huber loss terms | 2 tensors, 1 scalar | `d² / 2` if `d < delta`, else `delta (d - delta / 2)`, with `d = abs(p - t)` |
 | Focal loss terms | 2 tensors, 1 scalar | `alpha_t (1 - p_t)² ce` from a logit and a target: a sigmoid, an `exp` and a `log` |
 | Normalization | 5 tensors, 1 scalar | `(x - mean) / sqrt(variance + eps) * gamma + beta` |
-| AdamW step | 4 tensors, 5 scalars | Both moments and the parameters, in place: three formulas |
+| AdamW step | 4 tensors, 5 scalars | Both moments and the parameters, in place: one formula with three results |
 | GELU with gradient | 1 tensor | The forward and the backward pass of `sum(gelu(x))` on the tape |
 
 The scalars (`b`, `delta`, `alpha`, `eps`, the learning rate) are variables of the program,
@@ -59,7 +59,10 @@ make fused                                             # all sizes, CPU and GPU
 uv run mojo run -I . -D N=1048576 experiments/fused/fused.mojo
 uv run python experiments/fused/fused_torch.py          # or with the element count
 uv run python experiments/fused/fused_compile.py        # needs the installed package
+uv run mojo build -I . experiments/fused/adam.mojo -o adam && ./adam
 ```
+
+The last line is a second program: [an optimizer as a formula](#an-optimizer-as-a-formula).
 
 Both programs print a table of two numbers. The first is microseconds per call, as the best
 of 8 rounds of about 20 ms after 0.5 s of calls that do not count. The second is the largest
@@ -76,6 +79,11 @@ The tables compare Ember at this commit with PyTorch 2.15, measured on 2026-12-1
 machine has an RTX 5060 Ti and a Ryzen 7 9850X3D (8 cores, 8 threads in both libraries)
 under WSL2. The unit is microseconds per call.
 
+Ember's numbers are from a binary made with `mojo build`. `mojo run` gives lower CPU times
+for loops that use more than one thread. The AdamW step at 1,048,576 elements took 44 µs
+under `mojo run` and 82 µs in the binary. The CPU times at 65,536 and at 16.8 million
+elements were the same in both.
+
 ### GPU
 
 16,777,216 elements (64 MB per tensor):
@@ -89,7 +97,7 @@ under WSL2. The unit is microseconds per call.
 | Huber terms | | 530 | 3,310 | 608 | 530 |
 | Focal terms | | 527 | 9,745 | | 532 |
 | Normalization | 2,847 | 1,013 | 2,854 | | 1,020 |
-| AdamW step | 5,413 | 1,753 | 5,575 | 3,223 | 1,278 |
+| AdamW step | 5,413 | 1,273 | 5,575 | 3,223 | 1,278 |
 | GELU with gradient | | 855 | 10,640 | 859 | |
 
 1,048,576 elements:
@@ -103,7 +111,7 @@ under WSL2. The unit is microseconds per call.
 | Huber terms | | 8.1 | 65.3 | 10.2 | 12.5 |
 | Focal terms | | 9.5 | 236.2 | | 13.6 |
 | Normalization | 44.9 | 12.6 | 60.1 | | 13.9 |
-| AdamW step | 154.1 | 24.3 | 145.0 | 72.2 | 18.8 |
+| AdamW step | 154.1 | 16.6 | 145.0 | 72.2 | 18.8 |
 | GELU with gradient | | 54.3 | 538.0 | 236.9 | |
 
 65,536 elements:
@@ -117,7 +125,7 @@ under WSL2. The unit is microseconds per call.
 | Huber terms | | 6.0 | 52.5 | 7.1 | 12.5 |
 | Focal terms | | 7.1 | 139.0 | | 15.0 |
 | Normalization | 35.5 | 6.8 | 40.0 | | 13.9 |
-| AdamW step | 76.3 | 19.2 | 93.4 | 44.3 | 13.9 |
+| AdamW step | 76.3 | 6.5 | 93.4 | 44.3 | 13.9 |
 | GELU with gradient | | 36.0 | 385.7 | 237.0 | |
 
 What the numbers show:
@@ -132,10 +140,11 @@ What the numbers show:
 - Small tensors are bound by the launch. One call takes about 6 µs in Ember and in
   PyTorch's built-in functions, and 12 µs through `torch.compile`. Times below 20 µs vary
   between runs: SiLU at 65,536 elements measured 6.7, 7.2 and 13.8 µs in three runs.
-- The AdamW step is three kernels in Ember, one for each tensor it updates, since a
-  formula has one output: 1,753 µs. `torch.compile` writes the three tensors from one
-  kernel and reads each input once: 1,278 µs, 27 % less. The in-place calls that
-  `torch.optim.AdamW` makes take 3,223 µs.
+- The AdamW step is one formula with three results. One kernel reads the four tensors
+  once and writes three: 1,273 µs, as the kernel of `torch.compile` (1,278 µs). As three
+  formulas, one for each tensor it updates, the step took 1,753 µs. The in-place calls
+  that `torch.optim.AdamW` makes take 3,223 µs. At 65,536 elements the step is one launch
+  instead of three: 6.5 µs against 19.2 µs.
 - The gradient case is as fast as PyTorch's built-in GELU at the large size. It is 3 to 7
   times faster at the small sizes, where it is four launches. Three runs at 1,048,576
   elements took 54 to 84 µs. Both passes of the formula are one kernel each in both libraries.
@@ -156,7 +165,7 @@ What the numbers show:
 | Huber terms | | 3,079 | 66,756 | 8,911 | 8,804 |
 | Focal terms | | 3,060 | 202,766 | | 11,230 |
 | Normalization | 17,010 | 6,948 | 54,570 | | 12,228 |
-| AdamW step | 38,310 | 8,046 | 115,601 | 25,049 | 25,990 |
+| AdamW step | 38,310 | 6,098 | 115,601 | 25,049 | 25,990 |
 | GELU with gradient | | 2,889 | 191,147 | 20,706 | |
 
 1,048,576 elements:
@@ -170,7 +179,7 @@ What the numbers show:
 | Huber terms | | 72.8 | 1,549.5 | 24.4 | 35.9 |
 | Focal terms | | 244.6 | 6,610.6 | | 280.7 |
 | Normalization | 372.4 | 103.0 | 1,196.7 | | 66.4 |
-| AdamW step | 870.5 | 181.8 | 3,176.3 | 136.5 | 70.0 |
+| AdamW step | 870.5 | 82.4 | 3,176.3 | 136.5 | 70.0 |
 | GELU with gradient | | 220.1 | 2,056.7 | 374.0 | |
 
 65,536 elements:
@@ -184,7 +193,7 @@ What the numbers show:
 | Huber terms | | 3.7 | 97.7 | 5.8 | 7.9 |
 | Focal terms | | 43.8 | 109.9 | | 23.3 |
 | Normalization | 27.7 | 10.8 | 30.5 | | 8.5 |
-| AdamW step | 46.4 | 10.7 | 63.3 | 31.9 | 9.5 |
+| AdamW step | 46.4 | 6.6 | 63.3 | 31.9 | 9.5 |
 | GELU with gradient | | 25.7 | 169.7 | 67.8 | |
 
 What the numbers show:
@@ -194,13 +203,15 @@ What the numbers show:
   fault. `torch.sigmoid(x)` takes 8.4 ms and `torch.sigmoid(x, out=y)` 1.4 ms. Ember asks
   for transparent huge pages for buffers of 2 MiB and more. Thus its new result has 32
   pages instead of 16,384.
-- At 1 million elements, `torch.compile` is up to 2.6 times faster for cheap formulas
-  (Squareplus, Huber, AdamW). One Ember formula takes 59 to 103 µs there, whatever it computes,
+- At 1 million elements, `torch.compile` is up to 2.3 times faster for cheap formulas
+  (Squareplus, Huber). One Ember formula takes 59 to 103 µs there, whatever it computes,
   except the focal terms. The loop runs as 4 tasks, and it costs 5 to 30 µs to wake their
   threads ([no thread pool in Mojo 1.2](../roadmap.md)). PyTorch's pool is already running.
 - At 65,536 elements the loop runs on the calling thread, and `map` is faster than
-  `torch.compile` for five of the eight formulas. The AdamW step and the normalization
-  are 13 % and 27 % slower.
+  `torch.compile` for six of the eight formulas. The normalization is 27 % slower.
+- The time of `torch.compile` for the AdamW step at 1 million elements differs between
+  runs of the program. Four runs gave 70, 77, 1,032 and 1,035 µs. The table has the lowest.
+  The cause is not known.
 - The focal terms are 1.9 times slower than `torch.compile` at 65,536 elements and
   faster from 1 million. The formula computes two `exp` and a `log`, 0.67 ns per element
   on the one thread that a loop of this size gets. With the library's `log` it took
@@ -214,6 +225,37 @@ What the numbers show:
   took 889 µs. `sum`, then a single-threaded float64 loop, took 440 of them. A part of the rest
   went into a tensor of ones as the gradient of the sum. `sum` now adds blocks on all cores
   (29 µs), and its gradient stays one number.
+
+### An optimizer as a formula
+
+`experiments/fused/adam.mojo` compares the built-in `Adam` with the same step as one formula
+with three results. The formula has the operations of the built-in step in the same order.
+The program computes the bias corrections on the host and passes them as scalars:
+
+```mojo
+--8<-- "experiments/fused/adam.mojo:formula"
+```
+
+```mojo
+--8<-- "experiments/fused/adam.mojo:step"
+```
+
+One parameter with a gradient, microseconds per step, from a binary made with `mojo build`:
+
+| Elements | CPU, `Adam.step()` | CPU, formula | GPU, `Adam.step()` | GPU, formula |
+| -------- | -----------------: | -----------: | -----------------: | -----------: |
+| 65,536 | 8.5 | 8.4 | 13.3 | 6.4 |
+| 1,048,576 | 79.0 | 79.2 | 21.1 | 16.2 |
+| 16,777,216 | 6,014 | 5,993 | 1,272 | 1,271 |
+
+- The formula is as fast as the built-in step. Two runs of each cell differed by up to 3 %.
+- On the GPU the built-in step is two launches: a kernel for the step count, then the
+  update. The formula is one. This is the difference at the two small sizes.
+- After three steps the parameters of the two forms differ by at most 6e-8.
+- The built-in `Adam` keeps its step count on the GPU, so it works in a
+  [captured step](../performance/gpu-training.md#step-capture). The scalars of a formula are host values:
+  a captured step keeps those of the capture. A formula whose scalars change at each step,
+  as the bias corrections here, cannot run in a captured step.
 
 ### From Python
 

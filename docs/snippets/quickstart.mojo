@@ -28,6 +28,22 @@ def step[
 
 
 # --8<-- [end:formula]
+# --8<-- [start:formula2]
+def momentum_step[
+    w: Int
+](
+    p: SIMD[F32, w],
+    velocity: SIMD[F32, w],
+    g: SIMD[F32, w],
+    lr: SIMD[F32, w],
+    momentum: SIMD[F32, w],
+) -> Tuple[SIMD[F32, w], SIMD[F32, w]]:
+    """SGD with momentum: the new parameter and the new velocity."""
+    var v2 = momentum * velocity + g
+    return (p - lr * v2, v2)
+
+
+# --8<-- [end:formula2]
 
 
 def main() raises:
@@ -56,6 +72,13 @@ def main() raises:
     map_[gelu](g)  # in place: g = gelu(g)
     print(g.shape(), picked.shape(), stepped.shape())
     # --8<-- [end:map]
+
+    # --8<-- [start:map2]
+    var velocity = Tensor[F32](64, 128)
+    # One pass writes both tensors: stepped and velocity.
+    map_[momentum_step](stepped, velocity, g, lr, 0.9)
+    print(stepped[0, 0], velocity[0, 0])
+    # --8<-- [end:map2]
 
     # --8<-- [start:layer]
     var layer = Linear[F32](128, 10)

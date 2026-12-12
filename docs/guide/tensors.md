@@ -94,6 +94,10 @@ other sizes, the CPU and PyTorch.
   `map`: the compiler rejects that. A learning rate or a threshold comes in as a value, as
   `lr` above. A number that is known when the program is compiled can stand in the formula.
 - `map_` writes the result into its first tensor and makes no new one.
+- A formula for `map_` can have two or three results. It returns them as a tuple, and `map_`
+  writes them into its first two or three tensors in one pass. Such a formula takes up to 12
+  values. The outputs must not share memory. See
+  [A formula with several results](#a-formula-with-several-results).
 - On the tape, `ember.autograd.map` records a formula of one to three inputs together
   with its derivatives: `map[f, df](tape, x)`, `map[f, da, db](tape, a, b)` and
   `map[f, da, db, dc](tape, a, b, c)`. Each derivative is a formula of the same inputs. The
@@ -102,6 +106,30 @@ other sizes, the CPU and PyTorch.
 - From Python, `ember.compile` turns a Python function into such a formula, works out
   its derivatives and compiles both at the first call: see
   [Your own formulas](../getting-started/python.md#your-own-formulas).
+
+### A formula with several results
+
+An optimizer step changes more than one tensor. SGD with momentum writes the parameter and
+the velocity, and Adam writes the parameter and two averages. One `map_` for each tensor
+reads the shared inputs again for each pass. A formula that returns a tuple gives `map_`
+all the results at once:
+
+```mojo
+--8<-- "docs/snippets/quickstart.mojo:formula2"
+```
+
+```mojo
+--8<-- "docs/snippets/quickstart.mojo:map2"
+```
+
+`map_` writes the first result into its first tensor, the second into its second, and so
+on. The other values are inputs: tensors or scalars, as for one result. Each step of the
+loop loads all its values before it stores a result. Thus the new parameter above uses the
+new velocity `v2`, and a result can also use the old elements of every output.
+
+This is how to write your own optimizer at the speed of a built-in one. An Adam step as
+one formula takes the same time as `Adam.step()`: see
+[Several outputs](../performance/gpu-elementwise.md#several-outputs).
 
 The [fused formulas experiment](../experiments/fused.md) times eight formulas, from
 activations to an AdamW step, against PyTorch and `torch.compile`.

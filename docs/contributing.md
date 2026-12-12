@@ -69,6 +69,10 @@ The documentation build checks the docstrings:
 uv run mojo doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
 ```
 
+The Python package follows the same rule. Each exported name of `python/ember` and each
+public method needs a docstring, or `docs/gen_python_api.py --check` stops the build. A method
+that overrides a documented method of its base class, such as `forward`, needs none.
+
 ## Code in the guides
 
 Code examples in the guides come from files in `docs/snippets/`, with
@@ -88,7 +92,22 @@ translate.
 - Use one name for one thing. For example, always "worker", not "worker" and "thread" for
   the same thing.
 - Write paragraphs of six sentences or fewer.
+- Do not use semicolons. Write two sentences.
 - Keep code names, numbers and units exact.
+
+The [asd-ste100 skill](https://github.com/danyuchn/asd-ste100-skill) gives these rules to an
+AI assistant. Its linter, `scripts/ste-lint.py`, finds long sentences, semicolons and the
+passive voice.
+
+## The Python package
+
+`make wheel` builds the wheel. The build copies the `ember/` Mojo library into the Python
+package, next to the bindings in `python/ember/_ext.mojo`. `make test-python` installs
+the wheel into a new environment and runs `test/python/`.
+
+The workflow `.github/workflows/python-package.yml` tests the wheel on Linux x86-64,
+Linux ARM64 and macOS. A tag `v<version>` that matches the version in `pyproject.toml`
+publishes the wheel to PyPI.
 
 ## Releases
 

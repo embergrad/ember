@@ -109,11 +109,10 @@ for images, labels in batches:
 ```
 
 On an RTX 5060 Ti, a step of an MLP (784-128-10, batch 64) takes 0.21 to 0.29 ms eager
-and 0.07 to 0.09 ms captured, against 0.57 ms for PyTorch eager and 0.09 ms for PyTorch
-with a CUDA graph.
+and 0.07 to 0.09 ms captured. PyTorch takes 0.57 ms eager and 0.09 ms with a CUDA graph.
 
 - `ember.Tape("bfloat16")` computes the step in bfloat16 on tensor cores, as
-  `torch.autocast` does; the weights and the optimizer stay float32.
+  `torch.autocast` does. The weights and the optimizer stay float32.
 - `ember.set_float32_matmul_precision("high")` lets float32 products use tensor cores in
   TF32, as in PyTorch.
 
@@ -133,15 +132,15 @@ h = gelu(tape.input(x))         # on a Value: one operation on the tape, CPU or 
 ```
 
 For 1,048,576 elements on the CPU this GELU takes 0.10 ms, against 37 ms for the same
-function in NumPy. The first call of a formula compiles it, about 5 seconds; the result
-is cached for later runs.
+function in NumPy. The first call of a formula compiles it, about 5 seconds. A cache
+keeps the result for later runs.
 
 ## How it works
 
-The package contains the Mojo source of Ember. The first `import ember` compiles it
-for the CPU of your machine, for example with AVX-512 on a recent x86 CPU or NEON on Apple
-silicon, and for its GPU if Mojo finds one. This takes about 10 seconds. Later imports use
-the compiled file from a cache.
+The package contains the Mojo source of Ember. The first `import ember` compiles it for the CPU
+of your machine, for example with AVX-512 on a recent x86 CPU or NEON on Apple silicon. It also
+compiles for the GPU if Mojo finds one. This takes about 10 seconds. Later imports use the
+compiled file from a cache.
 
 The functions read the NumPy arrays in place and write the result into a new array, or into
 the array that `out=` names. There is no copy when the inputs are C-contiguous and have the
@@ -153,8 +152,8 @@ result dtype.
   platforms of the Mojo compiler.
 - Python 3.10 to 3.14.
 - The `mojo` and `max` packages, about 1 GB. pip installs them as dependencies.
-- For the GPU: a GPU that Mojo supports, with its driver. Only an NVIDIA RTX 5060 Ti
-  (Linux under WSL 2) has been tested.
+- For the GPU: a GPU that Mojo supports, with its driver. The only tested GPU is an NVIDIA RTX
+  5060 Ti (Linux under WSL 2).
 
 ## Matrix products
 

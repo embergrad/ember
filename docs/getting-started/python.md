@@ -1,7 +1,8 @@
 # Use Ember from Python
 
 The package `ember-mojo` gives Python programs Ember on NumPy arrays: the matmul, and
-training with layers, a tape for the gradients and optimizers.
+training with layers, a tape for the gradients and optimizers. The
+[Python reference](../reference/python.md) lists every name with its signature.
 
 ```sh
 pip install ember-mojo
@@ -33,10 +34,10 @@ y = ember.matmul_nt(a, w)  # a @ w.T, with no copy of w.T
 - `out=` gives both functions an array for the result: `ember.matmul(a, b, out=c)` writes
   into `c` and returns it. `c` must be a writeable C-contiguous array with the shape and
   the dtype of the result, and must not overlap an operand. A new array of
-  64 MB or more costs more than a thin product that fills it, because its pages are
-  mapped at the first write: `[4096, 64] @ [64, 4096]` takes 2.9 to 4.1 ms into a new
-  array and 1.3 ms into `out=`, and with a 256 MB result 19.4 ms and 8.5 ms. A square
-  product of 2048 is 3 % faster or the same.
+  64 MB or more costs more than a thin product that fills it. The system maps its pages
+  at the first write. `[4096, 64] @ [64, 4096]` takes 2.9 to 4.1 ms into a new
+  array and 1.3 ms into `out=`. With a 256 MB result the times are 19.4 ms and 8.5 ms. A
+  square product of 2048 is 3 % faster or the same.
 
 ## Training
 
@@ -67,41 +68,34 @@ predictions = model(test_images).argmax(axis=1)  # on arrays: no tape
 The training API follows PyTorch, on a tape as in the Mojo library (see
 [How autograd works](../autograd/design.md)). Every Python name wraps a Mojo name of the
 same name, for example `ember.Sequential` wraps `ember.nn.Sequential` and `ember.Tape`
-wraps `ember.autograd.Tape`; the [Python bindings](../python-bindings.md) page lists them.
+wraps `ember.autograd.Tape`. The [Python bindings](../python-bindings.md) page lists them.
 Everything is float32.
 
 | Name | What it is |
 | --- | --- |
-| `Tape(dtype="float32")` | Records the operations of one step; `"bfloat16"` computes it in bfloat16 with float32 parameters, as `torch.autocast`. `input(array)` adds data, `leaf(array)` a value that gets a gradient, `backward(loss)` calculates the gradients, `reset()` clears the tape for the next step. `summary()` and `memory()` describe the step. |
-| `Value` | A tensor on a tape. `x + y`, `x * y`, `x.sum()`, `x.mean()`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`; `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
-| `relu`, `relu_`, `sigmoid`, `tanh`, `linear`, `conv2d`, `max_pool2d` | On a `Value` they are recorded; on an array they run directly and return an array. |
+| `Tape(dtype="float32")` | Records the operations of one step. `"bfloat16"` computes it in bfloat16 with float32 parameters, as `torch.autocast`. `input(array)` adds data, `leaf(array)` a value that gets a gradient, `backward(loss)` calculates the gradients, `reset()` clears the tape for the next step. `summary()` and `memory()` describe the step. |
+| `Value` | A tensor on a tape. `x + y`, `x * y`, `x.sum()`, `x.mean()`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`, `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
+| `relu`, `relu_`, `sigmoid`, `tanh`, `linear`, `conv2d`, `max_pool2d` | The tape records them on a `Value`. On an array they run directly and return an array. |
 | `cross_entropy(logits, labels)`, `mse(prediction, target)` | Losses. On arrays they return a float. |
 | `Linear`, `Conv2d` | Layers with the initialization of the Mojo layers: Xavier-uniform and He-uniform weights, zero biases. `weight` and `bias` are `Parameter`s. |
 | `ReLU`, `Sigmoid`, `Tanh`, `MaxPool2d`, `Flatten`, `Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
-| `Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. |
+| `Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
 | `Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
 | `SGD(params, lr)`, `Adam(params, lr, betas, eps)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |
 | `Tensor(array, device)`, `Tensor.zeros(shape, dtype, device)` | Data on the CPU or a GPU, float32 or int32. `numpy()`, `item()`, `to(device)`, `copy_from(src)`, `shape`, `dtype`, `device`. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
-| `set_float32_matmul_precision(p)`, `get_float32_matmul_precision()` | `"high"` (or `"medium"`) runs float32 matrix products on the GPU in TF32 on tensor cores; `"highest"`, the default, keeps them in float32. As in PyTorch. |
+| `set_float32_matmul_precision(p)`, `get_float32_matmul_precision()` | `"high"` (or `"medium"`) runs float32 matrix products on the GPU in TF32 on tensor cores. `"highest"`, the default, keeps them in float32. As in PyTorch. |
 
 Rules of the tape:
 
 - `tape.input(array)` uses a float32 C-contiguous array without a copy. Do not change it before
   `reset()`.
 - The backward pass frees intermediate values and gradients as soon as nothing needs them. The
-  inputs, leaves, parameters and the loss stay readable; call `retain()` on another value
+  inputs, leaves, parameters and the loss stay readable. Call `retain()` on another value
   before `backward` to read it afterwards.
 - After `reset()`, the values of the step can no longer be used.
 - Parameter gradients add up over steps until `opt.zero_grad()`.
-
-### Speed
-
-The MNIST CNN of [experiments/mnist](../experiments/mnist.md), trained from Python with
-[`experiments/mnist/train_cnn.py`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train_cnn.py),
-takes 3.53 s per epoch. The same model in Mojo takes 3.4 s, so the Python layer
-costs about 4 %. The work is in the Mojo kernels; Python only passes value ids.
 
 ## Training on a GPU
 
@@ -128,33 +122,33 @@ for images, labels in batches:  # float32 [64, 784] and int labels [64]
     tape.reset()
 ```
 
-- Devices are strings: `"cpu"`, `"gpu"` (the first GPU) or `"gpu:N"`; `"cuda"` works too.
+- Devices are strings: `"cpu"`, `"gpu"` (the first GPU) or `"gpu:N"`. `"cuda"` works too.
 - The weights are drawn on the CPU and copied, so `ember.seed(n)` gives the same model on
   both devices.
 - `numpy()`, `item()` and `grad` copy from the GPU and wait for it. `Parameter.assign`,
   `state_dict()` and `load_state_dict()` work on GPU layers.
-- `cross_entropy` and `mse` also take NumPy labels and targets; they are copied to the GPU at
-  each call.
+- `cross_entropy` and `mse` also take NumPy labels and targets. Ember copies them to the
+  GPU at each call.
 - Layers called on a NumPy array still run on the CPU, with a copy of the GPU weights. An
   `ember.Tensor` is not an array: pass it to `tape.input()`.
 - `ember.set_float32_matmul_precision("high")` lets matrix products on the GPU use tensor
-  cores in TF32, as `torch.set_float32_matmul_precision` does: large products take about a
+  cores in TF32, as `torch.set_float32_matmul_precision` does. Large products take about a
   quarter less time, and results differ from float32 by about 1e-4 relative. It also covers
-  the forward pass of convolutions with at least 256 inputs per output (channels x kernel);
-  the other convolution passes are faster in float32 and stay there. A captured step keeps the
+  the forward pass of convolutions with at least 256 inputs per output (channels x kernel).
+  The other convolution passes are faster in float32 and stay there. A captured step keeps the
   precision it was recorded with.
-- `ember.Tape("bfloat16")` computes the step in bfloat16, as `torch.autocast` does: the
-  layers, their gradients and the optimizer stay float32, parameters and inputs are rounded as
-  they enter the tape, products sum in float32, and `numpy()`, `item()` and `grad` return
-  float32. Matrix products run on bfloat16 tensor cores; see
-  [Mixed-precision training](../performance/gpu-kernels.md#mixed-precision-training) for what
+- `ember.Tape("bfloat16")` computes the step in bfloat16, as `torch.autocast` does. The
+  layers, their gradients and the optimizer stay float32. The tape rounds parameters and
+  inputs as they enter it, and products sum in float32. `numpy()`, `item()` and `grad`
+  return float32. Matrix products run on bfloat16 tensor cores. See
+  [Mixed-precision training](../performance/gpu-training.md#mixed-precision-training) for what
   it gains.
 
 ### Capturing the step
 
 Each operation launches GPU kernels, and each launch costs a few microseconds of Python and
 driver time. For small models that takes longer than the kernels. `ember.capture(step)` calls
-`step()` once and records its GPU work instead of running it; `replay()` then runs all of it
+`step()` once and records its GPU work instead of running it. `replay()` then runs all of it
 with one call, without Python:
 
 ```python
@@ -183,7 +177,7 @@ for images, labels in batches:
 Only the GPU work is replayed, not the Python code:
 
 - Inputs and outputs are tensors made before the capture. Fill the inputs with `copy_from`
-  before each replay; copy the loss into an output inside the step.
+  before each replay. Copy the loss into an output inside the step.
 - Shapes, the learning rate and which parameters get gradients are fixed at the capture. A
   last batch of another size needs its own capture, or eager steps.
 - The step cannot copy between the host and the GPU: `numpy()`, `item()` and NumPy inputs
@@ -191,7 +185,7 @@ Only the GPU work is replayed, not the Python code:
 
 Milliseconds per step on an RTX 5060 Ti, with the loss read after each step, best of 3 rounds
 of 300 steps. Times vary by up to 30% between runs. The models are those of
-[Step capture](../performance/gpu-kernels.md#step-capture):
+[Step capture](../performance/gpu-training.md#step-capture):
 
 | Model | Batch | Python eager | Python captured | PyTorch eager | PyTorch CUDA graph |
 | ----- | ----: | -----------: | --------------: | ------------: | -----------------: |
@@ -233,27 +227,28 @@ loss = huber(model(tape.input(x)), targets, 0.5).mean()   # on the tape
 tape.backward(loss)
 ```
 
-- **On arrays** the function returns a new float32 array, or writes into `out=`, which may
-  be one of the inputs. **On Values** it records one operation on the tape, on the device
-  of the Values, and returns a Value. An array beside a Value joins the tape as an input, a
+- On arrays the function returns a new float32 array, or writes into `out=`, which may
+  be one of the inputs. On Values it records one operation on the tape, on the device of
+  the Values, and returns a Value. An array beside a Value joins the tape as an input, a
   `Parameter` as a parameter.
-- **The derivative comes from the formula.** `compile` works it out for each input, and the
+- The derivative comes from the formula. `compile` works it out for each input, and the
   backward pass is one more loop or kernel for each input that needs a gradient. No
   backward function is written.
-- **What a formula can contain:** `+ - * / **`, comparisons, `&`, `|` and `~` between
+- A formula can contain `+ - * / **`, comparisons, `&`, `|` and `~` between
   conditions, `abs`, NumPy's `exp`, `log`, `log1p`, `log2`, `log10`, `sqrt`, `tanh`,
   `maximum`, `minimum`, `where`, `clip`, `square` and `sign`, and `ember.relu`,
   `ember.sigmoid` and `ember.tanh`. It returns one expression of its arguments.
-- **Arguments** are arrays or Values of one shape (there is no broadcasting) and numbers,
+- Arguments are arrays or Values of one shape (there is no broadcasting) and numbers,
   at most seven together. A number, such as `delta` above, is a value of the loop: it can
   change at every call. A string, a bool or `None` selects a formula: each value compiles
   its own.
-- **The function runs once, with placeholders instead of data.** Python's `if` cannot
+- The function runs once, with placeholders instead of data. Python's `if` cannot
   branch on the elements (use `np.where`), and a variable from outside the function is
   fixed at the value it had at the first call.
-- **The first call of a formula compiles it**, about 5 s; a tape of `"bfloat16"` compiles
-  its own form. The result is kept in `~/.cache/ember-mojo/compiled` (or the directory in
-  `EMBER_COMPILE_CACHE`), about 0.5 MB each, and a later process loads it in under 1 ms.
+- The first call of a formula compiles it, about 5 s. A tape of `"bfloat16"` compiles
+  its own form. `compile` keeps the result in `~/.cache/ember-mojo/compiled` (or the
+  directory in `EMBER_COMPILE_CACHE`), about 0.5 MB each. A later process loads it in
+  under 1 ms.
   A new version of the package compiles the formulas again.
 - `fn.source(*args)` returns the Mojo code that a call compiles.
 
@@ -275,27 +270,28 @@ Microseconds per call on arrays, on a Ryzen 7 9850X3D, against the same function
 | Huber terms | 16,777,216 | 53,086 | 6,291 | 2,748 |
 | Focal terms | 16,777,216 | 117,180 | 6,664 | 3,343 |
 
-- NumPy takes 35 ns per element for this GELU, nearly all of it for `x**3`, which it
-  computes with the general power (37 ms for 1,048,576 elements, against 0.13 ms for
+- NumPy takes 35 ns per element for this GELU, nearly all of it for `x**3`. NumPy
+  computes that with the general power (37 ms for 1,048,576 elements, against 0.13 ms for
   `x * x * x`). `compile` writes the products for the exponents 2, 3 and 4, and a square
   root for 0.5.
 - For 16.8 million elements a new result array costs more than the formula: its 64 MB are
   mapped page by page at the first write. `out=` reuses an array.
 - A call on an array of 64 elements takes 4.5 µs.
 
-On a tape, the forward and the backward pass of `gelu(p).sum()` for a parameter `p` take
-33 µs, 315 µs and 5.7 ms on the CPU and 47 µs, 66 µs and 1.23 ms on an RTX 5060 Ti for 65,536, 1,048,576 and 16,777,216
-elements. [The fused formulas experiment](../experiments/fused.md) has the same formulas in
-Mojo and in PyTorch.
+The next numbers are for the forward and the backward pass of `gelu(p).sum()` on a tape, for a
+parameter `p` of 65,536, 1,048,576 and 16,777,216 elements. They take 33 µs, 315 µs and 5.7 ms
+on the CPU, and 47 µs, 66 µs and 1.23 ms on an RTX 5060 Ti. [The fused formulas
+experiment](../experiments/fused.md) has the same formulas in Mojo and in PyTorch.
 
-How it works: the function is called once with objects that record each operation instead
-of computing it. From that expression `compile` writes a Mojo module with the formula and
-its derivatives as [`map`](../guide/tensors.md#a-formula-in-one-pass) formulas, builds it
-with the Mojo compiler that the package depends on, and loads it as a second extension
-module. That module records on the tape of the main extension through the tape's address,
-and it launches through the same GPU context, so a
+How it works: `compile` calls the function once with objects that record each operation
+instead of computing it. From that expression `compile` writes a Mojo module with the
+formula and its derivatives as [`map`](../guide/tensors.md#a-formula-in-one-pass) formulas.
+It builds the module with the Mojo compiler that the package depends on, and loads it as a
+second extension module. That module records on the tape of the main extension through the
+tape's address, and it launches through the same GPU context. Thus a
 [captured step](#capturing-the-step) records a compiled formula as any other operation.
-Both modules are built from the same Mojo sources; the cache key contains a hash of them.
+
+Both modules are built from the same Mojo sources. The cache key contains a hash of them.
 
 ## The first import compiles the kernel
 
@@ -318,7 +314,7 @@ The functions read the NumPy arrays in place. They make a copy of an input only 
 not C-contiguous or does not have the result dtype. The result is a new array, unless
 `out=` names one.
 
-## Speed from Python
+## Speed
 
 Best of 5 runs for square float32 matrices on a Ryzen 7 9850X3D, called from Python:
 
@@ -331,19 +327,17 @@ Best of 5 runs for square float32 matrices on a Ryzen 7 9850X3D, called from Pyt
 
 The cost of the Python call is small compared with the product.
 
+The MNIST CNN of [experiments/mnist](../experiments/mnist.md), trained from Python with
+[`experiments/mnist/train_cnn.py`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train_cnn.py),
+takes 4.0 s per epoch with Ember 0.3.0. The same model in Mojo takes 3.1 s (measured on
+2026-12-12). The work is in the Mojo kernels, and Python only passes value ids. The cause of
+the difference is not known. The
+[experiments table](https://github.com/nico-byte/ember/blob/master/experiments/README.md#results)
+has the times of the other models.
+
 ## Requirements
 
 - Linux (x86-64 or ARM64, glibc 2.34 or later) or macOS on Apple silicon.
 - Python 3.10 to 3.14.
-- For the GPU: a GPU that Mojo supports, with its driver. Only an NVIDIA RTX 5060 Ti
-  (Linux under WSL 2) has been tested.
-
-## How the package is made
-
-`make wheel` builds the wheel. The build copies the `ember/` Mojo library into the Python
-package, next to the bindings in `python/ember/_ext.mojo`. `make test-python` installs
-the wheel into a new environment and runs `test/python/`.
-
-The workflow `.github/workflows/python-package.yml` tests the wheel on Linux x86-64,
-Linux ARM64 and macOS. A tag `v<version>` that matches the version in `pyproject.toml`
-publishes the wheel to PyPI.
+- For the GPU: a GPU that Mojo supports, with its driver. The only tested GPU is an NVIDIA RTX
+  5060 Ti (Linux under WSL 2).

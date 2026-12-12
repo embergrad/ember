@@ -7,8 +7,11 @@ runs one loop, and writes one temporary tensor, for each operator. As a
 [`map`](../guide/tensors.md#a-formula-in-one-pass) call it runs one loop, or one GPU kernel.
 
 [`fused_torch.py`](https://github.com/nico-byte/ember/blob/master/experiments/fused/fused_torch.py)
-times the same formulas in PyTorch: as operators, as the built-in function where PyTorch has
-one, and as the operators through `torch.compile`, which fuses them when the program runs.
+times the same formulas in PyTorch in three forms:
+
+- as operators,
+- as the built-in function, where PyTorch has one,
+- as the operators through `torch.compile`, which fuses them when the program runs.
 
 [`fused_compile.py`](https://github.com/nico-byte/ember/blob/master/experiments/fused/fused_compile.py)
 times four of them from Python: as NumPy operations and through
@@ -58,18 +61,20 @@ uv run python experiments/fused/fused_torch.py          # or with the element co
 uv run python experiments/fused/fused_compile.py        # needs the installed package
 ```
 
-Both programs print a table: microseconds per call, as the best of 8 rounds of about 20 ms
-after 0.5 s of calls that do not count, and the largest error of the fused result against
-the formula in float64 over 4,096 elements. The inputs are random float32 values.
+Both programs print a table of two numbers. The first is microseconds per call, as the best
+of 8 rounds of about 20 ms after 0.5 s of calls that do not count. The second is the largest
+error of the fused result against the formula in float64 over 4,096 elements. The inputs are
+random float32 values.
 
 The warm-up matters on the GPU. While the CPU makes the inputs of a case, the GPU slows
-its clock, and for the first 0.3 s after that a call took up to twice as long: the
+its clock. For the first 0.3 s after that, a call took up to twice as long. The
 normalization measured 2,062 µs with two warm-up rounds and 1,013 µs with 0.5 s.
 
 ## Results
 
-Ember at this commit and PyTorch 2.15 on an RTX 5060 Ti and a Ryzen 7 9850X3D (8 cores, 8
-threads in both libraries) under WSL2, measured on 2026-12-12. Microseconds per call.
+The tables compare Ember at this commit with PyTorch 2.15, measured on 2026-12-12. The
+machine has an RTX 5060 Ti and a Ryzen 7 9850X3D (8 cores, 8 threads in both libraries)
+under WSL2. The unit is microseconds per call.
 
 ### GPU
 
@@ -117,23 +122,23 @@ threads in both libraries) under WSL2, measured on 2026-12-12. Microseconds per 
 
 What the numbers show:
 
-- **A fused formula is bound by memory, whatever it computes.** For 16.8 million elements,
+- A fused formula is bound by memory, whatever it computes. For 16.8 million elements,
   GELU, SiLU, Mish and Squareplus all take 364 µs: one 64 MB read and one write at
   370 GB/s. Two input tensors take 530 µs and five take 1,013 µs. The operators read and
   write memory once per operation, so the focal terms cost PyTorch 9.7 ms.
-- **`map` is as fast as the kernel `torch.compile` generates**, and as PyTorch's built-in
-  functions, within 2 % at the large size. Mojo compiles the formula with the program;
+- `map` is as fast as the kernel `torch.compile` generates, and as PyTorch's built-in
+  functions, within 2 % at the large size. Mojo compiles the formula with the program.
   PyTorch compiles it at the first call.
-- **Small tensors are bound by the launch.** One call takes about 6 µs in Ember and in
+- Small tensors are bound by the launch. One call takes about 6 µs in Ember and in
   PyTorch's built-in functions, and 12 µs through `torch.compile`. Times below 20 µs vary
   between runs: SiLU at 65,536 elements measured 6.7, 7.2 and 13.8 µs in three runs.
-- **The AdamW step is three kernels in Ember**, one for each tensor it updates, since a
+- The AdamW step is three kernels in Ember, one for each tensor it updates, since a
   formula has one output: 1,753 µs. `torch.compile` writes the three tensors from one
   kernel and reads each input once: 1,278 µs, 27 % less. The in-place calls that
   `torch.optim.AdamW` makes take 3,223 µs.
-- **The gradient case is as fast as PyTorch's built-in GELU at the large size** and 3 to 7
-  times faster at the small ones, where it is four launches (54 to 84 µs in three runs at
-  1,048,576 elements). Both passes of the formula are one kernel each in both libraries.
+- The gradient case is as fast as PyTorch's built-in GELU at the large size. It is 3 to 7
+  times faster at the small sizes, where it is four launches. Three runs at 1,048,576
+  elements took 54 to 84 µs. Both passes of the formula are one kernel each in both libraries.
   The gradient of `sum` is one number for all elements: the tape keeps it as a number, and
   the backward formula takes it as a scalar. When `sum` wrote it as a tensor of ones
   (64 MB), which the backward formula then read, the case took 1,295 µs.
@@ -184,32 +189,31 @@ What the numbers show:
 
 What the numbers show:
 
-- **At 16.8 million elements, `map` is 2 to 7 times faster than PyTorch in any form.**
+- At 16.8 million elements, `map` is 2 to 7 times faster than PyTorch in any form.
   PyTorch's time is the new 64 MB result: the first write to each of its pages is a page
   fault. `torch.sigmoid(x)` takes 8.4 ms and `torch.sigmoid(x, out=y)` 1.4 ms. Ember asks
-  for transparent huge pages for buffers of 2 MiB and more, so its new result has 32 pages
-  instead of 16,384.
-- **At 1 million elements, `torch.compile` is up to 2.6 times faster for cheap formulas**
-  (Squareplus, Huber, AdamW). One Ember formula takes 59 to 103 µs there, whatever it
-  computes, except the focal terms: the loop runs as 4 tasks, and starting them costs 5 to
-  30 µs
-  ([no thread pool in Mojo 1.2](../roadmap.md)). PyTorch's pool is already running.
-- **At 65,536 elements the loop runs on the calling thread**, and `map` is faster than
+  for transparent huge pages for buffers of 2 MiB and more. Thus its new result has 32
+  pages instead of 16,384.
+- At 1 million elements, `torch.compile` is up to 2.6 times faster for cheap formulas
+  (Squareplus, Huber, AdamW). One Ember formula takes 59 to 103 µs there, whatever it computes,
+  except the focal terms. The loop runs as 4 tasks, and it costs 5 to 30 µs to wake their
+  threads ([no thread pool in Mojo 1.2](../roadmap.md)). PyTorch's pool is already running.
+- At 65,536 elements the loop runs on the calling thread, and `map` is faster than
   `torch.compile` for five of the eight formulas. The AdamW step and the normalization
   are 13 % and 27 % slower.
-- **The focal terms are 1.9 times slower than `torch.compile` at 65,536 elements** and
+- The focal terms are 1.9 times slower than `torch.compile` at 65,536 elements and
   faster from 1 million. The formula computes two `exp` and a `log`, 0.67 ns per element
   on the one thread that a loop of this size gets. With the library's `log` it took
   51.5 µs at 65,536 elements and 365 µs at 1 million, where that function does not get
-  faster with threads; Ember's own takes 43.8 µs and 245 µs
-  ([measurements](../performance/gpu-kernels.md#log)).
-- **The operator forms of Squareplus, the normalization and AdamW contain `x ** 0.5`**,
+  faster with threads. Ember's own `log` takes 43.8 µs and 245 µs
+  ([measurements](../performance/gpu-elementwise.md#log)).
+- The operator forms of Squareplus, the normalization and AdamW contain `x ** 0.5`,
   which runs the square root. As the general power, 10 ns per element, Squareplus took
   668 µs at 65,536 elements and 33.5 ms at 16.8 million.
-- **The gradient case is 1.7 to 7 times faster than PyTorch's built-in.** At 1 million
-  elements it took 889 µs, 440 of them in `sum`, then a single-threaded float64 loop, and
-  the rest partly in a tensor of ones as the gradient of the sum. `sum` now adds blocks on
-  all cores (29 µs), and its gradient stays one number.
+- The gradient case is 1.7 to 7 times faster than PyTorch's built-in. At 1 million elements it
+  took 889 µs. `sum`, then a single-threaded float64 loop, took 440 of them. A part of the rest
+  went into a tensor of ones as the gradient of the sum. `sum` now adds blocks on all cores
+  (29 µs), and its gradient stays one number.
 
 ### From Python
 
@@ -231,19 +235,20 @@ on float32 arrays, through `ember.compile` with a new result array, and with `ou
 | Huber terms | 16,777,216 | 53,086 | 6,291 | 2,748 |
 | Focal terms | 16,777,216 | 117,180 | 6,664 | 3,343 |
 
-- **`ember.compile` runs the loop that `map` runs in Mojo.** With `out=`, the times at
+- `ember.compile` runs the loop that `map` runs in Mojo. With `out=`, the times at
   16.8 million elements are those of the Mojo table above. At 65,536 elements a call takes
-  5 to 8 µs longer than in Mojo and at 1 million 20 to 28 µs longer; the second difference
-  was not looked into.
-- **A new result array of 64 MB costs more than the formula**: NumPy's allocation is
+  5 to 8 µs longer than in Mojo, and at 1 million 20 to 28 µs longer. The cause of the
+  second difference is not known.
+- A new result array of 64 MB costs more than the formula: NumPy's allocation is
   mapped page by page at the first write.
-- **NumPy's GELU is slow because of `x**3`**, which NumPy 2.5 computes with the general
+- NumPy's GELU is slow because of `x**3`, which NumPy 2.5 computes with the general
   power: 35 ns per element, against 0.13 ns for `x * x * x`. `compile` writes the product.
 
-The forward and the backward pass of `gelu(p).sum()` for a parameter `p` on a tape take
-33 µs, 315 µs and 5.7 ms on the CPU and 47 µs, 66 µs and 1.23 ms on the GPU, for 65,536, 1,048,576 and 16,777,216
-elements. This is more than the Mojo case above, whose input is no parameter: the gradient
-of a parameter is copied into the parameter's buffer.
+The next numbers are for the forward and the backward pass of `gelu(p).sum()` on a tape,
+for a parameter `p` of 65,536, 1,048,576 and 16,777,216 elements. They take 33 µs, 315 µs
+and 5.7 ms on the CPU, and 47 µs, 66 µs and 1.23 ms on the GPU. This is more than the Mojo
+case above, whose input is no parameter: the tape copies the gradient of a parameter into
+the parameter's buffer.
 
 ### Accuracy
 
@@ -254,6 +259,6 @@ The largest error against float64, relative to the larger of 1 and the value:
 | The eight formulas | 0.3e-7 to 4.6e-7 | 0.6e-7 to 3.7e-7 |
 | The GELU gradient | 1.7e-6 to 2.4e-6 | 3.0e-7 to 3.4e-7 (operators) |
 
-The GELU gradient contains `1 - tanh(u)²`, which cancels near 1 and multiplies the error of
-`tanh` (up to 4.8 ulp in Ember, see [the GPU kernels page](../performance/gpu-kernels.md#tanh))
-by up to 10 for inputs near 4.
+The GELU gradient contains `1 - tanh(u)²`, which cancels near 1. For inputs near 4 that
+multiplies the error of `tanh` by up to 10. The error of `tanh` is up to 4.8 ulp in Ember
+(see [the GPU kernels page](../performance/gpu-elementwise.md#tanh)).

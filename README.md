@@ -41,7 +41,7 @@ The first import compiles Ember for your CPU (a few seconds). See
 - `autograd.Tape`: reverse-mode automatic differentiation. The forward pass records each
   operation on a tape, and `tape.backward(loss)` writes the gradients into the parameters.
 - `nn.Linear`, `nn.Conv2d`, `nn.MaxPool2d`, `nn.ReLU` (also in place), `nn.Sigmoid`,
-  `nn.Tanh`, `nn.Flatten`, `nn.Sequential` and the `nn.Module` trait for models; MSE and
+  `nn.Tanh`, `nn.Flatten`, `nn.Sequential` and the `nn.Module` trait for models. MSE and
   cross-entropy losses. `optim.SGD` and `optim.Adam`
   update the parameters from their gradients.
 - The same training API from Python, on NumPy arrays (`pip install ember-mojo`).
@@ -87,7 +87,7 @@ Mean GFLOP/s for square float32 matmuls on a Ryzen 7 9850X3D (Zen 5, 8 cores, AV
 | 2400-4000 |  1585 |             1375 |         1179 |           973 |
 
 A 16384-1024-10 MLP on 128 x 128 NIST SD19 digits trains at 4.1 s per epoch in 1.4 GB with
-Ember, and at 13.4 s in 1.7 GB with PyTorch; a CNN on the same digits at 40 s against 132 s.
+Ember. PyTorch takes 13.4 s and 1.7 GB. A CNN on the same digits trains at 40 s against 132 s.
 [`experiments/`](experiments) has all four models with their results. See [Benchmarks](https://nico-byte.github.io/ember/performance/benchmarks/)
 for the method and a comparison with zentorch, and
 [How the matmul works](https://nico-byte.github.io/ember/performance/matmul-design/)

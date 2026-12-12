@@ -72,7 +72,10 @@ nav:
   - Guide:
       - Tensors: guide/tensors.md
       - Matmul: guide/matmul.md
+      - The GPU: guide/gpu.md
       - Training a network: guide/training.md
+      - A convolutional network: guide/cnn.md
+      - Save and load a model: guide/save-load.md
       - Showing the graph: guide/visualize.md
       - Testing: guide/testing.md
   - Experiments:
@@ -81,13 +84,19 @@ nav:
       - Fused formulas: experiments/fused.md
   - Performance:
       - How the matmul works: performance/matmul-design.md
-      - How the GPU kernels work: performance/gpu-kernels.md
+      - GPU kernels:
+          - How the GPU kernels work: performance/gpu-kernels.md
+          - Elementwise, sums and pooling: performance/gpu-elementwise.md
+          - Matrix product: performance/gpu-matmul.md
+          - Tensor cores: performance/gpu-tensor-cores.md
+          - Convolution: performance/gpu-conv.md
+          - Training: performance/gpu-training.md
+          - Speed against PyTorch: performance/gpu-speed.md
+          - What was tried and not used: performance/gpu-dead-ends.md
       - Benchmarks: performance/benchmarks.md
-      - Tuning: performance/tuning.md
-  - Autograd:
-      - How it works: autograd/design.md
-      - How it was built: autograd/stages.md
+  - Autograd: autograd/design.md
   - Roadmap: roadmap.md
+  - History: history.md
   - API reference:
       - reference/index.md
       - ember.tensor: reference/tensor.md
@@ -96,6 +105,7 @@ nav:
       - ember.nn: reference/nn.md
       - ember.optim: reference/optim.md
       - ember.autograd: reference/autograd.md
+      - "Python: ember": reference/python.md
   - Contributing: contributing.md
   - Bibliography: bibliography.md
   - Changelog: changelog.md

@@ -9,18 +9,18 @@ match) and how fast it is and how much memory it needs.
 | [`mnist/`](mnist) | Handwritten digits, 28 x 28 pixels, 60,000 training and 10,000 test images | An MLP and a CNN |
 | [`sd19/`](sd19) | The same task at 128 x 128 pixels: digits from [NIST Special Database 19](https://www.nist.gov/srd/nist-special-database-19), with no writer in both sets | An MLP and a CNN |
 
-[`fused/`](fused) is not a training run: it times long elementwise formulas (activations,
+[`fused/`](fused) is not a training run. It times long elementwise formulas (activations,
 loss terms, a normalization, an AdamW step) as tensor operators and as one `map` call, in
 Ember and in PyTorch. See [Fused formulas](#fused-formulas) below.
 
 SD19 is there because MNIST's matrices are small. At 28 x 28, starting threads costs about as
-much as the arithmetic; at 128 x 128, the matmul and convolution kernels do the work.
+much as the arithmetic. At 128 x 128, the matmul and convolution kernels do the work.
 
 ## Files
 
 | File | What it does |
 | ---- | ------------ |
-| `download.py` | Downloads the data into `data/<experiment>/` as `uint8` NumPy arrays. SD19 downloads `by_class.zip` (about 1 GB), checks its MD5 sum, inverts the images (bright digits on black, as in MNIST) and samples 60,000 training and 10,000 test digits with seed 42. |
+| `download.py` | Downloads the data into `data/<experiment>/` as `uint8` NumPy arrays. SD19 downloads `by_class.zip` (about 1 GB), checks its MD5 sum and inverts the images (bright digits on black, as in MNIST). Then it samples 60,000 training and 10,000 test digits with seed 42. |
 | `train.mojo` | The MLP, in Mojo with Ember. |
 | `train_cnn.mojo` | The CNN, in Mojo with Ember. |
 | `train_torch.py`, `train_cnn_torch.py` | The same models in PyTorch. |
@@ -32,9 +32,9 @@ much as the arithmetic; at 128 x 128, the matmul and convolution kernels do the 
 All trainers:
 
 - keep the images as bytes and convert and normalize each batch, so the SD19 training set
-  needs 1 GB instead of 3.9 GB as float32;
+  needs 1 GB instead of 3.9 GB as float32,
 - memory-map the image files (`mmap_mode="r"`), so the system can reclaim their pages and a
-  dataset larger than the RAM still trains;
+  dataset larger than the RAM still trains,
 - use plain SGD, seed 42, and print the mean loss, the test accuracy and the time of each
   epoch.
 
@@ -65,9 +65,9 @@ scripts take the epoch count as their first argument.
 | Model | Layers | Batch | Learning rate | Epochs |
 | ----- | ------ | ----: | ------------: | -----: |
 | MNIST MLP | 784-128-10, ReLU | 64 | 0.1 | 5 |
-| MNIST CNN | conv 3x3 1→32, ReLU, pool 2; conv 3x3 32→64, ReLU, pool 2; 3136-128-10 | 64 | 0.05 | 3 |
+| MNIST CNN | conv 3x3 1→32, ReLU, pool 2, then conv 3x3 32→64, ReLU, pool 2, then 3136-128-10 | 64 | 0.05 | 3 |
 | SD19 MLP | 16384-1024-10, ReLU | 128 | 0.01 | 5 |
-| SD19 CNN | conv 3x3 1→16, 16→32, 32→64, each with ReLU and pool 2; 16384-128-10 | 128 | 0.02 | 2 |
+| SD19 CNN | conv 3x3 1→16, 16→32, 32→64, each with ReLU and pool 2, then 16384-128-10 | 128 | 0.02 | 2 |
 
 Both libraries use He-uniform weights for the convolutions, Xavier-uniform weights for the
 linear layers, and zero biases.
@@ -75,9 +75,9 @@ linear layers, and zero biases.
 ## Results
 
 Ember 0.2.1 and PyTorch 2.15 (CPU, 8 threads) on a Ryzen 7 9850X3D (8 cores) under WSL2,
-measured on 2026-12-10. The time is per epoch after the first; the first epoch also reads the
+measured on 2026-12-10. The time is per epoch after the first. The first epoch also reads the
 memory-mapped images from disk. Memory is the peak resident memory of the process, sampled
-every 0.2 s; it includes the pages of the images.
+every 0.2 s. It includes the pages of the images.
 
 | Model | Library | Test accuracy | Time per epoch | Memory |
 | ----- | ------- | ------------: | -------------: | -----: |
@@ -93,24 +93,26 @@ every 0.2 s; it includes the pages of the images.
 
 What the numbers show:
 
-- **The accuracy matches.** The MLPs end within 0.4 points of PyTorch. Started from the same
+- The accuracy matches. The MLPs end within 0.4 points of PyTorch. Started from the same
   weights on the same batches, the SD19 CNN gives the same loss as PyTorch to four digits.
-  Its 0.9-point gap after two epochs comes from the different random initial weights: at
-  this learning rate the first steps spike (a loss of 40 at step 2), and how large the
-  spikes get depends on the draw. This is also why Ember's first-epoch loss is higher
+  Its 0.9-point gap after two epochs comes from the different random initial weights. At
+  this learning rate the first steps spike (a loss of 40 at step 2), and the size of the
+  spikes depends on the draw. This is also why Ember's first-epoch loss is higher
   (0.49 against 0.33).
-- **Ember is faster where the matrices are large.** The SD19 models train 3.3 times faster.
+- Ember is faster where the matrices are large. The SD19 models train 3.3 times faster.
   The kernels are a cache-tuned GEMM and a convolution that splits the batch, and each image,
   across cores.
-- **PyTorch is faster on the MNIST CNN** by 11 %. Its layers are small, so most of the gap is
+- PyTorch is faster on the MNIST CNN by 11 %. Its layers are small, so most of the gap is
   the cost of starting parallel work: Mojo's `parallelize` takes 5 to 30 µs per region. A
   thread pool would fix this, but Mojo 1.2 cannot call a closure from a thread that already
   exists. See the [roadmap](../docs/roadmap.md).
-- **Ember needs less memory**: 0.27 to 0.65 GB less in every model. The PyTorch runtime itself
+- Ember needs less memory: 0.27 to 0.65 GB less in every model. The PyTorch runtime itself
   takes about 0.2 GB. Ember's tape frees each value and gradient after its last use, and
   `relu_` overwrites its input.
-- **From Python**, the MNIST CNN takes 8 % longer per epoch than from Mojo. Every operation
-  of the model crosses from Python into the compiled Mojo extension.
+- From Python, the MNIST CNN takes 8 % longer per epoch than from Mojo in this table. Every
+  operation of the model crosses from Python into the compiled Mojo extension. With Ember
+  0.3.0 on 2026-12-12 the difference was larger: 4.0 s from Python against 3.1 s from Mojo.
+  The cause is not known.
 
 More detail, including where the time of an SD19 step goes, is in the docs:
 [MNIST](../docs/experiments/mnist.md) and [SD19](../docs/experiments/sd19.md).
@@ -126,35 +128,9 @@ uv run python experiments/fused/fused_compile.py        # needs the installed pa
 
 A formula written with tensor operators runs one loop and writes one temporary tensor for
 each operator. `map` compiles the formula into one loop, or one GPU kernel, and takes up to
-eight tensors and run-time scalars. Microseconds per call for 16,777,216 float32 elements
-on an RTX 5060 Ti, measured on 2026-12-12 with PyTorch 2.15:
+eight tensors and run-time scalars. From Python, `ember.compile` turns a function of NumPy
+operations into such a formula, with its derivative: `fused_compile.py` times four of them
+against NumPy.
 
-| Formula | Reads | Ember, operators | Ember, `map` | PyTorch, operators | PyTorch, built-in | `torch.compile` |
-| ------- | ----- | ---------------: | -----------: | -----------------: | ----------------: | --------------: |
-| GELU, tanh form | 1 tensor | 3,778 | 364 | 3,976 | 398 | 399 |
-| SiLU | 1 tensor | 895 | 364 | 973 | 371 | 367 |
-| Mish | 1 tensor | | 364 | 3,072 | 368 | 368 |
-| Squareplus | 1 tensor, 1 scalar | 1,984 | 363 | 2,004 | | 371 |
-| Huber loss terms | 2 tensors, 1 scalar | | 530 | 3,310 | 608 | 530 |
-| Focal loss terms | 2 tensors, 1 scalar | | 527 | 9,745 | | 532 |
-| Normalization | 5 tensors, 1 scalar | 2,847 | 1,013 | 2,854 | | 1,020 |
-| AdamW step, in place | 4 tensors, 5 scalars | 5,413 | 1,753 | 5,575 | 3,223 | 1,278 |
-| GELU with gradient | 1 tensor | | 855 | 10,640 | 859 | |
-
-An empty cell means that the library has no such form: Ember's operators have no `exp`,
-`log`, `abs` or comparison, and PyTorch has no built-in Squareplus.
-
-- **`map` is as fast as the kernel `torch.compile` generates**, without a compiler at run
-  time. Both are bound by memory: 64 MB per tensor at 370 GB/s.
-- **The AdamW step is 37 % slower than `torch.compile`**: a formula has one output, so the
-  step is three kernels, and `torch.compile` writes the three tensors from one.
-- **The gradient case is as fast as PyTorch's built-in GELU**: the gradient of `sum` stays
-  one number, which the backward formula takes as a scalar.
-- **On the CPU**, `map` is 2 to 7 times faster than PyTorch at this size, and up to
-  2.6 times slower than `torch.compile` for cheap formulas at 1 million elements, where the
-  cost to start threads counts.
-- **From Python**, `ember.compile` turns a function of NumPy operations into such a
-  formula, with its derivative: `fused_compile.py` times four of them against NumPy.
-
-The other sizes, the CPU tables and the accuracy are in
-[the docs](../docs/experiments/fused.md).
+The tables for the CPU and the GPU, against PyTorch and `torch.compile`, and the accuracy are
+in [the docs](../docs/experiments/fused.md).

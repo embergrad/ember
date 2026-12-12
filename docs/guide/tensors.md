@@ -2,7 +2,8 @@
 
 `Tensor[dtype]` is an N-dimensional array of one element type, for example
 `Tensor[DType.float32]`. Its elements are in row-major (C) order. The
-[reference](../reference/tensor.md) lists every method.
+[reference](../reference/tensor.md) lists every method. A tensor is in host memory unless you
+move it: [The GPU](gpu.md) shows tensors on a GPU.
 
 ## Create a tensor
 
@@ -35,13 +36,13 @@ offset `i`, which is the row-major index for a contiguous tensor. They do no bou
 ## Memory and views
 
 The memory of a tensor is reference-counted. `t.view()` and `t.slice(i, j, rows, cols)` share
-it without a copy and keep it alive, so a view stays valid after `t` is destroyed, e.g. when a
-function returns a slice of a local tensor. `t.copy()` makes a deep copy.
+it without a copy and keep it alive. Thus a view stays valid after `t` is destroyed, e.g.
+when a function returns a slice of a local tensor. `t.copy()` makes a deep copy.
 
 Kernels take the pointer `t.unsafe_ptr()`. It carries the origin of `t`, so Mojo keeps `t`
 alive while the pointer is used, and it is mutable only if `t` is. It does no bounds check.
 Kernels take pointers of any origin, e.g. `MutPointer[Scalar[dtype], _]`. Two mutable pointers
-to one tensor in one call are an error; use the in-place kernel, e.g. `binary_inplace`.
+to one tensor in one call are an error. Use the in-place kernel, e.g. `binary_inplace`.
 
 `Tensor.unsafe_from_pointer(ptr, layout)` makes a tensor over memory that it does not keep
 alive. Ember uses it inside kernels, for packed buffers and views that only live during the
@@ -73,32 +74,32 @@ into one kernel on a GPU. It reads each input once and writes the result once.
 ```
 
 For 16.8 million float32 elements, GELU takes 0.36 ms with `map` on an RTX 5060 Ti and
-3.76 ms as operators; [the GPU kernels page](../performance/gpu-kernels.md#map) has the
+3.76 ms as operators. [The GPU kernels page](../performance/gpu-elementwise.md#map) has the
 other sizes, the CPU and PyTorch.
 
-- **The formula** takes and returns SIMD vectors of the element type, of any width `w`: the
-  CPU loop calls it with the SIMD width of the machine and with width 1 for the last
-  elements, a GPU thread with 4 elements of float32. It can call other such functions:
-  `tanh`, `sigmoid`, `relu` and `log` from `ember.kernels.cpu.activation`, the functions
-  of `std.math` (`exp`, `log1p`, `sqrt`), and your own. Take `log` from Ember: the
-  library's is off by 40,000 ulp next to 1 on the GPU and does not get faster with threads
-  on the CPU ([measurements](../performance/gpu-kernels.md#log)).
-- **One to eight values.** The first is a tensor. Each of the others is a tensor of the same
-  shape on the same device, or a scalar: a `Scalar` of the element type or a `Float64`.
-  The formula gets a scalar in every lane of a vector. All tensors must be contiguous; `map`
+- The formula takes and returns SIMD vectors of the element type, of any width `w`. The
+  CPU loop calls it with the SIMD width of the machine, and with width 1 for the last
+  elements. A GPU thread calls it with 4 elements of float32. It can call other such
+  functions: `tanh`, `sigmoid`, `relu` and `log` from `ember.kernels.cpu.activation`, the
+  functions of `std.math` (`exp`, `log1p`, `sqrt`), and your own. Take `log` from Ember.
+  The library's `log` is off by 40,000 ulp next to 1 on the GPU and does not get faster
+  with threads on the CPU ([measurements](../performance/gpu-elementwise.md#log)).
+- A formula takes one to eight values. The first is a tensor. Each of the others is a tensor of
+  the same shape on the same device, or a scalar: a `Scalar` of the element type or a `Float64`.
+  The formula gets a scalar in every lane of a vector. All tensors must be contiguous. `map`
   checks this and raises an error, and it does not broadcast. Every count of values runs the
   same loop and the same GPU kernel.
-- **A number that is only known at run time is a scalar argument.** The formula is a
+- A number that is only known at run time is a scalar argument. The formula is a
   compile-time parameter of `map`, so it cannot read a variable of the function that calls
   `map`: the compiler rejects that. A learning rate or a threshold comes in as a value, as
   `lr` above. A number that is known when the program is compiled can stand in the formula.
-- **`map_`** writes the result into its first tensor and makes no new one.
-- **On the tape**, `ember.autograd.map` records a formula of one to three inputs together
+- `map_` writes the result into its first tensor and makes no new one.
+- On the tape, `ember.autograd.map` records a formula of one to three inputs together
   with its derivatives: `map[f, df](tape, x)`, `map[f, da, db](tape, a, b)` and
   `map[f, da, db, dc](tape, a, b, c)`. Each derivative is a formula of the same inputs. The
   backward pass multiplies the gradient by it, one pass for each input that needs a
   gradient.
-- **From Python**, `ember.compile` turns a Python function into such a formula, works out
+- From Python, `ember.compile` turns a Python function into such a formula, works out
   its derivatives and compiles both at the first call: see
   [Your own formulas](../getting-started/python.md#your-own-formulas).
 

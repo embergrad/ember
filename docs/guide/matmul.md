@@ -56,5 +56,8 @@ result can differ from NumPy or PyTorch. The tests accept a relative error of 1e
 ## Speed
 
 Small products run on the calling thread, and large products use all logical cores. The
-[matmul design page](../performance/matmul-design.md) explains how the kernel works. The
-[tuning page](../performance/tuning.md) lists the build flags.
+[matmul design page](../performance/matmul-design.md) explains how the kernel works and
+lists its [build-time defines](../performance/matmul-design.md#build-time-defines).
+
+On a GPU, `matmul` runs on Ember's own kernels, in float32, TF32 or bfloat16.
+[The GPU](gpu.md#matrix-products) shows how.

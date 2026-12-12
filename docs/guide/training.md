@@ -35,6 +35,7 @@ var out = model.forward(batch)       # without a tape
 
 A layer of your own needs a model struct, as above: `Sequential` stores its layers in a
 `Variant`, so it only knows the layers of `ember.nn`.
+[A convolutional network](cnn.md) shows the layers for images.
 
 ## One training step
 
@@ -94,8 +95,8 @@ trains the MLP above on the GPU.
 ```
 
 The weights are drawn on the CPU and copied, so a model starts from the same weights on both
-devices. On the GPU, `cross_entropy` takes the labels as an `int32` tensor on the same device;
-a `List[Int]` works too, but is copied to the GPU at each step.
+devices. On the GPU, `cross_entropy` takes the labels as an `int32` tensor on the same device.
+A `List[Int]` works too, but Ember copies it to the GPU at each step.
 
 ```mojo
 --8<-- "docs/snippets/training_gpu.mojo:eager"
@@ -105,7 +106,7 @@ a `List[Int]` works too, but is copied to the GPU at each step.
 
 Each operation launches one or more GPU kernels, and each launch costs the CPU a few
 microseconds. For a small model those launches take longer than the kernels. `capture` runs the
-host code of a step once and records its GPU work without running it; each `replay()` then
+host code of a step once and records its GPU work without running it. Each `replay()` then
 runs all of it with one call:
 
 ```mojo
@@ -121,16 +122,16 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
 - The step cannot copy to or from the host: `to()`, `cpu()` and `item()` raise an error while
   it records.
 
-On the MNIST MLP, a captured step takes 0.06 to 0.09 ms, against 0.17 ms eager and 0.08 to
-0.12 ms for PyTorch with a CUDA graph. [Step capture](../performance/gpu-kernels.md#step-capture)
+On the MNIST MLP, a captured step takes 0.06 to 0.09 ms, against 0.17 ms eager. PyTorch with
+a CUDA graph takes 0.08 to 0.12 ms. [Step capture](../performance/gpu-training.md#step-capture)
 has the numbers and how it works.
 
 ### In bfloat16
 
 A `Tape[DType.bfloat16]` computes the step in bfloat16 while the model and the optimizer stay
 float32, as `torch.autocast` does. Add each float32 parameter with `param_cast` instead of
-going through the layer, and cast the input; the layers' `__call__` takes a tape of their own
-type, so the network is written with the functions of `ember.autograd`:
+a call of the layer, and cast the input. The `__call__` of a layer takes a tape of the layer's
+type, so write the network with the functions of `ember.autograd`:
 
 ```mojo
 var tape = Tape[DType.bfloat16]()
@@ -143,9 +144,9 @@ tape.backward(loss)  # writes float32 gradients into layer.weight and layer.bias
 opt.step()  # an SGD[DType.float32] or Adam[DType.float32]
 ```
 
-Rounded to 8 bits of mantissa, the losses follow float32 to about 1%. Matrix products run on
-the bfloat16 tensor cores; [Mixed-precision training](../performance/gpu-kernels.md#mixed-precision-training)
-has the speed.
+Rounded to 8 bits of mantissa, the losses follow float32 to about 1%. Matrix products run on the
+bfloat16 tensor cores. [Mixed-precision
+training](../performance/gpu-training.md#mixed-precision-training) has the speed.
 
 ## The training loop
 

@@ -43,7 +43,7 @@ Mean GFLOP/s in each size range:
 - **NumPy with BLIS** used conda-forge BLIS 2.1. That version does not detect Zen 5, so it
   ran with `BLIS_ARCH_TYPE=skx`.
 
-[^zen]: zentorch 2.15, AMD's ZenDNN plugin for PyTorch, with `ZENDNNL_MATMUL_WEIGHT_CACHE=0`. With its default settings, `torch.ops.zentorch.zentorch_mm` and the `torch.compile` backend treat B as a constant weight. They repack B in place and keep it in a cache, with its address as the key. This changes B, and a new tensor at a used address gets wrong results: 5 to 10 of 20 calls with new inputs were wrong in our tests. Thus the numbers in default mode do not give a fair comparison.
+[^zen]: zentorch 2.15, AMD's ZenDNN plugin for PyTorch, with `ZENDNNL_MATMUL_WEIGHT_CACHE=0`. With its default settings, `torch.ops.zentorch.zentorch_mm` and the `torch.compile` backend treat B as a constant weight. They repack B in place and keep it in a cache, with its address as the key. This changes B, and a new tensor at a used address gets wrong results. In our tests, 5 to 10 of 20 calls with new inputs were wrong. Thus the numbers in default mode do not give a fair comparison.
 
 ## Run it yourself
 

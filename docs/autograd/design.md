@@ -1,13 +1,14 @@
 # Autograd: a tape of nodes, run in reverse
 
-!!! info "Status: complete (stages 1 to 6)"
-    `ember.autograd` has the tape core and the first operations: `linear`, `relu`, `sigmoid`,
-    `tanh`, `add` (with a bias broadcast over rows), `mul`, `sum`, `mean`, `reshape`, `mse` and
-    `cross_entropy`. A test compares the output and the gradients of each operation with
-    `torch.autograd`. `Linear` and models with the `Module` trait record on the tape, and the
-    optimizers read the gradients from the parameters. MNIST and SD19 train this way.
-    `summary()`, `write_dot` and `write_json` [show the graph](../guide/visualize.md). The
-    [How autograd was built](stages.md) lists the stages.
+!!! info "Status: complete"
+    `ember.autograd` has the tape core and these operations: `linear`, `conv2d`, `max_pool2d`,
+    `relu`, `sigmoid`, `tanh`, `add` (with a bias broadcast over rows), `mul`, `map`, `sum`,
+    `mean`, `reshape`, `mse` and `cross_entropy`. A test compares the output and the gradients
+    of each operation with `torch.autograd`. The layers and models with the `Module` trait
+    record on the tape, and the optimizers read the gradients from the parameters. MNIST and
+    SD19 train this way. `summary()`, `write_dot` and `write_json`
+    [show the graph](../guide/visualize.md). The
+    [history](../history.md#autograd-in-six-stages) lists the six stages of the work.
 
 The forward pass records each operation as a small node on a flat tape. Each node holds a
 pointer to its own backward function. The `backward()` function runs the nodes in reverse
@@ -97,42 +98,24 @@ graph.
 
 ## Theory
 
-Backpropagation applies the chain rule in reverse over a recorded program.
-
-### The computation graph
-
-A model is a composition of simple operations. Write down the operations in the order that
-they ran. The result is a directed acyclic graph. In this graph, the operations are nodes and
-the values are edges. This list form has the name Wengert list
+Backpropagation applies the chain rule in reverse over a recorded program. The record is the
+list of the operations in the order that they ran, a Wengert list
 ([Wengert, 1964](../bibliography.md#wengert-1964)). A tape stores this list.
 
-### Forward mode and reverse mode
-
-You can apply the chain rule in two directions. Forward mode calculates a derivative together
-with each value. One forward-mode pass gives the derivative with respect to one input.
-
 Reverse mode first runs the program. Then one backward pass moves the derivative of one output
-back to all inputs ([Linnainmaa, 1976](../bibliography.md#linnainmaa-1976)).
-[Rumelhart, Hinton and Williams (1986)](../bibliography.md#rumelhart-1986) made this method
-popular for neural networks.
-
-Training needs the gradient of one scalar loss with respect to all parameters. The SD19
-network has 16,788,490 parameters. Thus forward mode would need 16.8 million passes for each
-step. Reverse mode needs one pass.
-
-The backward pass costs a small constant multiple of the forward pass. Sources usually give a
-limit of 3 to 5 times. This is the cheap-gradient principle
-([Baur and Strassen, 1983](../bibliography.md#baur-1983);
+back to all inputs ([Linnainmaa, 1976](../bibliography.md#linnainmaa-1976),
+[Rumelhart, Hinton and Williams, 1986](../bibliography.md#rumelhart-1986)). Forward mode gives
+the derivative with respect to one input for each pass. The SD19 network has 16,788,490
+parameters, so forward mode would need 16.8 million passes for each step. The backward pass
+costs a small constant multiple of the forward pass. Sources usually give a limit of 3 to 5
+times ([Baur and Strassen, 1983](../bibliography.md#baur-1983),
 [Griewank and Walther, 2008](../bibliography.md#griewank-2008)).
-
-### Vector-Jacobian products, not Jacobians
 
 Each operation must answer one question. Given the gradient *v* of the loss with respect to
 its output, what is the gradient with respect to its inputs? The answer is *v*ᵀ*J*, a
-vector-Jacobian product (VJP).
-
-The backward pass never makes the full Jacobian *J*. For the first linear layer, *J* would
-have 128·1024 × 1024·16384 ≈ 2.2·10¹² entries. Its VJP is only two matmuls.
+vector-Jacobian product (VJP). The backward pass never makes the full Jacobian *J*. For the
+first linear layer, *J* would have 128·1024 × 1024·16384 ≈ 2.2·10¹² entries. Its VJP is only
+two matmuls.
 
 ### Three rules make the method correct for all graphs
 
@@ -174,21 +157,21 @@ pass uses this to free memory, as PyTorch frees its saved tensors:
   value.
 
 `ag.relu_(tape, x)` overwrites `x` in place, as `torch.relu_`, so a convolution and its ReLU
-hold one tensor instead of two. It frees `x`, and it raises an error if `x` is an input, a
-leaf, a parameter, retained, not contiguous, or kept by a recorded backward function: then
-overwriting it would change a value that the backward pass reads.
+hold one tensor instead of two. It frees `x`. It raises an error if `x` is an input, a
+leaf, a parameter, retained, not contiguous, or kept by a recorded backward function. In
+those cases a write to `x` would change a value that the backward pass reads.
 
-The backward pass also reuses gradient memory. The gradient of a node's output is freed after
-the node, so an elementwise backward function (ReLU, sigmoid, tanh, add, reshape) takes it with
-`tape.take_grad(y)`, writes its result there and passes it on. `take_grad` gives a copy instead
-if the output is retained or another tensor shares the memory. For the same reason,
+The backward pass also reuses gradient memory. The tape frees the gradient of a node's output
+after the node. Thus an elementwise backward function (ReLU, sigmoid, tanh, add, reshape) takes
+it with `tape.take_grad(y)`, writes its result there and passes it on. `take_grad` gives a copy
+instead if the output is retained or another tensor shares the memory. For the same reason,
 `accumulate` adds into a gradient in place only if no other tensor shares its memory.
 
-Thus a backward function must read only the values that it keeps. For the SD19 CNN at batch
-128, the tape held 1.09 GB at the end of the backward pass before freeing: 545 MB of values
-and 545 MB of gradients. With freeing, `relu_` and gradient reuse, the peak is 335 MB. It is
-in the backward pass of the last pooling layer, whose input gradient is four times the size
-of its output gradient.
+Thus a backward function must read only the values that it keeps. Before freeing, the tape held
+1.09 GB at the end of the backward pass for the SD19 CNN at batch 128. That was 545 MB of values
+and 545 MB of gradients. With freeing, `relu_` and gradient reuse, the peak is 335 MB. It is in
+the backward pass of the last pooling layer, whose input gradient is four times the size of its
+output gradient.
 
 ### Backward rules for the first operations
 
@@ -206,29 +189,11 @@ of its output gradient.
 ## How PyTorch does it
 
 PyTorch makes a linked graph while the code runs
-([Paszke et al., 2017](../bibliography.md#paszke-2017);
-[PyTorch source](../bibliography.md#pytorch-src)).
-
-- **Recording.** Each operation on a tensor that requires gradients makes a C++ `Node`, for
-  example `AddmmBackward0` for a linear layer. The output tensor points to this node through
-  `grad_fn`. The node points to the nodes of its inputs through `next_functions`. Each
-  parameter has an `AccumulateGrad` node, which writes into `.grad`.
-- **Saved tensors.** PyTorch keeps the inputs that the backward pass needs as
-  `SavedVariable` objects. Each tensor has a version counter. If code changes a saved tensor
-  in place, PyTorch raises an error. Without this check, the gradient could be wrong without a
-  warning.
-- **The engine.** `backward()` first counts the dependencies of each node, starting from the
-  loss. Then it runs the nodes from a ready queue, in the order of their creation sequence
-  numbers. CPU work runs on the thread that calls `backward()`. Each accelerator has its own
-  worker thread.
-- **Lifetime.** PyTorch frees the graph after the backward pass, unless you set
-  `retain_graph=True`. With `create_graph=True`, PyTorch also records the backward pass. This
-  gives higher-order derivatives.
-- **No recording.** `torch.no_grad()` and `inference_mode()` stop the recording. Hooks can
-  read or change gradients on tensors and modules.
-- **Compilation.** `torch.compile` uses AOTAutograd to trace the forward pass and the backward
-  pass together into one static graph. AOTAutograd decides which activations to keep and which
-  to calculate again. Then Inductor fuses operations in both graphs.
+([Paszke et al., 2017](../bibliography.md#paszke-2017),
+[PyTorch source](../bibliography.md#pytorch-src)). Each operation on a tensor that requires
+gradients makes a C++ node, and the output tensor points to this node. `backward()` counts
+the dependencies of each node and runs the nodes from a ready queue. The
+[table below](#ember-tape-and-pytorch-eager-autograd) compares the two systems item by item.
 
 <figure class="ember-figure">
 <div class="ember-scroll">
@@ -260,11 +225,11 @@ function calls `tape.record(...)`. The backward function calls `tape.accumulate(
 feature never changes the core.
 
 <div class="ember-layers" markdown>
-<div><b>Training tools</b> Optimizers (SGD, momentum, Adam) that update the parameter list of a model. Learning-rate schedules. Gradient tests against torch.autograd.</div>
-<div><b>Modules</b> Linear, Sequential, activations as modules, and later Conv2d and LayerNorm. Modules contain only operations. Each module gives a list of its parameters.</div>
-<div><b>Operations</b> One file for each operation. Its forward function calculates and records. Its backward function accumulates. First set: linear, relu, add, mul, sigmoid, tanh, softmax_cross_entropy, mse, sum, mean, reshape.</div>
-<div class="core"><b>Tape core</b> Value storage by id, parameter leaves, gradient buffers, needs_grad flags, the node list, the backward pass, buffer reuse between steps, summary and Graphviz output.</div>
-<div><b>Kernels</b> Tensor, matmul (NN, NT, TN, and addition into C), elementwise operations and reductions on all cores. Kernels contain no autograd logic.</div>
+<div><b>Training tools</b> Optimizers (SGD, Adam) that update the parameter list of a model. Gradient tests against torch.autograd.</div>
+<div><b>Modules</b> Linear, Conv2d, MaxPool2d, Flatten, Sequential and activations as modules. Modules contain only operations. Each module gives a list of its parameters.</div>
+<div><b>Operations</b> A file for each operation. Its forward function calculates and records. Its backward function accumulates. The operations: linear, conv2d, max_pool2d, relu, add, mul, sigmoid, tanh, map, cross_entropy, mse, sum, mean, reshape.</div>
+<div class="core"><b>Tape core</b> Value storage by id, parameter leaves, gradient buffers, needs_grad flags, the node list, the backward pass, freeing during the backward pass. Summary and Graphviz output.</div>
+<div><b>Kernels</b> Tensor, matmul (NN, NT, TN, and addition into C), convolution, elementwise operations and reductions, for the CPU and for the GPU. Kernels contain no autograd logic.</div>
 </div>
 
 ### Rules that the core enforces
@@ -279,7 +244,7 @@ feature never changes the core.
    without a special case.
 4. The first gradient that reaches a value becomes its gradient without a copy. Later
    gradients add to it. Thus no gradient buffer needs zeros first. A backward function can
-   also write into `tape.grad_buffer(v)` itself; `linear` does this for the weight gradient.
+   also write into `tape.grad_buffer(v)` itself. `linear` does this for the weight gradient.
 5. Each operation has a test that compares its gradients with `torch.autograd`.
 
 ### The core types
@@ -339,29 +304,9 @@ def _relu_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
 The forward function uses the eager operation from `ember.ops`. Thus the autograd version
 and the eager version share their kernels.
 
-### Usage
+### Parameters and gradient buffers
 
-```mojo
-struct MLP(Module):
-    comptime dtype = F32
-    var fc1: Linear[F32]
-    var fc2: Linear[F32]
-
-    def __call__(self, mut tape: Tape[F32], x: Value) raises -> Value:
-        return self.fc2(tape, relu(tape, self.fc1(tape, x)))
-
-    def parameters(self) -> List[ParamRef[F32]]: ...
-
-var tape = Tape[F32]()
-var opt = Adam[F32](model.parameters(), lr=1e-3)
-for step in range(steps):
-    opt.zero_grad()
-    var x = tape.input(batch_x.view())    # needs_grad = False
-    var loss = cross_entropy(tape, model(tape, x), labels)
-    tape.backward(loss)
-    opt.step()                     # reads param.grad through each ParamRef
-    tape.reset()
-```
+[Training a network](../guide/training.md) shows a model and a complete training step.
 
 `Parameter` holds a value, a gradient buffer and a flag that says whether the buffer holds a
 gradient. The flag is in its own small allocation, so a `ParamRef` stays valid when the layer
@@ -380,23 +325,11 @@ a parameter's buffer.
 
 ### Show the graph
 
-`tape.summary()` prints one row for each node: the operation, the names of its inputs, its
-output and the values that its backward function keeps. Each operation names these values
-when it records (`keeps=` and `keep_output=`). The last line gives the totals. This is the
-output for the SD19 network:
-
-```text
-#  op             inputs                   output            keeps
-0  linear         x, fc1.weight, fc1.bias  %3 [128, 1024]    x, fc1.weight
-1  relu           %3                       h [128, 1024]     h
-2  linear         h, fc2.weight, fc2.bias  logits [128, 10]  h, fc2.weight
-3  cross_entropy  logits                   loss []           d_cross_entropy
-parameters 16,788,490 | kept 8.9 MB | grads 68.2 MB
-```
-
-`tape.write_dot(path)` writes a Graphviz file, and `tape.write_json(path)` writes a file for
-the viewer in the [guide](../guide/visualize.md), which draws any recorded model in the
-browser.
+`tape.summary()` prints one row for each node: the operation, its inputs, its output and the
+values that its backward function keeps. Each operation names these values when it records
+(`keeps=` and `keep_output=`). `tape.write_dot(path)` and `tape.write_json(path)`
+write files for Graphviz and for the viewer. [Showing the graph](../guide/visualize.md) has the
+output for the SD19 network.
 
 ### How Mojo affects the design
 
@@ -415,7 +348,7 @@ browser.
   variables before you call `tape.grad` or `tape.accumulate`. A field of the node can not
   be an argument of a call on the same tape.
 - Mojo destroys a value after its last use. Tensor memory is reference-counted, so views on
-  the tape keep their memory alive, and `t.unsafe_ptr()` carries the origin of `t`, so Mojo
+  the tape keep their memory alive. `t.unsafe_ptr()` carries the origin of `t`, so Mojo
   keeps `t` alive while a kernel uses the pointer. Before this, the tests found a bug in
   `accumulate`, where a tensor was freed before the kernel that read it.
 
@@ -423,8 +356,8 @@ browser.
 
 `sum` and `mean` give every element of their input the same gradient. The backward
 function of `sum` used to write it as a tensor (`full_by`), which the next backward
-function read: 64 MB each way for 16.8 million float32 elements, more than the formula
-between them.
+function read. That is 64 MB each way for 16.8 million float32 elements, more than the
+formula between them.
 
 The tape can hold such a gradient as one Float64. `Tape.accumulate_uniform(v, value)` stores
 it, and two such gradients for one value add up as numbers.
@@ -440,18 +373,18 @@ it, and two such gradients for one value add up as numbers.
 - `sum` needs the gradient of its own output as a number on the host. `Tape.host_grad`
   gives it when it is a uniform gradient, the 1 that `backward(loss)` starts from, or a
   gradient in host memory. A gradient on a GPU that is not the loss's stays there, and
-  `full_by` writes the tensor as before: reading it would wait for the GPU and cannot be
+  `full_by` writes the tensor as before. To read it would wait for the GPU and cannot be
   part of a captured step.
 
 `sum(gelu(x))`, forward and backward for 16.8 million elements on the GPU, takes 855 µs
-with it and took 1,295 µs before; PyTorch takes 859 µs.
+with it and took 1,295 µs before. PyTorch takes 859 µs.
 
 ### Extension points
 
 | To add             | Write                                                                                          |
 | ------------------ | ---------------------------------------------------------------------------------------------- |
 | A new operation    | One file: a forward function that records, a backward function that accumulates, and a gradient test. |
-| A new activation   | No file: `map[f, df](tape, x)` with the formula and its derivative, as functions of SIMD vectors; two and three inputs take one derivative each. Both passes run in one loop or one GPU kernel. From Python, `ember.compile` writes both from a Python function. |
+| A new activation   | No file: `map[f, df](tape, x)` with the formula and its derivative, as functions of SIMD vectors. Two and three inputs take one derivative each. Both passes run in one loop or one GPU kernel. From Python, `ember.compile` writes both from a Python function. |
 | A new layer        | A Module struct that uses operations and gives a list of its parameters.                       |
 | A new loss         | An operation with a scalar output. Use a fused form where it is faster.                        |
 | A new optimizer    | A struct that conforms to `Optimizer`. It keeps its own state, for example the Adam moments, and adds its update loop to `kernels/cpu/optim.mojo`. |
@@ -464,14 +397,14 @@ with it and took 1,295 µs before; PyTorch takes 859 µs.
 | Graph storage              | Heap nodes, connected by pointers, with reference counts       | One array of nodes. Nodes identify values by id.                      |
 | Backward dispatch          | A virtual `apply()` for each node class                        | A function pointer in each node                                       |
 | Execution order            | Dependency counts and a ready queue                            | Reverse recording order                                               |
-| Memory between steps       | An allocator cache. PyTorch makes and frees the graph at each step. | A tape reset keeps value and gradient buffers for the next step. |
+| Memory between steps       | An allocator cache. PyTorch makes and frees the graph at each step. | A tape reset frees the values and gradients. Mojo's allocator reuses the memory. |
 | Skipped gradients          | requires_grad propagation                                      | needs_grad propagation, the same method                               |
 | In-place safety            | Version counters raise an error                                | Rule: a recorded value does not change until the step ends            |
 | Freeing in backward        | Saved tensors and gradients go when the graph is freed          | Each value and gradient goes after the last node that reads it        |
 | Higher-order derivatives   | Yes, with `create_graph`                                       | Not planned                                                           |
-| Hooks                      | Tensor hooks and module hooks                                  | Later, as an optional callback for each node                          |
-| Fusion and memory planning | Through `torch.compile` and AOTAutograd                        | Fused operations, written by hand, and `map` for a formula of the user, fused by the Mojo compiler. Buffer reuse works because the shapes do not change. |
-| Devices                    | CPU and accelerators, one thread for each device               | CPU                                                                   |
+| Hooks                      | Tensor hooks and module hooks                                  | Not planned                                                           |
+| Fusion and memory planning | Through `torch.compile` and AOTAutograd                        | Fused operations, written by hand, and `map` for a formula of the user, fused by the Mojo compiler. |
+| Devices                    | CPU and accelerators, one thread for each device               | CPU and GPU. Each backward function dispatches on the device of its tensors. |
 
 The two systems use the same algorithm. The tape does not support higher-order derivatives or
 in-place changes. In exchange, it does no allocation for each operation, and its backward pass

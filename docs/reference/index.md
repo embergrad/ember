@@ -1,17 +1,21 @@
 # API reference
 
-These pages come from the docstrings in the source. The documentation build runs
-`mojo doc` and then [`docs/gen_api.py`](https://github.com/nico-byte/ember/blob/master/docs/gen_api.py).
+These pages come from the docstrings in the source. For the Mojo packages, the documentation
+build runs `mojo doc` and then
+[`docs/gen_api.py`](https://github.com/nico-byte/ember/blob/master/docs/gen_api.py). For the
+Python package, it runs
+[`docs/gen_python_api.py`](https://github.com/nico-byte/ember/blob/master/docs/gen_python_api.py).
 To change a page, change the docstring.
 
 | Package                      | Contents                                                       |
 | ---------------------------- | -------------------------------------------------------------- |
-| [`ember.tensor`](tensor.md)  | `Tensor`, `TensorLayout`.                                      |
+| [`ember.tensor`](tensor.md)  | `Tensor`, `TensorLayout`, `Device`, `gpu_count`, `capture`, `StepGraph`. |
 | [`ember.interop`](interop.md) | `from_numpy`, `numpy_view`: tensors from NumPy arrays.        |
-| [`ember.ops`](ops.md)        | `matmul`, `matmul_nt`, `matmul_tn`, the `_into` forms, `relu`, `relu_backward`, `sigmoid`, `tanh`. |
-| [`ember.nn`](nn.md)          | `Linear`, `Module`, `Parameter`, `ParamRef`, `cross_entropy`.  |
+| [`ember.ops`](ops.md)        | `matmul`, `matmul_nt`, `matmul_tn`, the `_into` forms, `conv2d`, `max_pool2d`, `map`, `map_`, `sum`, `sum_rows`, `gather_rows`, `relu`, `sigmoid`, `tanh`, `set_float32_matmul_precision`. |
+| [`ember.nn`](nn.md)          | `Linear`, `Conv2d`, `MaxPool2d`, `Flatten`, `ReLU`, `Sigmoid`, `Tanh`, `Sequential`, `Module`, `Parameter`, `ParamRef`, `cross_entropy`, `seed`. |
 | [`ember.optim`](optim.md)    | `Optimizer`, `SGD`, `Adam`.                                    |
-| [`ember.autograd`](autograd.md) | `Tape` and the operations on it: `linear`, `relu`, `sigmoid`, `tanh`, `add`, `mul`, `sum`, `mean`, `reshape`, `mse`, `cross_entropy`. In progress. |
+| [`ember.autograd`](autograd.md) | `Tape`, `Value` and the operations on a tape: `linear`, `conv2d`, `max_pool2d`, `relu`, `relu_`, `sigmoid`, `tanh`, `add`, `mul`, `map`, `sum`, `mean`, `reshape`, `mse`, `cross_entropy`. |
+| [Python: `ember`](python.md) | Every name of the Python package `ember-mojo`, with its signature. |
 
 The package `ember` exports the most used names. You can write
 `from ember import Tensor, matmul, matmul_nt, relu, relu_backward`. Layers and losses
@@ -19,5 +23,5 @@ come from `ember.nn`, the optimizer from `ember.optim`.
 
 Names that start with an underscore are internal. They are not on these pages, and they can
 change at any time. The same holds for the package `ember.kernels`, which has the compute
-kernels that `ember.ops` calls; [How the matmul works](../performance/matmul-design.md)
+kernels that `ember.ops` calls. [How the matmul works](../performance/matmul-design.md)
 describes them.

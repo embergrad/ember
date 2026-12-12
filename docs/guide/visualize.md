@@ -23,7 +23,7 @@ names any other value. A value without a name shows as `%` and its id, e.g. `%3`
 parameters 16,788,490 | kept 8.9 MB | grads 68.2 MB
 ```
 
-Each row is one node. **keeps** gives the values whose data the backward function reads:
+Each row is one node. **keeps** gives the values whose data the backward function reads.
 `linear` keeps its input and weight, `relu` keeps its output, and `cross_entropy` keeps the
 gradient that it calculated in the forward pass. These values must not change until
 `tape.reset()`. The backward pass frees the other outputs of operations at its start, and a

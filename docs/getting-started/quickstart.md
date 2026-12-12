@@ -38,3 +38,9 @@ right operand is stored as `[out, in]`, as a layer weight is. The
 
 `Linear` stores its weight as `[out_features, in_features]`, as `torch.nn.Linear` does. To
 train a network, continue with [Training a network](../guide/training.md).
+
+## On the GPU
+
+`a.gpu()` copies a tensor to the GPU, and each operation runs on the device of its tensors.
+[The GPU](../guide/gpu.md) shows devices, matrix products on the tensor cores and how to
+measure time.

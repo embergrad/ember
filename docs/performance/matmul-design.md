@@ -10,7 +10,7 @@ shape rules of `matmul`, `matmul_nt` and `matmul_tn` and checks the operands. Th
 
 | File            | Contents                                                          |
 | --------------- | ----------------------------------------------------------------- |
-| `gemm.mojo`     | `gemm`, the entry point; the macro kernel and the micro kernel.    |
+| `gemm.mojo`     | `gemm`, the entry point. The macro kernel and the micro kernel.    |
 | `pack.mojo`     | Packing of A and B into panels, and the transposed packing for A^T and B^T. |
 | `schedule.mojo` | The number of threads, and the split of C into thread blocks.      |
 | `tuning.mojo`   | `matmul_params` (the register tile) and `cache_block_sizes`.       |
@@ -69,7 +69,7 @@ calculates C += A B. Without it, the first K block overwrites C, and C is never 
 
 ## Long sums
 
-A float32 sum loses a little at every add, and one sum over a long K loses the most when the
+A float32 sum loses a little at every add. One sum over a long K loses the most when the
 terms are alike: each add then rounds the same way. The micro kernel used to continue from
 the values in C, so the K blocks made one sum over all of K. It now sums each block of `kc`
 from zero and adds the block sum to C, as BLIS and OpenBLAS do. The largest error of a
@@ -96,27 +96,28 @@ now four vectors of partial sums, with 16-bit elements multiplied and added in f
 | 512 x 1000 times a vector, time | 670 us | 15 us |
 | 3000 x 3000 times a vector, time | 12.1 ms | 1.3 ms |
 
-A matrix of up to 4 million elements is multiplied row by row on the calling thread; a
-larger one goes to the blocked product as a k x 1 matrix, on all cores. Passing a dot
-product through the blocked product was tried first and took 625 us for 100,000 elements:
+The calling thread multiplies a matrix of up to 4 million elements row by row. A larger
+matrix goes to the blocked product as a k x 1 matrix, on all cores. The first version
+passed a dot product through the blocked product. That took 625 us for 100,000 elements:
 packing and waking the workers cost more than the sum.
 
 `sum_rows` adds 256 rows at a time and then adds that sum to the result. One sum over
-100,000 random rows was off by 4.8e-6; in blocks it is off by 9e-7. The time is the same.
+100,000 random rows was off by 4.8e-6. In blocks it is off by 9e-7. The time is the same.
 
 Convolutions of 16-bit elements on the CPU, forward and backward, are computed in float32
 and rounded once. In bfloat16 the gradients were sums of rounded sums (one per task and
-step), and the bias gradient was a sum in bfloat16, which stops growing at 256 times the
-size of its terms: for 256 images of 28 x 28 it came out 10% short. The float32 pass is also
-faster, 1.7 ms against 8.8 ms for a forward and backward pass of 64 x 8 x 28 x 28 to 16
-channels, since the blocked product widens 16-bit operands anyway.
+step). The bias gradient was a sum in bfloat16, which stops growing at 256 times the size
+of its terms. For 256 images of 28 x 28 it came out 10% short. The float32 pass is also
+faster, since the blocked product widens 16-bit operands anyway. A forward and backward
+pass of 64 x 8 x 28 x 28 to 16 channels takes 1.7 ms, against 8.8 ms.
 
 On the GPU, a float32 product whose K is not split is one sum per thread. `matmul_tn`
 128 x 784 x 4096 of random elements was off by 2.8e-6 there, against 4.4e-7 for cuBLAS.
-Block sums inside that kernel were measured and cost 9 to 42% of its speed. Products with a
-long K on small tiles now run K in slices instead, as cuBLAS does, and are both more accurate
-and faster; products on 128 x 128 tiles are unchanged.
-[Ordered slices](gpu-kernels.md#ordered-slices) has the method and the numbers.
+Block sums inside that kernel were measured and cost 9 to 42% of its speed.
+
+Products with a long K on small tiles now run K in slices instead, as cuBLAS does. They are both
+more accurate and faster. Products on 128 x 128 tiles are unchanged. [Ordered
+slices](gpu-matmul.md#ordered-slices) has the method and the numbers.
 
 ## Block sizes from the cache
 
@@ -133,23 +134,25 @@ they are not known, for example on macOS, it uses a 32 KiB 8-way L1d and a 512 K
 
 ## Threads
 
-- **One parallel region for each matmul.** The kernel divides C into a grid of blocks, one for
+- Each matmul is one parallel region. The kernel divides C into a grid of blocks, one for
   each worker. Each worker has its own packing buffers. There is no synchronization during
   the product.
-- **The grid shape.** The kernel tries each grid of at most one block for each worker and
-  estimates the time of its largest block: the area of the block (rows x columns of C, in
-  whole `mr` and `nr` panels) plus 160 times its rows plus columns. The second term is the A
-  and B that the block packs. Packing streams from memory, so one packed row or column costs
-  as much as about 160 elements of C. The grid with the smallest estimate wins, even if it
-  leaves a few workers idle.
+- The kernel chooses the shape of the grid. It tries each grid of at most one block for
+  each worker and estimates the time of its largest block. The estimate is the area of the
+  block (rows x columns of C, in whole `mr` and `nr` panels) plus 160 times its rows plus
+  columns. The second term is the A and B that the block packs. Packing streams from
+  memory, so one packed row or column costs as much as about 160 elements of C. The grid
+  with the smallest estimate wins, even if it leaves a few workers idle.
 
   An example is the forward matmul of SD19, with C of shape [128, 1024] and 16 workers. With
   5 x 80 tiles, C has 26 x 13 panels. A 4 x 4 grid uses all workers, but 13 column panels do
-  not divide by 4, and each column of the 67 MB weight is packed by four workers. A 1 x 13
+  not divide by 4. Four workers then pack each column of the 67 MB weight. A 1 x 13
   grid packs each column once. It is 13 to 18% faster, although three workers have no
-  block. The weight 160 comes from measurements on Zen 5. Smaller values picked tall grids
-  such as 8 x 2, which were up to 25% slower on square products.
-- **The worker count depends on the size.** It costs time to wake the threads: about 40 us for
+  block.
+
+  The weight 160 comes from measurements on Zen 5. Smaller values picked tall grids such as 8 x
+  2, which were up to 25% slower on square products.
+- The worker count depends on the size. It costs time to wake the threads: about 40 us for
   2 workers and 75 us for 8 workers. A 64 x 64 product takes about 3 us on the calling
   thread. The kernel estimates the time for 1, 2, 4, ... workers and uses the fastest. Large
   products use one worker for each logical CPU.
@@ -160,5 +163,27 @@ The first K block writes C, and the next K blocks add to it. Thus the output doe
 zeros first, and `matmul` allocates it with `Tensor.uninitialized`.
 
 [^blis]: F. G. Van Zee and R. A. van de Geijn, "BLIS: A Framework for Rapidly Instantiating BLAS Functionality", ACM TOMS 41(3), 2015.
+## Build-time defines
+
+The kernel selects its parameters itself. For experiments, three build-time
+defines replace the automatic values. Give them to `mojo run` or `mojo build` with `-D`:
+
+```sh
+uv run mojo run -I . -D EMBER_WORKERS=8 -D EMBER_KC=256 my_program.mojo
+```
+
+| Define          | Replaces                                  | Default                                        |
+| --------------- | ----------------------------------------- | ---------------------------------------------- |
+| `EMBER_WORKERS` | The number of threads for each matmul.    | An estimate from the size, up to all logical CPUs. |
+| `EMBER_KC`      | The K block depth `kc`.                   | From the L1d size and associativity.           |
+| `EMBER_MC`      | The row block height `mc`.                | From the L2 size and associativity.            |
+
+The values are compile-time constants. They apply to all matmuls in the program.
+
+- Use the defaults first. Change one value at a time, and measure with `make bench`.
+- `EMBER_WORKERS` set to the number of physical cores can help when other programs use the
+  hyperthreads.
+- A `kc` that is too large moves the B panel out of L1. The speed then falls quickly.
+
 [^goto]: K. Goto and R. A. van de Geijn, "Anatomy of High-Performance Matrix Multiplication", ACM TOMS 34(3), 2008.
 [^low]: T. M. Low, F. D. Igual, T. M. Smith and E. S. Quintana-Orti, "Analytical Modeling Is Enough for High-Performance BLIS", ACM TOMS 43(2), 2016.

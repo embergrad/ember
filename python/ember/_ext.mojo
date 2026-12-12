@@ -28,6 +28,7 @@ from ember.tensor import Device, StepGraph, capture, gpu_count
 import ember.autograd as ag
 from ember.autograd import Tape, Value
 from ember.interop import from_numpy, numpy_view
+from ember.kernels.cpu.parallel import PARALLEL_GRAIN
 from ember.nn import Conv2d, Linear, Parameter, ParamRef
 from ember.nn import seed as seed_layers
 from ember.ops import (
@@ -195,6 +196,9 @@ def _register_tape[
         .def_method[PyTape[dtype].cross_entropy]("cross_entropy")
         .def_method[PyTape[dtype].cross_entropy_tensor]("cross_entropy_tensor")
         .def_method[PyTape[dtype].backward]("backward")
+        .def_method[PyTape[dtype].chain]("chain")
+        .def_method[PyTape[dtype].large_values]("large_values")
+        .def_method[PyTape[dtype].runtime_thread_min]("runtime_thread_min")
         .def_method[PyTape[dtype].reset]("reset")
         .def_method[PyTape[dtype].value]("value")
         .def_method[PyTape[dtype].grad]("grad")
@@ -677,8 +681,12 @@ def _on_runtime_thread(body: Some[def() raises]) raises:
     it, because that thread runs one of the tasks. The thread that runs
     Python is not one of them: all tasks go to the pool, the caller waits,
     and a region costs 12 to 26 µs. This function pays that cost one time,
-    and the regions inside `body` are then the cheap kind. It helps a call
-    that has two or more regions, such as a backward pass.
+    and the regions inside `body` are then the cheap kind.
+
+    The hand-off also wakes the threads of the runtime. In a step that has
+    few parallel regions this costs more than the regions gain: 40 to 70 µs
+    for a small model. So the callers use this function only for a large
+    step: see `_RUNTIME_MIN`.
 
     `body` runs on a thread that does not hold the GIL: the Python thread
     holds it and waits. So `body` must not create, read or release a Python
@@ -711,13 +719,99 @@ def _on_runtime_thread(body: Some[def() raises]) raises:
         raise Error(message)
 
 
-def _cpu_only[dtype: DType](t: Tape[dtype]) -> Bool:
-    """If no value of a tape is on a GPU. GPU work stays on the thread that
-    made the launches before it."""
+comptime _RUNTIME_MIN = 2
+"""The smallest step that goes to a thread of the runtime, as a number of
+large values: see `_large_values`. A hand-off wakes the threads of the
+runtime, and that costs a step about 110 µs for its two hand-offs. A step
+with fewer large values has too few parallel regions to gain that much."""
+
+comptime _LINEAR = 0
+comptime _CONV2D = 1
+comptime _RELU = 2
+comptime _RELU_INPLACE = 3
+comptime _SIGMOID = 4
+comptime _TANH = 5
+comptime _MAX_POOL2D = 6
+comptime _FLATTEN = 7
+
+
+def _large_values[dtype: DType](t: Tape[dtype]) -> Int:
+    """How many values of a tape, parameters included, have
+    `PARALLEL_GRAIN` elements or more, or -1 if a value is on a GPU.
+
+    An operation that makes or reads such a value runs as a parallel
+    region, so the number is a measure of the regions of a step. GPU work
+    stays on the thread that made the launches before it."""
+    var large = 0
     for i in range(len(t)):
         if t[Value(i)].device().is_gpu():
-            return False
-    return True
+            return -1
+        if t[Value(i)].size >= PARALLEL_GRAIN:
+            large += 1
+    return large
+
+
+@fieldwise_init
+struct _Layer(Copyable, Movable):
+    """One layer of `Tape.chain`, read from Python before the work starts."""
+
+    var kind: Int
+    var weight: Int
+    """The index of the weight in the list of parameters, or -1."""
+    var bias: Int
+    var weight_name: String
+    var bias_name: String
+    var a: Int
+    """The stride of a convolution, or the kernel of a pooling."""
+    var b: Int
+    """The padding of a convolution, or the stride of a pooling."""
+
+
+def _run_layers[
+    dtype: DType
+](
+    mut t: Tape[dtype],
+    x: Value,
+    layers: List[_Layer],
+    params: List[ParamRef[F32]],
+) raises -> Value:
+    """Record the layers one after another, as the Python layers do it call
+    by call: the parameters of a layer first, then its operation."""
+    var v = x
+    for i in range(len(layers)):
+        ref l = layers[i]
+        if l.kind == _LINEAR or l.kind == _CONV2D:
+            var w = t.param_cast(params[l.weight], name=l.weight_name)
+            if l.bias < 0:
+                if l.kind == _LINEAR:
+                    v = ag.linear(t, v, w)
+                else:
+                    v = ag.conv2d(t, v, w, stride=l.a, padding=l.b)
+            else:
+                var b = t.param_cast(params[l.bias], name=l.bias_name)
+                if l.kind == _LINEAR:
+                    v = ag.linear(t, v, w, b)
+                else:
+                    v = ag.conv2d(t, v, w, b, stride=l.a, padding=l.b)
+        elif l.kind == _RELU:
+            v = ag.relu(t, v)
+        elif l.kind == _RELU_INPLACE:
+            v = ag.relu_(t, v)
+        elif l.kind == _SIGMOID:
+            v = ag.sigmoid(t, v)
+        elif l.kind == _TANH:
+            v = ag.tanh(t, v)
+        elif l.kind == _MAX_POOL2D:
+            v = ag.max_pool2d(t, v, l.a, l.b)
+        elif l.kind == _FLATTEN:
+            var shape = t.shape(v).copy()
+            var rest = 1
+            for d in range(1, len(shape)):
+                rest *= shape[d]
+            v = ag.reshape(t, v, [shape[0], rest])
+        else:
+            raise Error("Tape.chain: unknown layer kind ", l.kind)
+    return v
 
 
 def _v(id: PythonObject) raises -> Value:
@@ -733,9 +827,16 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     take and return float32 data."""
 
     var tape: Tape[Self.dtype]
+    var runtime_min: Int
+    """A step with this many large values, or more, runs its layers and its
+    backward pass on a thread of the runtime."""
+    var large: Int
+    """The large values of the last step, or -1 for a GPU."""
 
     def __init__(out self):
         self.tape = Tape[Self.dtype]()
+        self.runtime_min = _RUNTIME_MIN
+        self.large = 0
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Tape(", len(self.tape), " nodes)")
@@ -929,9 +1030,11 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     def backward(
         py_self: PythonObject, loss: PythonObject
     ) raises -> PythonObject:
-        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        ref t = s.tape
         var v = _v(loss)
-        if not _cpu_only(t):
+        s.large = _large_values(t)
+        if s.large < s.runtime_min:
             t.backward(v)
             return PythonObject(None)
         # The backward pass frees outputs of operations, never an input, and
@@ -946,8 +1049,89 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
 
     @staticmethod
     def reset(py_self: PythonObject) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].tape.reset()
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if not s.tape._backward_done:
+            s.large = _large_values(s.tape)  # no backward pass ran
+        s.tape.reset()
         return PythonObject(None)
+
+    @staticmethod
+    def runtime_thread_min(
+        py_self: PythonObject, elements: PythonObject
+    ) raises -> PythonObject:
+        """Set the number of large values from which a step runs its layers
+        and its backward pass on a thread of the runtime. A negative number
+        keeps the setting. It returns the setting before the call. The
+        tests use it."""
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        var before = s.runtime_min
+        var n = Int(py=elements)
+        if n >= 0:
+            s.runtime_min = n
+        return PythonObject(before)
+
+    @staticmethod
+    def large_values(py_self: PythonObject) raises -> PythonObject:
+        """The number of large values of the last step, or -1 for a GPU."""
+        return PythonObject(py_self.downcast_value_ptr[Self]()[].large)
+
+    @staticmethod
+    def chain(
+        py_self: PythonObject, x: PythonObject, layers: PythonObject
+    ) raises -> PythonObject:
+        """Record a row of layers on `x` in one call. A layer is a tuple
+        (kind, weight, weight name, bias, bias name, a, b): the parameters
+        are `Parameter` objects or None, and `a` and `b` are the stride and
+        padding of a convolution or the kernel and stride of a pooling.
+
+        The call reads the tuples first. The work then needs no Python
+        object, so a large step runs it on a thread of the runtime, where a
+        parallel region costs less: see `_on_runtime_thread`. The size of
+        the step before this one decides, because the values of this step
+        do not exist yet."""
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        ref t = s.tape
+        var v = _v(x)
+        var list = List[_Layer]()
+        var params = List[ParamRef[F32]]()
+        var on_cpu = t[v].device().is_cpu()
+        for layer in layers:
+            var weight = -1
+            var bias = -1
+            if layer[1] is not None:
+                weight = len(params)
+                params.append(
+                    layer[1].downcast_value_ptr[PyParameter]()[].param.copy()
+                )
+            if layer[3] is not None:
+                bias = len(params)
+                params.append(
+                    layer[3].downcast_value_ptr[PyParameter]()[].param.copy()
+                )
+            list.append(
+                _Layer(
+                    Int(py=layer[0]),
+                    weight,
+                    bias,
+                    String(layer[2]),
+                    String(layer[4]),
+                    Int(py=layer[5]),
+                    Int(py=layer[6]),
+                )
+            )
+        for i in range(len(params)):
+            on_cpu = on_cpu and params[i].device().is_cpu()
+        if not on_cpu or s.large < s.runtime_min:
+            return _id(_run_layers(t, v, list, params))
+        var out = Value(0)
+        var tape = UnsafePointer(to=t)
+        var out_ptr = UnsafePointer(to=out)
+
+        def body() raises {imm tape, imm out_ptr, imm v, imm list, imm params}:
+            out_ptr[] = _run_layers(tape[], v, list, params)
+
+        _on_runtime_thread(body)
+        return _id(out)
 
     @staticmethod
     def value(py_self: PythonObject, v: PythonObject) raises -> PythonObject:

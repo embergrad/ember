@@ -231,17 +231,27 @@ def test_freed_and_retained_values():
     assert "linear" in tape.summary()
 
 
-def test_backward_keeps_the_input_array():
-    """On the CPU the backward pass runs on a thread of the Mojo runtime,
-    which does not hold the GIL: it must not release the array of an input,
-    also when it frees a view of that input."""
-    x = rand(4, 6)
+def forced_tape(dtype="float32"):
+    """A tape that sends every CPU step to a thread of the Mojo runtime.
+    Without this, only a step with two or more large values goes there."""
+    tape = ember.Tape(dtype)
+    tape._tape.runtime_thread_min(0)
+    return tape
+
+
+def test_runtime_thread_keeps_the_input_array():
+    """The layers and the backward pass of a large step run on a thread of
+    the Mojo runtime, which does not hold the GIL. They must not release the
+    array of an input, also when the backward pass frees a view of it."""
+    model = ember.Sequential(ember.Flatten(), ember.Linear(12, 3))
+    x = rand(2, 3, 4)
     before = sys.getrefcount(x)
-    tape = ember.Tape()
+    tape = forced_tape()
     xv = tape.input(x)
     held = sys.getrefcount(x)
     assert held > before
-    loss = ember.Linear(12, 3)(xv.reshape(2, 12)).sum()
+    loss = model(xv).sum()
+    assert sys.getrefcount(x) == held
     tape.backward(loss)
     assert sys.getrefcount(x) == held
     tape.reset()
@@ -249,28 +259,135 @@ def test_backward_keeps_the_input_array():
     assert sys.getrefcount(x) == before
 
 
-def test_backward_error_reaches_python():
-    tape = ember.Tape()
-    loss = ember.Linear(5, 3)(tape.input(rand(4, 5))).sum()
+def test_runtime_thread_errors_reach_python():
+    tape = forced_tape()
+    x = tape.input(rand(4, 5))
+    with pytest.raises(Exception, match="matmul_nt"):
+        ember.Sequential(ember.Linear(5, 3), ember.ReLU(), ember.Linear(7, 2))(x)
+    loss = ember.Sequential(ember.Linear(5, 3))(x).sum()
     tape.backward(loss)
     with pytest.raises(Exception, match="already ran"):
         tape.backward(loss)
 
 
-def test_backward_from_a_second_python_thread():
+def test_runtime_thread_from_a_second_python_thread():
     x = rand(3, 4)
     result = {}
 
     def work():
-        tape = ember.Tape()
+        tape = forced_tape()
         xv = tape.leaf(x)
-        (xv * xv).sum().backward()
+        (ember.Sequential(ember.Tanh())(xv) * xv).sum().backward()
         result["grad"] = xv.grad
 
     thread = threading.Thread(target=work)
     thread.start()
     thread.join()
-    np.testing.assert_allclose(result["grad"], 2 * x, **TOL)
+    t = np.tanh(x)
+    np.testing.assert_allclose(result["grad"], t + x * (1 - t * t), **TOL)
+
+
+def test_large_values_decide_the_runtime_thread():
+    """A value with 262,144 elements or more is large. The count of the last
+    step decides where the next one runs."""
+    tape = ember.Tape()
+    assert tape._tape.runtime_thread_min(-1) == 2
+    small = ember.Sequential(ember.Linear(8, 8), ember.ReLU())
+    small(tape.input(rand(4, 8))).sum().backward()
+    assert tape._tape.large_values() == 0
+    tape.reset()
+    large = ember.Sequential(ember.Linear(512, 512), ember.ReLU())  # the weight
+    for _ in range(2):  # the second step runs on a thread of the runtime
+        large(tape.input(rand(512, 512))).sum().backward()  # x, product, ReLU
+        assert tape._tape.large_values() == 4
+        tape.reset()
+    small(tape.input(rand(4, 8)))  # a step without a backward pass
+    tape.reset()
+    assert tape._tape.large_values() == 0
+
+
+class Twice(ember.Module):
+    def forward(self, x):
+        return x + x
+
+
+class OwnLinear(ember.Linear):
+    def forward(self, x):
+        return super().forward(x).tanh()
+
+
+def sequential_models():
+    ember.seed(11)
+    cnn = [
+        ember.Conv2d(2, 4, 3, padding=1),
+        ember.ReLU(inplace=True),
+        ember.MaxPool2d(2),
+        ember.Conv2d(4, 3, 3, stride=2, padding=1, bias=False),
+        ember.Sigmoid(),
+        ember.MaxPool2d(2, stride=1),
+        ember.Flatten(),
+        ember.Linear(3, 6, bias=False),
+        ember.Tanh(),
+        ember.ReLU(),
+        ember.Linear(6, 2),
+    ]
+    mixed = [
+        ember.Flatten(),
+        ember.Linear(128, 5),
+        Twice(),
+        ember.Sequential(ember.ReLU(), OwnLinear(5, 4)),
+        ember.Linear(4, 2),
+    ]
+    return {"cnn": cnn, "mixed": mixed}
+
+
+@pytest.mark.parametrize("name", ["cnn", "mixed"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("forced", [False, True])
+def test_sequential_records_what_its_layers_record(name, dtype, forced):
+    """`Sequential` gives each row of built-in layers to the extension in
+    one call. The tape, the result and the gradients must be those of the
+    layers called one after another."""
+    layers = sequential_models()[name]
+    params = ember.Sequential(*layers).parameters()
+    opt = ember.SGD(params, lr=0.1)
+    x = rand(3, 2, 8, 8)
+    results = []
+    for one_call in (False, True):
+        tape = forced_tape(dtype) if forced else ember.Tape(dtype)
+        v = tape.input(x)
+        if one_call:
+            v = ember.Sequential(*layers)(v)
+        else:
+            for layer in layers:
+                v = layer(v)
+        loss = v.sum()
+        summary = tape.summary()
+        tape.backward(loss)
+        results.append((summary, loss.item(), [p.grad.copy() for p in params]))
+        opt.zero_grad()
+        tape.reset()
+    assert results[0][0] == results[1][0]
+    assert results[0][1] == results[1][1]
+    assert len(results[0][2]) == len(results[1][2]) > 0
+    for a, b in zip(results[0][2], results[1][2]):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_sequential_on_arrays_and_empty():
+    x = rand(2, 5)
+    model = ember.Sequential(ember.Linear(5, 3), ember.ReLU())
+    tape = ember.Tape()
+    np.testing.assert_allclose(model(tape.input(x)).numpy(), model(x), **TOL)
+    xv = tape.input(x)
+    assert ember.Sequential()(xv) is xv
+
+    class ToArray(ember.Module):
+        def forward(self, x):
+            return x.numpy()
+
+    mixed = ember.Sequential(ember.Linear(5, 3), ToArray(), ember.ReLU())
+    np.testing.assert_allclose(mixed(tape.input(x)), np.maximum(mixed[0](x), 0), **TOL)
 
 
 def test_stale_values_and_mixed_tapes():

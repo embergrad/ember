@@ -788,6 +788,55 @@ class Flatten(Module):
         return "Flatten()"
 
 
+# The layer kinds of `Tape.chain` in the extension.
+_LINEAR, _CONV2D, _RELU, _RELU_INPLACE, _SIGMOID, _TANH, _MAX_POOL2D, _FLATTEN = range(
+    8
+)
+_PLAIN = {Sigmoid: _SIGMOID, Tanh: _TANH, Flatten: _FLATTEN}
+
+
+def _layer(m: Module) -> tuple | None:
+    """The record of a built-in layer for `Tape.chain`: (kind, weight, its
+    name, bias, its name, a, b). None for every other module, also for a
+    subclass, which can have its own `forward`."""
+    kind = type(m)
+    if kind is Linear or kind is Conv2d:
+        w, b = m.weight, m.bias
+        if type(w) is not Parameter or (b is not None and type(b) is not Parameter):
+            return None
+        return (
+            _LINEAR if kind is Linear else _CONV2D,
+            w._p,
+            w.name,
+            None if b is None else b._p,
+            "" if b is None else b.name,
+            m.stride if kind is Conv2d else 0,
+            m.padding if kind is Conv2d else 0,
+        )
+    if kind is ReLU:
+        return (_RELU_INPLACE if m.inplace else _RELU, None, "", None, "", 0, 0)
+    if kind is MaxPool2d:
+        stride = m.kernel_size if m.stride is None else m.stride
+        return (_MAX_POOL2D, None, "", None, "", m.kernel_size, stride)
+    if kind in _PLAIN:
+        return (_PLAIN[kind], None, "", None, "", 0, 0)
+    return None
+
+
+def _chain(x, row: list[tuple[Module, tuple]]):
+    """Record a row of built-in layers on `x` with one call into the
+    extension. If a module before the row returned an array, the layers run
+    one after another on it."""
+    if not row:
+        return x
+    if not isinstance(x, Value):
+        for m, _ in row:
+            x = m(x)
+        return x
+    x._tape._check(x)
+    return Value(x._tape, x._tape._tape.chain(x._id, [layer for _, layer in row]))
+
+
 class Sequential(Module):
     """Modules applied one after another."""
 
@@ -795,9 +844,21 @@ class Sequential(Module):
         self.modules = list(modules)
 
     def forward(self, x):
+        if not isinstance(x, Value):
+            for m in self.modules:
+                x = m(x)
+            return x
+        # On a tape, each row of built-in layers is one call into the
+        # extension. Another module, or a subclass of a layer, runs itself.
+        row: list[tuple[Module, tuple]] = []
         for m in self.modules:
-            x = m(x)
-        return x
+            layer = _layer(m)
+            if layer is None:
+                x = m(_chain(x, row))
+                row = []
+            else:
+                row.append((m, layer))
+        return _chain(x, row)
 
     def __getitem__(self, i: int) -> Module:
         """`model[i]`: the module at position `i`."""

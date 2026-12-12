@@ -1,7 +1,7 @@
 # Roadmap
 
 Ember has a tape-based autograd, [built in six stages](autograd/stages.md). This page lists the
-work since then and what comes next: a GPU backend.
+work since then, the GPU backend, and the [road to version 1.0](#road-to-10).
 
 ## Done since autograd: convolutions and memory
 
@@ -162,7 +162,148 @@ Limits of the series for Ember:
   structs that implement them are in Modular's open-source kernel library. The posts do not
   say whether those structs are a stable interface. Ember copies the split, not the structs,
   unless they become a stable API.
-- Attention is future work there; Ember needs no attention yet.
+- Attention is future work there. Ember plans it for
+  [version 0.9](#09-the-transformer).
+
+## Road to 1.0
+
+Version 1.0 promises three things:
+
+- **Five reference models train on the CPU and on the GPU within 5 % of PyTorch's time,
+  with less memory:** the MLP and the CNN of the experiments, which do today, a
+  ResNet-style network, an LSTM and a small transformer language model.
+- **No silent errors.** A wrong shape, device or type raises an error. No operation reads
+  past a buffer or stops the process.
+- **A stable API** in Mojo and in Python, with semantic versioning from then on.
+
+The lists come from a comparison with the public API of PyTorch 2.9: 162 layer classes, 15
+optimizers, 15 learning-rate schedules and about 600 tensor methods there, against 11, 2, 0
+and about 30 here. Version 1.0 needs about 45, 5, 6 and 60 of them. Every new operation
+runs on the CPU and the GPU, has a gradient test and gets a Python binding.
+
+| Version | Theme | Trains |
+| ------- | ----- | ------ |
+| 0.4 | A safe core | |
+| 0.5 | Shapes and axes | |
+| 0.6 | Optimizers and losses | |
+| 0.7 | Layers for convolutional networks | A ResNet-style network |
+| 0.8 | Recurrent layers | An LSTM |
+| 0.9 | The transformer | A small language model |
+| 0.10 | Hardware and what surrounds training | All five, on more hardware |
+| 1.0 | The API is frozen | |
+
+### 0.4: a safe core
+
+- Elementwise operations check shapes and broadcast. Today `a + b` with two sizes reads
+  past the smaller tensor.
+- Every operation that a device does not support raises an error. Today some stop the
+  process.
+- `copy()`, `reshape()` and the elementwise operations work on strided views.
+- A value on the tape has `-`, `/`, negation, powers and operations with a number. Today
+  it has `+` and `*`.
+- The elementwise functions as methods: `exp`, `log`, `sqrt`, `abs`, `clamp`, `where` and
+  the comparisons. Each is a `map` formula.
+- Creation functions: `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like`.
+
+### 0.5: shapes and axes
+
+Normalization layers, recurrent layers and attention all need these.
+
+- With a gradient: indexing and slicing, `cat`, `stack`, `split`, `transpose` and
+  `permute`, `squeeze` and `unsqueeze`, `expand`.
+- Reductions along an axis, with `keepdim`: `sum`, `mean`, `max`, `min`, `var`, `std`,
+  `argmax`. Today `sum` and `mean` reduce the whole tensor.
+- Masks and lookups: `masked_fill`, `tril` and `triu`, `gather`, `index_select`,
+  `one_hot`, `topk`, `sort`.
+- Control of the gradient: `detach`, parameters that are frozen, a mode that records
+  nothing.
+- Boolean masks, int64 labels and casts between the types.
+
+### 0.6: optimizers and losses
+
+An optimizer that a user writes as formulas is as fast as a built-in one.
+
+- `map` writes several tensors from one loop or kernel, first in Mojo, then as a function
+  of `ember.compile` that returns several results. An AdamW step as three `map_` calls
+  takes 1.75 ms for 16.8 million parameters on the GPU; one kernel in PyTorch takes
+  1.28 ms.
+- `SGD` with momentum and weight decay, `AdamW`, `RMSprop`, `Adagrad`.
+- Groups of parameters with their own learning rate, gradient clipping by norm and by
+  value, and the state of an optimizer as something that can be saved.
+- Schedules: step, cosine, linear warm-up, one cycle, reduce on plateau, and a function
+  of the user. The learning rate becomes an input of a captured step, which fixes it
+  today.
+- Losses: options for cross-entropy (label smoothing, ignored labels, class weights, no
+  reduction), `NLLLoss`, binary cross-entropy with logits, L1, Huber, KL divergence.
+- Activations: GELU, SiLU, LeakyReLU, ELU, Softplus. Each is a `map` formula.
+
+### 0.7: layers for convolutional networks
+
+- `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` and `Dropout`, with `train()` and `eval()`.
+- `Module`: buffers, for the running statistics, named parameters, moving a model to a
+  device, `ModuleList`, `ModuleDict`, `Identity`.
+- `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool1d`.
+- `Conv2d` with dilation and groups, and a fast path for strided convolutions; `Conv1d`;
+  `ConvTranspose2d`; `Upsample` (nearest and bilinear) and padding.
+
+### 0.8: recurrent layers
+
+- `nn.Embedding`: a lookup of rows by token id, whose gradient adds each output row into
+  the row it came from. `gather_rows` is the forward pass on the CPU.
+- `nn.RNN`, `nn.LSTM`, `nn.GRU` and their cells. The cell h = tanh(W x + U h + b) is
+  `linear`, `add` and `tanh`, and a parameter that is used at every time step already gets
+  its gradients added up. The layer unrolls the cell over the time steps; the slice and
+  the concatenation of 0.5 take one step out of the input and join the hidden states.
+- The update of an LSTM cell is one formula with two results, c and h: one kernel with
+  the `map` of 0.6.
+- On the GPU, a captured step removes the launch cost of the unrolled steps when the
+  sequence length is fixed.
+
+### 0.9: the transformer
+
+- A matrix product of two values of the tape, batched over the heads, with both
+  gradients. `linear` multiplies a value by a weight only.
+- `softmax` and `log_softmax` along an axis, with an optional mask for causal attention,
+  as one kernel for each pass.
+- `LayerNorm` as a kernel for each pass: the mean and the variance of each row.
+- `nn.MultiheadAttention`, `nn.TransformerEncoderLayer` and `nn.TransformerDecoderLayer`.
+
+### 0.10: hardware and what surrounds training
+
+- The GPU code has run on one card, an RTX 5060 Ti. Before 1.0 it runs on a second NVIDIA
+  generation, on an AMD GPU and on the GPU of Apple silicon, with the kernel choices
+  measured there.
+- A file format for the state of a model and of an optimizer.
+- A batch iterator over arrays: shuffled, with or without the last partial batch, copied
+  to the GPU.
+- The number of CPU threads as a setting, and the GPU memory in use as a number.
+- A public gradient check.
+- A benchmark suite that fails when a kernel gets slower, and the matrix products that
+  are still more than 5 % behind cuBLAS.
+
+Nice to have, and no condition for 1.0:
+
+- **ONNX export.** One forward pass on the tape is the graph: an exporter writes each
+  recorded operation as an ONNX node, with the parameters as initializers. A node of the
+  tape already holds the name of its operation, its inputs and its attributes, so the
+  exporter is a table from those names to ONNX operators. A formula of `ember.compile` is
+  an expression tree and exports as elementwise nodes. A Mojo `map` formula is compiled
+  code and cannot be exported.
+- **Export of a recorded graph** with its weights in Ember's own format, to run a model
+  without the code that built it.
+
+### 1.0: the API is frozen
+
+- A review of the names in Mojo and Python, and the last renames.
+- No "planned" entry is left in the [Python bindings](python-bindings.md).
+- The reference documentation is complete.
+- A statement of which Mojo versions a release supports. Ember is compiled on the user's
+  machine, so a Mojo release can break it.
+
+Not in 1.0: CTC loss, the margin and ranking losses, LBFGS, 3D convolutions, worker
+processes for data loading, more than one GPU, `einsum`, and the `linalg`, `fft`,
+`special`, `distributions`, sparse, complex and quantization parts of PyTorch. The CPU
+thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 
 ## Not planned
 

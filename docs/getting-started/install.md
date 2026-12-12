@@ -39,6 +39,20 @@ uv run mojo run -I . my_program.mojo
 uv run mojo run -I /path/to/ember my_program.mojo
 ```
 
+### A program made with `mojo build`
+
+In a program made with `mojo build`, `main` is not a thread of the Mojo runtime. Each
+parallel region then costs 12 to 26 µs and not 2 to 5 µs. The MNIST CNN takes 3.6 to 3.8 s
+per epoch and not 3.1 to 3.2 s. Run the training loop inside one `parallelize` call to get the
+speed of `mojo run`:
+
+```mojo
+--8<-- "docs/snippets/built.mojo:main"
+```
+
+The Python guide has the
+[measurements](python.md#the-cost-of-a-parallel-region).
+
 ## Make targets
 
 | Target            | What it does                                                    |

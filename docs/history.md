@@ -151,7 +151,10 @@ Two planned steps turned out differently:
   function pointer ("capturing closures cannot be materialized as runtime values"), so
   this waits for the language. `parallelize` costs 5–30 µs per region on 8 cores. That
   keeps small layers such as the MNIST ReLUs at batch 64 2.7 to 4 times slower than
-  PyTorch's.
+  PyTorch's. The cost depends on the calling thread: 2 to 5 µs from a thread of the Mojo
+  runtime, 12 to 26 µs from another thread. This is why Python and a `mojo build` program
+  were 17 to 28 % slower than `mojo run` on the MNIST CNN. See
+  [the cost of a parallel region](getting-started/python.md#the-cost-of-a-parallel-region).
 
 ## The GPU backend
 

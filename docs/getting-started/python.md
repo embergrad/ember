@@ -329,11 +329,58 @@ The cost of the Python call is small compared with the product.
 
 The MNIST CNN of [experiments/mnist](../experiments/mnist.md), trained from Python with
 [`experiments/mnist/train_cnn.py`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train_cnn.py),
-takes 4.0 s per epoch with Ember 0.3.0. The same model in Mojo takes 3.1 s (measured on
-2026-12-12). The work is in the Mojo kernels, and Python only passes value ids. The cause of
-the difference is not known. The
+takes 3.6 s per epoch. The same model in Mojo takes 3.1 s under `mojo run` (measured on
+2026-12-12). Ember 0.3.0 takes 3.9 to 4.0 s from Python: it does not have the change that
+the next section describes. The
 [experiments table](https://github.com/nico-byte/ember/blob/master/experiments/README.md#results)
 has the times of the other models.
+
+### The cost of a parallel region
+
+Python only passes value ids, and the work is in the Mojo kernels. The difference comes from
+the threads. A kernel divides its work with `parallelize`. The cost of one such region
+depends on the thread that calls `parallelize`. For a region without work, in a program made
+with `mojo build`, from inside a task and from `main`:
+
+| Tasks | From a thread of the Mojo runtime | From another thread |
+| ----: | --------------------------------: | ------------------: |
+|     2 |                        2.1–2.3 µs |        12.5–16.2 µs |
+|     4 |                        2.3–2.6 µs |        20.3–25.8 µs |
+|     8 |                        4.1–4.7 µs |        25.1–26.2 µs |
+
+A thread of the runtime runs one of the tasks itself. Another thread runs none: all tasks go
+to the pool, and the caller waits for them. Under `mojo run`, `main` is a thread of the
+runtime. The thread that runs Python is not. `main` of a program made with `mojo build` is
+not one either.
+
+One step of the CNN, from the second epoch, and the time of the third epoch. Each row has
+the range of two runs, and the row without the hand-off that of four:
+
+| Program                                   | Forward        | Backward       | Optimizer | Epoch       |
+| ----------------------------------------- | -------------: | -------------: | --------: | ----------: |
+| Mojo, `mojo run`                          | 1,138–1,163 µs | 2,052–2,102 µs |     35 µs |      3.09 s |
+| Mojo, `mojo build`                        | 1,484–1,521 µs | 2,452–2,527 µs |  73–77 µs | 3.63–3.80 s |
+| Mojo, `mojo build`, loop on a runtime thread | 1,107–1,181 µs | 1,996–2,123 µs |  31–36 µs | 3.13–3.16 s |
+| Python, without the hand-off              | 1,562–1,680 µs | 2,426–2,653 µs |  75–87 µs | 3.88–3.97 s |
+| Python, now                               | 1,562–1,608 µs | 2,158–2,227 µs |  74–77 µs | 3.59–3.67 s |
+
+All times are from a Ryzen 7 9850X3D under WSL 2. The cost on other systems is not measured.
+
+On the CPU, `tape.backward` gives the whole backward pass to a thread of the runtime
+(`_on_runtime_thread` in `python/ember/_ext.mojo`). That is one region of the expensive
+kind, and all regions of the pass are then the cheap kind. The pass gains 200 to 280 µs. The
+losses and the parameters stay the same bit for bit. The check trained three models: a CNN
+with SGD, an MLP with Adam and an MLP in bfloat16.
+
+The runtime thread does not hold Python's lock (the GIL). The Python thread holds it and
+waits. This is safe because the backward pass does not use a Python object. It frees the
+outputs of operations, never an input, and only an input holds a NumPy array.
+
+A call with one region gains nothing, because the hand-off costs one expensive region. An
+operation of the forward pass is such a call, and so is the optimizer step of this model.
+With a hand-off the optimizer step took 82 µs, without it 74 to 77 µs. Thus the forward pass
+and the optimizer keep the higher cost. To remove it, the whole forward pass must be one
+call from Python. That is not built.
 
 ## Requirements
 

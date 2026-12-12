@@ -402,7 +402,7 @@ with it and took 1,295 µs before. PyTorch takes 859 µs.
 | In-place safety            | Version counters raise an error                                | Rule: a recorded value does not change until the step ends            |
 | Freeing in backward        | Saved tensors and gradients go when the graph is freed          | Each value and gradient goes after the last node that reads it        |
 | Higher-order derivatives   | Yes, with `create_graph`                                       | Not planned                                                           |
-| Hooks                      | Tensor hooks and module hooks                                  | Not planned                                                           |
+| Hooks                      | Tensor hooks and module hooks                                  | Later, as an optional callback for each node                          |
 | Fusion and memory planning | Through `torch.compile` and AOTAutograd                        | Fused operations, written by hand, and `map` for a formula of the user, fused by the Mojo compiler. |
 | Devices                    | CPU and accelerators, one thread for each device               | CPU and GPU. Each backward function dispatches on the device of its tensors. |
 

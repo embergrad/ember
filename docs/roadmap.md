@@ -146,6 +146,7 @@ Not in 1.0:
 - Worker processes for data loading, and more than one GPU.
 - `einsum`, and the `linalg`, `fft`, `special`, `distributions`, sparse, complex and
   quantization parts of PyTorch.
+- Hooks. They come later, as an optional callback for each node of the tape.
 
 The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 
@@ -154,7 +155,6 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 - Higher-order derivatives.
 - In-place changes to recorded values. This is a rule. There is no version counter. `relu_`
   refuses a value that a backward function reads.
-- Hooks.
 - A fused SGD update in the weight-gradient GEMM. It is faster, but only for plain SGD, and it
   goes around the `Optimizer` interface. All optimizers get the gradient.
 - Buffer reuse across steps: the allocator already does it. See the

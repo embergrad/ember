@@ -153,7 +153,10 @@ Two planned steps turned out differently:
   keeps small layers such as the MNIST ReLUs at batch 64 2.7 to 4 times slower than
   PyTorch's. The cost depends on the calling thread: 2 to 5 µs from a thread of the Mojo
   runtime, 12 to 26 µs from another thread. This is why Python and a `mojo build` program
-  were 17 to 28 % slower than `mojo run` on the MNIST CNN. See
+  were 17 to 28 % slower than `mojo run` on the MNIST CNN. From Python, a large step now
+  runs its layers and its backward pass on a thread of the runtime. The first version did
+  this for every step, and small models became slower: the 784-128-10 MLP took 240 µs per
+  step and not 161 µs. See
   [the cost of a parallel region](getting-started/python.md#the-cost-of-a-parallel-region).
 
 ## The GPU backend

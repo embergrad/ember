@@ -329,9 +329,9 @@ The cost of the Python call is small compared with the product.
 
 The MNIST CNN of [experiments/mnist](../experiments/mnist.md), trained from Python with
 [`experiments/mnist/train_cnn.py`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train_cnn.py),
-takes 3.6 s per epoch. The same model in Mojo takes 3.1 s under `mojo run` (measured on
-2026-12-12). Ember 0.3.0 takes 3.9 to 4.0 s from Python: it does not have the change that
-the next section describes. The
+takes 3.3 to 3.5 s per epoch. The same model in Mojo takes 3.1 to 3.4 s under `mojo run`
+(measured on 2026-12-12). Ember 0.3.0 takes 3.9 to 4.2 s from Python: it does not have the
+changes that the next section describes. The
 [experiments table](https://github.com/nico-byte/ember/blob/master/experiments/README.md#results)
 has the times of the other models.
 
@@ -354,33 +354,72 @@ runtime. The thread that runs Python is not. `main` of a program made with `mojo
 not one either.
 
 One step of the CNN, from the second epoch, and the time of the third epoch. Each row has
-the range of two runs, and the row without the hand-off that of four:
+the range of its runs: two for the `mojo build` rows, four to eight for the others.
 
-| Program                                   | Forward        | Backward       | Optimizer | Epoch       |
-| ----------------------------------------- | -------------: | -------------: | --------: | ----------: |
-| Mojo, `mojo run`                          | 1,138–1,163 µs | 2,052–2,102 µs |     35 µs |      3.09 s |
-| Mojo, `mojo build`                        | 1,484–1,521 µs | 2,452–2,527 µs |  73–77 µs | 3.63–3.80 s |
+| Program                                      | Forward        | Backward       | Optimizer | Epoch       |
+| -------------------------------------------- | -------------: | -------------: | --------: | ----------: |
+| Mojo, `mojo run`                             | 1,138–1,219 µs | 2,052–2,210 µs |  34–37 µs | 3.09–3.36 s |
+| Mojo, `mojo build`                           | 1,484–1,521 µs | 2,452–2,527 µs |  73–77 µs | 3.63–3.80 s |
 | Mojo, `mojo build`, loop on a runtime thread | 1,107–1,181 µs | 1,996–2,123 µs |  31–36 µs | 3.13–3.16 s |
-| Python, without the hand-off              | 1,562–1,680 µs | 2,426–2,653 µs |  75–87 µs | 3.88–3.97 s |
-| Python, now                               | 1,562–1,608 µs | 2,158–2,227 µs |  74–77 µs | 3.59–3.67 s |
+| Python, before these changes                 | 1,558–1,680 µs | 2,426–2,653 µs |  75–87 µs | 3.88–4.15 s |
+| Python, now                                  | 1,248–1,273 µs | 2,157–2,204 µs |  77–81 µs | 3.29–3.53 s |
 
 All times are from a Ryzen 7 9850X3D under WSL 2. The cost on other systems is not measured.
 
-On the CPU, `tape.backward` gives the whole backward pass to a thread of the runtime
-(`_on_runtime_thread` in `python/ember/_ext.mojo`). That is one region of the expensive
-kind, and all regions of the pass are then the cheap kind. The pass gains 200 to 280 µs. The
-losses and the parameters stay the same bit for bit. The check trained three models: a CNN
-with SGD, an MLP with Adam and an MLP in bfloat16.
+### Large steps run on a thread of the runtime
+
+On the CPU, the extension gives two parts of a large step to a thread of the runtime
+(`_on_runtime_thread` in `python/ember/_ext.mojo`). Each part costs one hand-off, and all
+regions inside it are then the cheap kind.
+
+- **The backward pass.** `tape.backward` is one call, so the whole pass goes there.
+- **The layers of a `Sequential`.** `Sequential` gives each row of built-in layers to the
+  extension in one call (`Tape.chain`). The extension reads the layers and their parameters
+  first, and then records them as the layers do it call by call. A module of your own, or a
+  subclass of a layer, runs itself between two rows. A model that you write as a `Module`
+  with its own `forward` does not use this path.
+
+The tape, the losses and the parameters stay the same bit for bit. The check trained three
+models: a CNN with SGD, an MLP with Adam and an MLP in bfloat16.
 
 The runtime thread does not hold Python's lock (the GIL). The Python thread holds it and
-waits. This is safe because the backward pass does not use a Python object. It frees the
-outputs of operations, never an input, and only an input holds a NumPy array.
+waits. This is safe because the work does not use a Python object. The backward pass frees
+the outputs of operations, never an input, and only an input holds a NumPy array.
 
-A call with one region gains nothing, because the hand-off costs one expensive region. An
-operation of the forward pass is such a call, and so is the optimizer step of this model.
-With a hand-off the optimizer step took 82 µs, without it 74 to 77 µs. Thus the forward pass
-and the optimizer keep the higher cost. To remove it, the whole forward pass must be one
-call from Python. That is not built.
+A hand-off is not free. It wakes the threads of the runtime, and the two hand-offs of a step
+cost about 110 µs together. A step with few parallel regions loses more than it gains. With
+a hand-off in every step, a 16-32-4 MLP took 129 µs per step and not 18 µs. The 784-128-10
+MLP of MNIST took 282 µs and not 162 µs.
+
+So the extension counts the large values of a step. A large value has 262,144 elements or
+more, and parameters count too. From that size an elementwise loop uses threads. A step with
+two or more large values goes to a runtime thread. The count of the step before decides for
+the layers, because their values do not exist yet.
+
+Steps of 13 models, in µs, before these changes and with the rule (two runs each):
+
+| Model                          | Large values | Before      | Now         |
+| ------------------------------ | -----------: | ----------: | ----------: |
+| MLP 16-32-4, batch 8           |            0 |          18 |          17 |
+| MLP 784-128-10, batch 64       |            0 |     162–164 |     165     |
+| MLP 784-256-10, batch 64       |            0 |     268–283 |     276–283 |
+| MLP 784-512-10, batch 64       |            1 |     438–450 |     429–478 |
+| MLP 784-1024-10, batch 64      |            1 |     564–579 |     575–601 |
+| MLP 784-512-512-10, batch 64   |            2 |     797–826 |     730–751 |
+| MLP 784-128-10, batch 256      |            0 |     401–416 |     416–424 |
+| MLP 784-2048-10, batch 256     |            3 | 2,433–2,439 | 2,355–2,359 |
+| CNN 8-16, 12 x 12, batch 16    |            0 |         267 |     255–257 |
+| CNN 8-16, 28 x 28, batch 16    |            0 |     842–850 |     827–838 |
+| CNN 32-64, 28 x 28, batch 16   |            2 | 1,995–2,006 | 1,911–1,949 |
+| CNN 8-16, 28 x 28, batch 64    |            1 | 2,671–2,676 | 2,655–2,686 |
+| CNN 32-64, 28 x 28, batch 64   |            4 | 4,095–4,167 | 3,396–3,503 |
+
+The rule misses one case of these: the CNN 8-16 at batch 64 has one large value and stays on
+the Python thread. With a hand-off it took 2,515 to 2,534 µs, 5 % less.
+
+A call with one region gains nothing, because the hand-off costs one expensive region. The
+optimizer step of the MNIST CNN is such a call: with a hand-off it took 82 µs, without it
+74 to 77 µs. It stays on the Python thread.
 
 ## Requirements
 

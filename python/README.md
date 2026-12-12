@@ -52,8 +52,8 @@ Optimizers: `SGD`, `Adam`. The gradients come from a tape: `tape.input(array)` a
 `tape.backward(loss)` calculates the gradients, `tape.reset()` starts the next step. The
 backward pass frees each intermediate value as soon as it is not needed.
 
-A small CNN on MNIST trains at 3.6 s per epoch from Python. The same model written in Mojo
-takes 3.1 s. The [guide](https://nico-byte.github.io/ember/getting-started/python/)
+A small CNN on MNIST trains at 3.3 to 3.5 s per epoch from Python. The same model written
+in Mojo takes 3.1 to 3.4 s. The [guide](https://nico-byte.github.io/ember/getting-started/python/)
 explains the difference and lists the whole API.
 
 ## Training on a GPU

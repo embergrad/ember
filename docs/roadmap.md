@@ -181,7 +181,9 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   three inputs in Mojo, and up to seven
   arrays and numbers through `ember.compile` in Python.
 - From Python and in a program made with `mojo build`, a parallel region on the CPU costs
-  12 to 26 µs and not 2 to 5 µs. The backward pass from Python does not have this cost. See
+  12 to 26 µs and not 2 to 5 µs. From Python, the backward pass and the layers of a
+  `Sequential` do not have this cost in a large step. A model with its own `forward`, the
+  optimizer and the loss have it. See
   [the cost of a parallel region](getting-started/python.md#the-cost-of-a-parallel-region).
 - In a captured step, the scalars of a formula keep the values of the capture. An optimizer
   that a user writes as a formula cannot change a scalar from step to step there.

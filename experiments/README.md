@@ -113,7 +113,8 @@ What the numbers show:
   operation of the model crosses from Python into the compiled Mojo extension. With Ember
   0.3.0 on 2026-12-12 the difference was larger: 3.9 s from Python against 3.1 s from Mojo.
   The cause is the cost of a parallel region when the calling thread is not a thread of the
-  Mojo runtime. The backward pass now runs on such a thread, and Python takes 3.6 s. See
+  Mojo runtime. A large step now runs its layers and its backward pass on such a thread, and
+  Python takes 3.3 to 3.5 s. See
   [the cost of a parallel region](../docs/getting-started/python.md#the-cost-of-a-parallel-region).
 
 More detail, including where the time of an SD19 step goes, is in the docs:

@@ -289,6 +289,29 @@ def test_state_dict_round_trip():
         a.weight.assign(np.zeros((3, 3), np.float32))
 
 
+def test_state_dict_file_round_trip(tmp_path):
+    """The docs' way to save a model: `np.savez` and `np.load`."""
+
+    def build():
+        return ember.Sequential(
+            ember.Conv2d(1, 4, 3, padding=1),
+            ember.ReLU(),
+            ember.Flatten(),
+            ember.Linear(4 * 6 * 6, 3),
+        )
+
+    a, b = build(), build()
+    path = tmp_path / "model.npz"
+    np.savez(path, **a.state_dict())
+    x = rand(2, 1, 6, 6)
+    assert not np.array_equal(a(x), b(x))
+    b.load_state_dict(np.load(path))
+    np.testing.assert_array_equal(a(x), b(x))
+    assert list(a.state_dict()) == ["p0", "p1", "p2", "p3"]
+    with pytest.raises(ValueError):
+        ember.Linear(4, 2).load_state_dict(np.load(path))
+
+
 def test_sgd_step():
     p = ember.Parameter(rand(3, 4))
     before = p.numpy()

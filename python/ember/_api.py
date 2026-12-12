@@ -144,10 +144,12 @@ class Tensor:
 
     @property
     def shape(self) -> tuple:
+        """The size of each dimension."""
         return tuple(self._t.shape())
 
     @property
     def dtype(self) -> str:
+        """The element type: "float32" or "int32"."""
         return str(self._t.dtype())
 
     @property
@@ -207,6 +209,8 @@ class StepGraph:
         self.device = device
 
     def replay(self) -> None:
+        """Queue the recorded GPU work once more, on the same tensors. It
+        returns without waiting: `numpy()` or `item()` of an output waits."""
         self._g.replay()
 
     def __repr__(self) -> str:
@@ -315,6 +319,7 @@ class Tape:
         }
 
     def __len__(self) -> int:
+        """`len(tape)`: the number of values on the tape."""
         return int(self._tape.size())
 
     def _check(self, *values: Value) -> None:
@@ -339,6 +344,8 @@ class Value:
 
     @property
     def shape(self) -> tuple:
+        """The size of each dimension. It can be read after the backward
+        pass freed the value."""
         self._tape._check(self)
         return tuple(self._tape._tape.shape(self._id))
 
@@ -383,6 +390,7 @@ class Value:
         return Value(self._tape, self._tape._tape.op2(op, self._id, other._id))
 
     def relu(self) -> Value:
+        """max(0, x) for each element, as a new value."""
         return self._op1("relu")
 
     def relu_(self) -> Value:
@@ -391,15 +399,19 @@ class Value:
         return self._op1("relu_")
 
     def sigmoid(self) -> Value:
+        """1 / (1 + exp(-x)) for each element."""
         return self._op1("sigmoid")
 
     def tanh(self) -> Value:
+        """The hyperbolic tangent of each element."""
         return self._op1("tanh")
 
     def sum(self) -> Value:
+        """The sum of all elements, as a value with one element."""
         return self._op1("sum")
 
     def mean(self) -> Value:
+        """The mean of all elements, as a value with one element."""
         return self._op1("mean")
 
     def reshape(self, *shape) -> Value:
@@ -418,9 +430,11 @@ class Value:
         return self.reshape(self.shape[0], -1)
 
     def __add__(self, other: Value) -> Value:
+        """`x + y` for two values of one shape on one tape."""
         return self._op2("add", other)
 
     def __mul__(self, other: Value) -> Value:
+        """`x * y`, element by element, for two values of one shape."""
         return self._op2("mul", other)
 
     def __repr__(self) -> str:
@@ -574,6 +588,7 @@ class Parameter:
 
     @property
     def shape(self) -> tuple:
+        """The size of each dimension."""
         return tuple(self._p.shape())
 
     @property
@@ -609,9 +624,13 @@ class Module:
     array runs it directly."""
 
     def forward(self, x):
+        """The output for `x`. A `Value` is recorded on its tape and gives
+        a `Value`; an array runs directly and gives an array. A subclass
+        writes this method; call the module itself, `model(x)`, to use it."""
         raise NotImplementedError
 
     def __call__(self, x):
+        """`model(x)`: the same as `forward(x)`."""
         return self.forward(x)
 
     def parameters(self) -> list[Parameter]:
@@ -720,6 +739,8 @@ class ReLU(Module):
 
 
 class Sigmoid(Module):
+    """1 / (1 + exp(-x)), as `torch.nn.Sigmoid`."""
+
     def forward(self, x):
         return sigmoid(x)
 
@@ -728,6 +749,8 @@ class Sigmoid(Module):
 
 
 class Tanh(Module):
+    """The hyperbolic tangent, as `torch.nn.Tanh`."""
+
     def forward(self, x):
         return tanh(x)
 
@@ -736,6 +759,9 @@ class Tanh(Module):
 
 
 class MaxPool2d(Module):
+    """Max pooling of NCHW images over square windows, without padding, as
+    `torch.nn.MaxPool2d`. `stride` defaults to `kernel_size`."""
+
     def __init__(self, kernel_size: int, stride: int | None = None) -> None:
         self.kernel_size = kernel_size
         self.stride = stride
@@ -774,9 +800,11 @@ class Sequential(Module):
         return x
 
     def __getitem__(self, i: int) -> Module:
+        """`model[i]`: the module at position `i`."""
         return self.modules[i]
 
     def __len__(self) -> int:
+        """`len(model)`: the number of modules."""
         return len(self.modules)
 
     def __repr__(self) -> str:
@@ -807,9 +835,12 @@ class SGD:
         self._opt = _ext.sgd(_params(params), float(lr))
 
     def step(self) -> None:
+        """Update each parameter that has a gradient."""
         self._opt.step()
 
     def zero_grad(self) -> None:
+        """Forget the gradients, so that the next backward pass does not
+        add to them."""
         self._opt.zero_grad()
 
 
@@ -830,7 +861,10 @@ class Adam:
         )
 
     def step(self) -> None:
+        """Update each parameter that has a gradient."""
         self._opt.step()
 
     def zero_grad(self) -> None:
+        """Forget the gradients, so that the next backward pass does not
+        add to them."""
         self._opt.zero_grad()

@@ -21,6 +21,7 @@ from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
+from max.algorithm import parallelize
 
 from ember import Tensor, matmul_into, matmul_nt_into
 from ember.tensor import Device, StepGraph, capture, gpu_count
@@ -669,6 +670,56 @@ def capture_step(
 # --------------------------------------------------------------------------- #
 
 
+def _on_runtime_thread(body: Some[def() raises]) raises:
+    """Run `body` on a thread of the Mojo runtime and wait for it.
+
+    A parallel region costs 2 to 5 µs when a thread of the runtime starts
+    it, because that thread runs one of the tasks. The thread that runs
+    Python is not one of them: all tasks go to the pool, the caller waits,
+    and a region costs 12 to 26 µs. This function pays that cost one time,
+    and the regions inside `body` are then the cheap kind. It helps a call
+    that has two or more regions, such as a backward pass.
+
+    `body` runs on a thread that does not hold the GIL: the Python thread
+    holds it and waits. So `body` must not create, read or release a Python
+    object. A tensor that `numpy_view` made releases its array when its
+    last owner goes, so `body` must not drop the last owner of one.
+
+    Args:
+        body: The work. An error that it raises comes back to the caller.
+
+    Raises:
+        The error of `body`.
+    """
+    var failed = False
+    var message = String()
+    var failed_ptr = UnsafePointer(to=failed)
+    var message_ptr = UnsafePointer(to=message)
+
+    def task(i: Int) {imm body, imm failed_ptr, imm message_ptr}:
+        if i != 0:
+            return
+        try:
+            body()
+        except e:
+            failed_ptr[] = True
+            message_ptr[] = String(e)
+
+    # One task runs on the caller without a hand-off, so there are two.
+    parallelize(task, 2, 2)
+    if failed:
+        raise Error(message)
+
+
+def _cpu_only[dtype: DType](t: Tape[dtype]) -> Bool:
+    """If no value of a tape is on a GPU. GPU work stays on the thread that
+    made the launches before it."""
+    for i in range(len(t)):
+        if t[Value(i)].device().is_gpu():
+            return False
+    return True
+
+
 def _v(id: PythonObject) raises -> Value:
     return Value(Int(py=id))
 
@@ -879,7 +930,18 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         py_self: PythonObject, loss: PythonObject
     ) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        t.backward(_v(loss))
+        var v = _v(loss)
+        if not _cpu_only(t):
+            t.backward(v)
+            return PythonObject(None)
+        # The backward pass frees outputs of operations, never an input, and
+        # only an input holds a NumPy array: no Python object goes here.
+        var tape = UnsafePointer(to=t)
+
+        def body() raises {imm tape, imm v}:
+            tape[].backward(v)
+
+        _on_runtime_thread(body)
         return PythonObject(None)
 
     @staticmethod

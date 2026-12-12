@@ -6,6 +6,9 @@ models with PyTorch and are skipped where it is not installed.
 Run them against a built wheel with `make test-python`.
 """
 
+import sys
+import threading
+
 import numpy as np
 import pytest
 
@@ -226,6 +229,48 @@ def test_freed_and_retained_values():
     assert loss.item() == pytest.approx(float(loss.numpy()))
     assert tape.memory()["peak"] > 0
     assert "linear" in tape.summary()
+
+
+def test_backward_keeps_the_input_array():
+    """On the CPU the backward pass runs on a thread of the Mojo runtime,
+    which does not hold the GIL: it must not release the array of an input,
+    also when it frees a view of that input."""
+    x = rand(4, 6)
+    before = sys.getrefcount(x)
+    tape = ember.Tape()
+    xv = tape.input(x)
+    held = sys.getrefcount(x)
+    assert held > before
+    loss = ember.Linear(12, 3)(xv.reshape(2, 12)).sum()
+    tape.backward(loss)
+    assert sys.getrefcount(x) == held
+    tape.reset()
+    del xv, loss
+    assert sys.getrefcount(x) == before
+
+
+def test_backward_error_reaches_python():
+    tape = ember.Tape()
+    loss = ember.Linear(5, 3)(tape.input(rand(4, 5))).sum()
+    tape.backward(loss)
+    with pytest.raises(Exception, match="already ran"):
+        tape.backward(loss)
+
+
+def test_backward_from_a_second_python_thread():
+    x = rand(3, 4)
+    result = {}
+
+    def work():
+        tape = ember.Tape()
+        xv = tape.leaf(x)
+        (xv * xv).sum().backward()
+        result["grad"] = xv.grad
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join()
+    np.testing.assert_allclose(result["grad"], 2 * x, **TOL)
 
 
 def test_stale_values_and_mixed_tapes():

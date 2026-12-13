@@ -2,8 +2,14 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.3.2](https://github.com/nico-byte/ember/releases/tag/v0.3.2) - 2026-12-13
+
+- Fuse gradient writes in Mojo map and Python ember.compile ([ca4d932](https://github.com/nico-byte/ember/commit/ca4d9329cf7a0f61e181a9d6279508b0cd3c8201))
+- GPU: load bfloat16 pairs for narrow layer gradients without float32 casts ([cc2acbb](https://github.com/nico-byte/ember/commit/cc2acbb1b8a3b9dba624eeeda83817c9350a5580))
+
 ## [0.3.1](https://github.com/nico-byte/ember/releases/tag/v0.3.1) - 2026-12-13
 
+- Python: resolve CPython thread functions at runtime so ember.run links on macOS ([51a591f](https://github.com/nico-byte/ember/commit/51a591f73244d7e8a77ef5ca99ca68b40e2b8d67))
 - GPU: select smaller TF32 tiles for partial waves and cover unaligned matrix products ([560a6ea](https://github.com/nico-byte/ember/commit/560a6ea13072e287852c517cb2d6fcd49425a638))
 - Python: run CPU training loops on a Mojo worker with ember.run ([99b2c21](https://github.com/nico-byte/ember/commit/99b2c2149b4d71709b2bee3f762b383d5aae70d5))
 - Docs: what a batch copy from the host costs, and batches from a data set on the GPU ([0d2020b](https://github.com/nico-byte/ember/commit/0d2020b0e4cbc0cba3efdf71f93f23758fa94504))

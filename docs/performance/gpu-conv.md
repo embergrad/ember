@@ -81,4 +81,6 @@ stay in bfloat16. The [forward pass](gpu-tensor-cores.md#5-x-5-forward-pass)
 and [weight gradient](gpu-tensor-cores.md#5-x-5-weight-gradients) use tensor
 cores. The [input gradient](gpu-tensor-cores.md#5-x-5-input-gradients) uses
 the direct kernel for up to four input channels and tensor cores above that.
-The remaining passes widen bfloat16 inputs to float32.
+On the RTX 5060 Ti, the [GPU profile](gpu-tuning.md) also enables BF16 forward
+and weight gradients for unpadded 1 x 1 kernels at stride 1 and 3 x 3 kernels at
+stride 2 with padding 0 or 1. The remaining passes widen bfloat16 inputs to float32.

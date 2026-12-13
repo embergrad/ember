@@ -110,9 +110,10 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
 
 ### 0.10: hardware and what surrounds training
 
-- Until now the GPU code ran on one card, an RTX 5060 Ti. Before 1.0 it runs on a second
-  NVIDIA generation, on an AMD GPU and on the GPU of Apple silicon. The kernel choices are
-  measured there.
+- The RTX 5060 Ti is the first [measured device profile](performance/gpu-tuning.md).
+  Validate a second NVIDIA generation and data center GPUs, including memory limits,
+  numerical accuracy and training throughput. Evaluate AMD and Apple silicon separately
+  where the backend or instruction set needs different kernels.
 - A file format for the state of a model and of an optimizer.
 - A batch iterator over arrays: shuffled, with or without the last partial batch, copied
   to the GPU.

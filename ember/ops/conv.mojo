@@ -1069,9 +1069,8 @@ def _conv2d_gpu[
 ) raises -> Tensor[dtype]:
     """The forward pass on the GPU that holds `x`.
 
-    With stride 1 and padding 0 to 2, bfloat16 convolutions with
-    3-wide or 5 x 5 kernels run in bfloat16
-    (`forward_keeps_16_bits`). Other 16-bit operands are widened to float32
+    The shape and the device profile select native bfloat16 kernels.
+    Other 16-bit operands are widened to float32
     and the float32 pass runs in TF32, which holds every bfloat16 value."""
     var device = x.device()
     _same_device("the weight", device, weight)
@@ -1080,8 +1079,8 @@ def _conv2d_gpu[
         if not bias.is_contiguous():
             raise Error("conv2d: the bias must be contiguous")
     comptime if dtype.is_half_float() and has_accelerator():
-        if not gpu_conv.forward_keeps_16_bits[dtype](
-            _conv_shape(g, weight.layout.shape[0])
+        if not gpu_conv._prefer_native[dtype](
+            _conv_shape(g, weight.layout.shape[0]), gpu_context(device), False
         ):
             comptime F32 = DType.float32
             var b32 = bias.cast[F32]() if has_bias else Tensor[F32]([0])
@@ -1209,9 +1208,9 @@ def _conv2d_grads_gpu[
         var wide_dx = input_grad and not gpu_conv.input_grad_keeps_16_bits[
             dtype
         ](s16)
-        var wide_dw = weight_grad and not gpu_conv.weight_grad_keeps_16_bits[
-            dtype
-        ](s16)
+        var wide_dw = weight_grad and not gpu_conv._prefer_native[dtype](
+            s16, gpu_context(device), True
+        )
         if wide_dx or wide_dw:
             # These passes run in float32; the others, and the bias
             # gradient, which sums the 16-bit dy, in a second call.

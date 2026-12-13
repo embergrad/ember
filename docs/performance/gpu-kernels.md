@@ -1,5 +1,8 @@
 # How the GPU kernels work
 
+See [GPU tuning and profiles](gpu-tuning.md) for kernel selection, measured
+changes on the RTX 5060 Ti and instructions for testing a new device.
+
 Ember's GPU kernels are its own Mojo code. They use the low-level GPU API that ships with Mojo
 (`max.gpu`: launches, thread indices, block primitives). They do not use Modular's kernel
 libraries (`max.algorithm`, `linalg`, `nn`), so you can read and tune every kernel here. That

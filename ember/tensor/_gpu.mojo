@@ -25,6 +25,7 @@ from std.sys import has_accelerator
 from max.gpu.host import DeviceBuffer, DeviceContext
 
 from ember.tensor.device import Device, gpu_count
+from ember.kernels.gpu.tuning import _register
 
 
 struct _GpuMemory(Movable):
@@ -111,9 +112,9 @@ def gpu_context(device: Device) raises -> DeviceContext:
         while len(state[].contexts) <= device.index:
             state[].contexts.append(None)
         if not state[].contexts[device.index]:
-            state[].contexts[device.index] = DeviceContext(
-                device_id=device.index
-            )
+            var ctx = DeviceContext(device_id=device.index)
+            _register(ctx)
+            state[].contexts[device.index] = ctx^
         return state[].contexts[device.index].value()
 
 

@@ -1,7 +1,12 @@
 # Ember 🔥
 
-A small PyTorch-style tensor library written in [Mojo](https://mojolang.org), built around a
-blocked, SIMD-vectorized and parallel matmul kernel.
+Ember is a tensor and neural network library written in [Mojo](https://mojolang.org).
+Build models in Mojo or Python, pass in NumPy arrays, and train with automatic
+differentiation. Ember implements its own SIMD kernels for CPUs and CUDA kernels
+for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
+
+[GPU benchmarks](https://nico-byte.github.io/ember/performance/gpu-kernels/) ·
+[Contribute a GPU profile](docs/performance/gpu-tuning.md)
 
 **Documentation: [nico-byte.github.io/ember](https://nico-byte.github.io/ember/)**
 
@@ -14,20 +19,31 @@ pip install ember-mojo
 ```
 
 ```python
-import numpy as np, ember
-c = ember.matmul(a, b)      # a @ b for float32/float64 arrays
-y = ember.matmul_nt(a, w)   # a @ w.T without copying w.T
+import numpy as np
+import ember
 
-# Training: layers, a tape for the gradients, and an optimizer
+rng = np.random.default_rng(42)
+x = rng.random((64, 784), dtype=np.float32)
+labels = rng.integers(10, size=64, dtype=np.int64)
 model = ember.Sequential(ember.Linear(784, 128), ember.ReLU(), ember.Linear(128, 10))
 opt = ember.Adam(model.parameters(), lr=1e-3)
 tape = ember.Tape()
 loss = ember.cross_entropy(model(tape.input(x)), labels)
-tape.backward(loss); opt.step(); opt.zero_grad(); tape.reset()
+tape.backward(loss)
+opt.step()
+opt.zero_grad()
+tape.reset()
 ```
 
 The first import compiles Ember for your CPU (a few seconds). See
 [Use Ember from Python](https://nico-byte.github.io/ember/getting-started/python/).
+
+## GPU tuning
+
+Ember selects a kernel using the operation, tensor shape and GPU. The RTX 5060 Ti
+has a measured profile. Other devices use the existing general heuristics.
+Training never runs a tuning sweep. See the [developer guide](docs/performance/gpu-tuning.md)
+for measurements, supported settings and instructions for testing another card.
 
 ## What's in it
 

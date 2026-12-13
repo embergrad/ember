@@ -1,5 +1,11 @@
 # Contributing
 
+## Contribute GPU measurements
+
+Follow the [GPU tuning guide](performance/gpu-tuning.md) to benchmark a card,
+validate its settings and submit a profile with evidence. A report showing a
+regression or no improvement is useful even if the settings stay unchanged.
+
 ## Set up
 
 Follow [Install](getting-started/install.md). Before each commit, run:

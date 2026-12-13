@@ -40,6 +40,7 @@ from max.gpu.host import DeviceContext
 
 from ember.kernels.gpu.elementwise import GpuPointer, sm_count
 import ember.kernels.gpu.conv_tensor_core as conv16
+from ember.kernels.gpu.tuning import _policy
 from max.gpu import barrier, block_idx, global_idx, syncwarp, thread_idx
 from max.gpu.memory import AddressSpace, async_copy
 
@@ -1765,9 +1766,35 @@ def _aligned[dtype: DType](*ptrs: GpuPointer[dtype]) -> Bool:
     return True
 
 
+def _optional_gather_fits(s: ConvShape) -> Bool:
+    # A pointwise convolution can treat a whole image plane as one row.
+    if s.kernel_h == 1 and s.kernel_w == 1 and s.stride == 1 and s.padding == 0:
+        return s.batch * ceildiv(s.height * s.width, 8) * 8 < (1 << 31) - 1024
+    return (
+        s.kernel_h == 3
+        and s.kernel_w == 3
+        and s.stride == 2
+        and 0 <= s.padding <= 1
+        and s.batch * s.out_h * ceildiv(s.out_w, 8) * 8 < (1 << 31) - 1024
+    )
+
+
+def _prefer_native[
+    dtype: DType
+](s: ConvShape, ctx: DeviceContext, dw: Bool) raises -> Bool:
+    comptime if dtype != DType.bfloat16:
+        return False
+    if _optional_gather_fits(s):
+        var p = _policy(ctx).settings
+        if s.kernel_w == 1:
+            return (p.pointwise_wgrad if dw else p.pointwise_forward) == 1
+        return (p.stride2_wgrad if dw else p.stride2_forward) == 1
+    return forward_keeps_16_bits[dtype](s)
+
+
 def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
-    """Whether `conv2d` computes this stride-1 convolution
-    directly in bfloat16 for 3-wide or 5 x 5 kernels.
+    """Whether a native bfloat16 forward kernel supports this shape.
+    The device profile selects which optional kernels to use.
 
     Parameters:
         dtype: The element type.
@@ -1781,7 +1808,7 @@ def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
     """
     comptime if dtype != DType.bfloat16:
         return False
-    return conv16.gather_fits(
+    return _optional_gather_fits(s) or conv16.gather_fits(
         s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w, s.kernel_h
     )
 
@@ -1884,9 +1911,9 @@ def conv2d[
     s.check()
     comptime if dtype == DType.bfloat16:
         # The small-channel direct path applies to 3-wide kernels only.
-        if (s.channels > 4 or s.kernel_w == 5) and forward_keeps_16_bits[dtype](
-            s
-        ):
+        if (
+            s.channels > 4 or s.kernel_w != 3 or s.stride != 1
+        ) and forward_keeps_16_bits[dtype](s):
             if bias:
                 conv16.forward[True](
                     ctx,
@@ -1906,6 +1933,7 @@ def conv2d[
                     s.out_channels,
                     False,
                     kernel_w=s.kernel_w,
+                    stride=s.stride,
                 )
             else:
                 conv16.forward[False](
@@ -1926,6 +1954,7 @@ def conv2d[
                     s.out_channels,
                     False,
                     kernel_w=s.kernel_w,
+                    stride=s.stride,
                 )
             return
     var g = s.geometry()
@@ -2348,6 +2377,7 @@ def conv2d_weight_grad[
                 s.out_w,
                 s.out_channels,
                 kernel_w=s.kernel_w,
+                stride=s.stride,
             )
             return
     # Few columns: the register kernel.

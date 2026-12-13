@@ -56,7 +56,8 @@ from max.gpu.memory import (
     external_memory,
 )
 
-from ember.kernels.gpu.elementwise import GpuPointer, sm_count
+from ember.kernels.gpu.elementwise import GpuPointer
+from ember.kernels.gpu.tuning import _policy
 from ember.kernels.gpu.gemm import (
     Geometry,
     Operand,
@@ -840,9 +841,9 @@ def _start16[
 
 
 @always_inline
-def _copy16[dtype: DType, runs: Bool](
-    p: _Global[dtype], off: Int, s: _Shared[dtype], size: Int32
-):
+def _copy16[
+    dtype: DType, runs: Bool
+](p: _Global[dtype], off: Int, s: _Shared[dtype], size: Int32):
     """Zero-fill a group of eight. Each valid pair starts on four bytes."""
     comptime if runs:
         async_copy[16, fill=Scalar[dtype](0)](
@@ -895,9 +896,7 @@ def _issue16_tail[
         var size = sizes[q] if k0 + place[1] < k_end else Int32(0)
         comptime if X.K_CONTIGUOUS and not X.RUNS:
             size = min(size, Int32(2 * max(0, k_end - k0 - place[1])))
-        _copy16[dtype, X.RUNS](
-            p, Int(offs[q]), s.unsafe_offset(place[2]), size
-        )
+        _copy16[dtype, X.RUNS](p, Int(offs[q]), s.unsafe_offset(place[2]), size)
 
 
 @always_inline
@@ -1477,7 +1476,8 @@ def choose_mma[
     Raises:
         An error if a launch fails.
     """
-    var sms = sm_count(ctx)
+    var policy = _policy(ctx)
+    var sms = policy.sms
 
     @always_inline
     @__parameter
@@ -1493,15 +1493,16 @@ def choose_mma[
             # One large block occupies a multiprocessor for a whole wave.
             # Compare the padded area of all waves to the smaller grid.
             var slots = ceildiv(large, sms) * sms
-            if (
-                (m | n | k) % 4 == 0
-                and 2 * _mma_blocks(MMA_64, m, n, batches) < 7 * slots
-            ):
+            if (m | n | k) % 4 == 0 and 2 * _mma_blocks(
+                MMA_64, m, n, batches
+            ) < policy.settings.tf32_wave_eighths * slots:
                 run[MMA_64](1)
             else:
                 run[MMA_LARGE](1)
             return
     var fill = 3 * sms // 2
+    comptime if half:
+        fill = policy.settings.bf16_fill_percent * sms // 100
     if m > 32 and _mma_blocks(MMA_64, m, n, batches) >= fill:
         run[MMA_64](1)
         return
@@ -1548,7 +1549,7 @@ def choose_mma[
         and 2048 <= k <= 4096
         and k % 64 == 0
     ):
-        run[MMA_32](8)
+        run[MMA_32](policy.settings.tf32_projection_splits)
         return
     var s = _pow2_floor(max(1, min(small // blocks, k // 64)))
     if k // s <= 1024:

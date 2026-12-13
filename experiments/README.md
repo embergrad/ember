@@ -1,6 +1,11 @@
 # Experiments
 
-Each experiment trains the same model, on the same data, with the same optimizer, in Ember and
+[GPU tuning](../docs/performance/gpu-tuning.md) compares kernel choices on one
+NVIDIA device. Use it to measure a GPU and contribute settings.
+
+## Training comparisons
+
+Each training experiment trains the same model, on the same data, with the same optimizer, in Ember and
 in PyTorch. The two results show whether Ember learns correctly (the accuracy should
 match) and how fast it is and how much memory it needs.
 

@@ -55,7 +55,8 @@ from max.gpu.memory import (
     async_copy_wait_group,
 )
 
-from ember.kernels.gpu.elementwise import GpuPointer, sm_count
+from ember.kernels.gpu.elementwise import GpuPointer
+from ember.kernels.gpu.tuning import _policy
 from ember.kernels.gpu.tensor_core import choose_mma
 
 comptime Geometry = SIMD[DType.int64, 16]
@@ -2035,7 +2036,8 @@ def _choose[
     """Launch the register-staged kernel with the tile that computes the
     least area per element of C (on a tie, the larger one), K split as
     `_splits` says."""
-    var sms = sm_count(ctx)
+    var policy = _policy(ctx)
+    var sms = policy.sms
     var tiles = [large, medium, skinny, wide, small]
     var choice = 0
     var best = Float64(1e300)
@@ -2192,7 +2194,8 @@ def _choose_async[
     5. If such chunks would be longer than 1024, 64 x 64 tiles with K in
        chunks of at least 128 (K up to 16384), or the 256-thread 64 x 64
        tiles split for one block per multiprocessor (longer K)."""
-    var sms = sm_count(ctx)
+    var policy = _policy(ctx)
+    var sms = policy.sms
 
     @always_inline
     @__parameter
@@ -2224,7 +2227,7 @@ def _choose_async[
         elif (
             C.SLICES
             and batches == 1
-            and k >= 2048
+            and k >= policy.settings.fp32_ordered_min_k
             and k % (8 * TILE_64.bk) == 0
             and m % TILE_64.bm == 0
             and n % TILE_64.bn == 0
@@ -2292,7 +2295,8 @@ def _gather[
     """Launch a product of PIPELINED operands with the tile for its rows:
     the tile areas of `_choose` do not rank these, which a sweep over the
     convolutions of the benchmarks did."""
-    var sms = sm_count(ctx)
+    var policy = _policy(ctx)
+    var sms = policy.sms
 
     @always_inline
     @__parameter

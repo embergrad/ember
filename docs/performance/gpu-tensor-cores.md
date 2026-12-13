@@ -250,6 +250,8 @@ A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forwa
 For 5 x 5 kernels with stride 1 and padding from 0 to 2, the
 [forward pass](#5-x-5-forward-pass), [input gradient](#5-x-5-input-gradients)
 and [weight gradient](#5-x-5-weight-gradients) also stay in bfloat16.
+The [RTX 5060 Ti profile](gpu-tuning.md) also keeps the forward and weight
+gradient passes of the pointwise and stride 2 cases below in bfloat16.
 Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the
 TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
@@ -330,6 +332,14 @@ of the transposed weight and the output gradient. The weight is shared across
 images. The usual product alignment rules decide whether to widen the operands.
 For 64 images of 16 x 16 positions, 32 input and 64 output channels, this cut
 the cold cost from 88.9 to 21.9 thousand cycles on the RTX 5060 Ti.
+
+### Pointwise and stride 2 forward and weight gradients
+
+The [device profile](gpu-tuning.md) controls four additional paths independently.
+An unpadded 1 x 1 convolution at stride 1 reads a single value at each position.
+A 3 x 3 convolution at stride 2 with padding 0 or 1 reads windows two pixels
+apart. Both reuse the tiled tensor core kernels with float32 accumulation.
+The input gradient still uses its own shape and memory checks.
 
 ### Stride 2 input gradients
 

@@ -89,6 +89,8 @@ docs-api:
 	@uv run python docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
 	@uv run python docs/gen_python_api.py python/ember docs/reference/python.md --check
 	@uv run python scripts/gen_map_outputs.py --check
+	@uv run python experiments/tuning/profiles.py --check
+	@uv run python -m unittest discover -s experiments/tuning
 
 docs: docs-api
 	@uv run --group docs mkdocs build --strict

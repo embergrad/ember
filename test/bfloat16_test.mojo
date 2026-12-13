@@ -257,7 +257,7 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
     if gpu_count() == 0:
         return
     # [batch, channels, height, width, filters, kernel height, padding],
-    # optionally followed by kernel width (default 3). All use stride 1.
+    # optionally followed by kernel width (default 3) and stride (default 1).
     # The first rows are the CNN layers in the benchmarks. Other cases
     # cover positions per row that are not a
     # multiple of 8, channel counts that are not, each padding, kernels
@@ -307,16 +307,29 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
         # Wider padding and a non-square kernel keep the float32 fallback.
         [2, 5, 9, 8, 11, 5, 3, 5],
         [2, 7, 8, 9, 13, 3, 1, 5],
+        # Pointwise rows, including image planes ending mid-word.
+        [64, 32, 14, 14, 64, 1, 0, 1],
+        [2, 7, 9, 11, 33, 1, 0, 1],
+        [2, 3, 1, 1, 5, 1, 0, 1],
+        [4, 16, 8, 16, 32, 1, 0, 1],
+        # Even and odd starts for the 17-element stride-two windows.
+        [64, 32, 14, 14, 64, 3, 1, 3, 2],
+        [4, 32, 16, 16, 64, 3, 1, 3, 2],
+        [3, 7, 9, 17, 15, 3, 0, 3, 2],
+        [2, 8, 19, 21, 33, 3, 1, 3, 2],
+        [1, 1, 1, 1, 1, 3, 1, 3, 2],
+        [2, 4, 3, 3, 7, 3, 0, 3, 2],
     ]
     var gpu = Device.gpu()
     var seed = 100
     for s in shapes:
         var pad = s[6]
+        var stride = s[8] if len(s) > 8 else 1
         var kw = s[7] if len(s) > 7 else 3
         var x = _values([s[0], s[1], s[2], s[3]], seed)
         var w = _values([s[4], s[1], s[5], kw], seed + 1)
         var b = _values([s[4]], seed + 2)
-        var g = conv_geometry(x, w, 1, pad)
+        var g = conv_geometry(x, w, stride, pad)
         var dy = _values([s[0], s[4], g.out_h(), g.out_w()], seed + 3)
         var dw0 = _values(w.layout.shape, seed + 4)
         seed += 5
@@ -340,15 +353,23 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
             s[5],
             "x",
             kw,
+            ", stride ",
+            stride,
             ", padding ",
             pad,
         )
         results.assert_close(
             Float64(
                 _beyond_sum(
-                    conv2d(gx, gw, b.cast[BF16]().to(gpu), padding=pad),
-                    conv2d(x, w, b, padding=pad),
-                    conv2d(ax, aw, _absolute(b), padding=pad),
+                    conv2d(
+                        gx,
+                        gw,
+                        b.cast[BF16]().to(gpu),
+                        stride=stride,
+                        padding=pad,
+                    ),
+                    conv2d(x, w, b, stride=stride, padding=pad),
+                    conv2d(ax, aw, _absolute(b), stride=stride, padding=pad),
                 )
             ),
             0,
@@ -357,9 +378,9 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
         results.assert_close(
             Float64(
                 _beyond_sum(
-                    conv2d(gx, gw, padding=pad),
-                    conv2d(x, w, padding=pad),
-                    conv2d(ax, aw, padding=pad),
+                    conv2d(gx, gw, stride=stride, padding=pad),
+                    conv2d(x, w, stride=stride, padding=pad),
+                    conv2d(ax, aw, stride=stride, padding=pad),
                 )
             ),
             0,

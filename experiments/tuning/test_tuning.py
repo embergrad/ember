@@ -1,0 +1,104 @@
+"""Profile generation and tuner regression tests. No GPU required."""
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import compare
+import profiles as p
+import tune
+
+
+def item(name="Example", sms=36, rows=32):
+    return p.validate(
+        {
+            "version": 1,
+            "device": {"name": name, "sm": 120, "sms": sms},
+            "settings": {**p.DEFAULTS, "conv5_rows": rows},
+        }
+    )
+
+
+class ProfileTests(unittest.TestCase):
+    def test_precedence_and_fallback(self):
+        exact = item()
+        family = item("*", 36, 64)
+        arch = item("*", 0)
+        profiles = [arch, family, exact]
+        device = exact["device"]
+        self.assertIs(p.resolve(profiles, device), exact["settings"])
+        self.assertIs(
+            p.resolve(profiles, dict(device, name="Other")), family["settings"]
+        )
+        self.assertIs(p.resolve(profiles, dict(device, sms=42)), arch["settings"])
+        self.assertIs(p.resolve(profiles, dict(device, sm=90)), p.DEFAULTS)
+        self.assertEqual(p.generate(profiles), p.generate(list(reversed(profiles))))
+        self.assertNotIn("getenv", p.generate(profiles))
+
+    def test_schema(self):
+        for invalid in [True, 1.0, 0, 128, "32"]:
+            with self.assertRaises(ValueError):
+                p.validate(dict(item(), settings={**p.DEFAULTS, "conv5_rows": invalid}))
+        for invalid in [
+            dict(item(), version=True),
+            dict(item(), settings={}),
+            dict(item(), extra=1),
+        ]:
+            with self.assertRaises(ValueError):
+                p.validate(invalid)
+        with self.assertRaises(ValueError):
+            item('bad"name')
+        with self.assertRaises(ValueError):
+            item(sms=0)
+        with self.assertRaises(ValueError):
+            p.generate([item(), item()])
+        with self.assertRaises(ValueError):
+            p.unique_fields([("sm", 80), ("sm", 90)])
+
+    def test_coverage(self):
+        self.assertEqual(p.CHOICES.keys(), tune.GROUPS.keys())
+        self.assertTrue(all(len(set(cases)) >= 3 for cases in tune.GROUPS.values()))
+        self.assertEqual(p.TARGET.read_text(), p.generate(p.profiles()))
+
+    def test_cycles(self):
+        prefix = "x," * 10
+        text = "\n".join([prefix + "Metric Value", prefix + '"1,200"', prefix + "300"])
+        self.assertEqual(tune.profile_cycles(text), 500)
+        with self.assertRaises(ValueError):
+            tune.profile_cycles("no metrics")
+
+    def test_comparison(self):
+        order = []
+
+        def sample(i, case):
+            order.append(i)
+            return [100 if i == 0 else 95]
+
+        result = compare.compare("sample", 2, sample)
+        self.assertEqual(order, [0, 1, 1, 0] * 2)
+        self.assertEqual(result["ratio"], 0.95)
+
+    def test_gate(self):
+        self.assertTrue(tune.qualifies([0.85, 0.99]))
+        self.assertFalse(tune.qualifies([0.6, 1.01]))
+        self.assertFalse(tune.qualifies([0.97, 0.97]))
+
+    def test_cross_group_and_holdout(self):
+        groups = {
+            "pointwise_forward": ["conv a", "conv b", "conv c"],
+            "conv5_rows": ["conv d", "conv e", "conv f"],
+        }
+        args = SimpleNamespace(operation="conv", quick=False, cold=True)
+        for slow, expected in [("conv c", 0), ("conv f", 0), (None, 1)]:
+
+            def sample(shape, policy, cold, slow=slow):
+                self.assertEqual(policy["conv5_rows"], 32)
+                if policy["pointwise_forward"]:
+                    return [120 if cold and shape == slow else 80]
+                return [100]
+
+            with patch.object(tune, "GROUPS", groups), patch("builtins.print"):
+                result, _ = tune.search(
+                    args, p.DEFAULTS, {"block_bytes": 49152}, sample
+                )
+            self.assertEqual(result["pointwise_forward"], expected)

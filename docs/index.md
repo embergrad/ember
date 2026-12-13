@@ -1,10 +1,12 @@
 # Ember
 
-Ember is a small PyTorch-style tensor and training library in [Mojo](https://mojolang.org).
-It runs on the CPU and on a GPU, and you can use it from Mojo and from Python. Its center on
-the CPU is a blocked, SIMD-vectorized and parallel matrix multiplication. On the benchmark
-machine, its mean speed is higher than NumPy (OpenBLAS) and PyTorch (MKL) in each size range
-of the test. On a GPU, Ember runs its own kernels, written in Mojo.
+Ember is a tensor and neural network library written in [Mojo](https://mojolang.org).
+Build models in Mojo or Python, pass in NumPy arrays, and train with automatic
+differentiation. Ember implements its own SIMD kernels for CPUs and CUDA kernels
+for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
+
+Explore the [GPU kernel benchmarks](performance/gpu-kernels.md) or
+[measure a GPU and contribute a profile](performance/gpu-tuning.md).
 
 ```mojo
 --8<-- "docs/snippets/quickstart.mojo:matmul"

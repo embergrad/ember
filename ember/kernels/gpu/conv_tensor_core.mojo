@@ -18,7 +18,12 @@ positions always lie in one row of the image, the product counts the
 positions of a row up to a multiple of 8; the columns past the row are
 computed and not stored.
 
-A forward tile holds 16 pairs of (channel, kernel row) in weight order.
+A 1 x 1 gather treats each image plane as one row and processes 32
+channels per tile. At stride two, eight 3-wide windows span 17 input
+elements. Nine words cover either alignment. The gather separates the
+even and odd halves of adjacent words.
+
+At stride one with overlapping windows a tile holds 16 kernel rows.
 It is 48 deep for three columns and 80 deep for five.
 
 | Product | A | B |
@@ -62,7 +67,8 @@ from max.gpu.memory import (
     external_memory,
 )
 
-from ember.kernels.gpu.elementwise import GpuPointer, sm_count
+from ember.kernels.gpu.elementwise import GpuPointer
+from ember.kernels.gpu.tuning import _policy
 from ember.kernels.gpu.gemm import (
     Geometry,
     Output,
@@ -100,7 +106,10 @@ comptime _KM = Strided[False, True]
 """Marks a shared tile with one row per k."""
 
 comptime _U32 = DType.uint32
-comptime _Words = SIMD[_U32, 8]
+comptime _Raw[stride: Int] = SIMD[_U32, 8 * stride]
+"""Stride two needs nine words to span eight 3-wide windows."""
+
+comptime _Words = _Raw[1]
 """What `_fetch` returns: up to seven words and the bit shift in lane 7."""
 
 
@@ -113,7 +122,7 @@ struct GatherTiles(ImplicitlyCopyable):
     var bn: Int
     """Columns of C per block."""
     var bk: Int
-    """Depth of a tile, in elements (16 kernel rows for forward)."""
+    """Depth of a tile, in elements."""
     var wm: Int
     """Rows of C per warp, a multiple of 16."""
     var wn: Int
@@ -179,9 +188,9 @@ def _shf(lo: UInt32, hi: UInt32, sh: UInt32) -> UInt32:
 
 @always_inline
 def _fetch[
-    dtype: DType, //, kw: Int = KERNEL_W
-](p: GpuPointer[dtype], e: Int, lo4: Int, hi4: Int) -> _Words:
-    """The aligned words for eight windows of width `kw`. Lane 7 holds
+    dtype: DType, //, kw: Int = KERNEL_W, stride: Int = 1
+](p: GpuPointer[dtype], e: Int, lo4: Int, hi4: Int) -> _Raw[stride]:
+    """The aligned words for eight windows of width `kw`. The last lane holds
     the bit at which element e starts in the first word (0 or 16).
 
     `e` may be before the tensor or its last elements past it (the padding
@@ -189,11 +198,13 @@ def _fetch[
     not read and is 0: `lo4` and `hi4` are the addresses of the first and
     the last word that hold one. A word that holds one lies in the same
     page as that byte, so the loads never leave mapped memory."""
-    comptime assert kw == 3 or kw == 5
-    comptime words = 4 + kw // 2 + 1
+    comptime assert (stride == 1 and (kw == 1 or kw == 3 or kw == 5)) or (
+        stride == 2 and kw == 3
+    )
+    comptime words = (7 * stride + kw) // 2 + 1
     var a = Int(p) + 2 * e
     var a4 = a & ~3
-    var w = _Words(0)
+    var w = _Raw[stride](0)
     if a4 >= lo4 and a4 + 4 * (words - 1) <= hi4:
         var wp = GpuPointer[_U32](unsafe_from_address=a4)
         comptime for j in range(words):
@@ -203,7 +214,7 @@ def _fetch[
             var aj = a4 + 4 * j
             if aj >= lo4 and aj <= hi4:
                 w[j] = GpuPointer[_U32](unsafe_from_address=aj).unsafe_load(0)
-    w[7] = UInt32((a & 2) * 8)
+    w[8 * stride - 1] = UInt32((a & 2) * 8)
     return w
 
 
@@ -231,11 +242,11 @@ def _shl(x: UInt32, n: UInt32) -> UInt32:
 
 
 @always_inline
-def _tail_mask[words: Int](n: Int32) -> _Words:
+def _tail_mask[words: Int, stride: Int = 1](n: Int32) -> _Raw[stride]:
     """A mask of `words` words of two 16-bit elements each: all bits of
     the first `n` elements (none for n <= 0). Three instructions a word."""
     var bits = 16 * min(n, Int32(2 * words))
-    var m = _Words(0)
+    var m = _Raw[stride](0)
     comptime for j in range(words):
         m[j] = _shr(
             UInt32(0xFFFFFFFF), UInt32(max(Int32(32 * j + 32) - bits, 0))
@@ -244,9 +255,11 @@ def _tail_mask[words: Int](n: Int32) -> _Words:
 
 
 @always_inline
-def _window_mask[kw: Int = KERNEL_W](col: Int32, width: Int32) -> _Words:
-    """Mask the 8 + kw - 1 elements starting at col (at least 1 - kw)."""
-    var m = _tail_mask[4 + kw // 2](width - col)
+def _window_mask[
+    kw: Int = KERNEL_W, stride: Int = 1
+](col: Int32, width: Int32) -> _Raw[stride]:
+    """Mask the 7 * stride + kw elements starting at col (at least 1 - kw)."""
+    var m = _tail_mask[(7 * stride + kw + 1) // 2, stride](width - col)
     # Flipping a 5-wide kernel can put four elements before the row.
     comptime for j in range(kw // 2):
         m[j] &= _shl(
@@ -256,22 +269,34 @@ def _window_mask[kw: Int = KERNEL_W](col: Int32, width: Int32) -> _Words:
 
 
 @always_inline
-def _window[kw: Int = KERNEL_W](w: _Words, m: _Words) -> _Words:
+def _window[
+    kw: Int = KERNEL_W, stride: Int = 1
+](w: _Raw[stride], m: _Raw[stride]) -> _Raw[stride]:
     """Align the first element to bit zero and mask the padding."""
-    var x = _Words(0)
-    comptime for j in range(4 + kw // 2):
-        x[j] = _shf(w[j], w[j + 1], w[7]) & m[j]
+    var x = _Raw[stride](0)
+    comptime for j in range((7 * stride + kw + 1) // 2):
+        x[j] = _shf(w[j], w[j + 1], w[8 * stride - 1]) & m[j]
     return x
 
 
 @always_inline
-def _chunks[kw: Int = KERNEL_W](x: _Words) -> Array[SIMD[_U32, 4], kw]:
+def _chunks[
+    kw: Int = KERNEL_W, stride: Int = 1
+](x: _Raw[stride]) -> Array[SIMD[_U32, 4], kw]:
     """One eight-element chunk for each horizontal kernel offset."""
     var out = Array[SIMD[_U32, 4], kw](fill=SIMD[_U32, 4](0))
     comptime for d in range(kw):
         comptime for j in range(4):
             comptime i = d // 2 + j
-            comptime if d % 2 == 0:
+            comptime if stride == 2:
+                # The two halves of each word are consecutive positions.
+                # Select even or odd halves from adjacent words.
+                comptime t = 2 * j + d // 2
+                comptime if d % 2 == 0:
+                    out[d][j] = (x[t] & UInt32(65535)) | (x[t + 1] << 16)
+                else:
+                    out[d][j] = (x[t] >> 16) | (x[t + 1] & UInt32(0xFFFF0000))
+            elif d % 2 == 0:
                 out[d][j] = x[i]
             else:
                 out[d][j] = _shf(x[i], x[i + 1], 16)
@@ -295,7 +320,12 @@ def _put[dtype: DType](s: _SharedOf[dtype], at: Int, v: SIMD[_U32, 4]):
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(tiles.threads()))
 )
 def _conv16_kernel[
-    dtype: DType, vector: Bool, has_bias: Bool, tiles: GatherTiles
+    dtype: DType,
+    vector: Bool,
+    has_bias: Bool,
+    tiles: GatherTiles,
+    stride: Int,
+    KW: Int,
 ](
     y: GpuPointer[dtype],
     x: GpuPointer[dtype],
@@ -305,7 +335,7 @@ def _conv16_kernel[
     m: Int64,
 ):
     """y(m, n) = the sum over k of weight(m, k) x(n, k): the forward pass
-    of a 3- or 5-wide, stride-1 convolution, with n = (image, row, column up to
+    of a convolution, with n = (image, row, column up to
     a multiple of 8) and k = (channel, kernel row, kernel column).
 
     `weight` has rows of g[14] elements that start on 16-byte boundaries,
@@ -329,15 +359,15 @@ def _conv16_kernel[
     comptime THREADS = tiles.threads()
     comptime NC = BN // 8
     comptime BK = tiles.bk
-    comptime KW = BK // _PAIRS
+    comptime PAIRS = BK // KW
     comptime ROW = tiles._weight_row()
     comptime KC = BK // 8
     comptime UA = ceildiv(BM * KC, THREADS)
-    comptime UB = ceildiv(_PAIRS * NC, THREADS)
+    comptime UB = ceildiv(PAIRS * NC, THREADS)
     comptime SA = BM * ROW
     comptime SB = BK * BN
     comptime assert size_of[dtype]() == 2, "16-bit elements"
-    comptime assert BK == KW * _PAIRS, "whole kernel rows"
+    comptime assert BK == KW * PAIRS, "whole kernel rows"
     comptime assert WM % 16 == 0 and WN % 16 == 0, "whole m16 and n16 tiles"
 
     var M = Int(m)
@@ -383,18 +413,18 @@ def _conv16_kernel[
     # next tile to load, the channel, the kernel row and the element where
     # the window starts. A unit past the matrix never loads.
     var row_b = Array[Int32, UB](fill=Int32(-(1 << 30)))
-    var mask = Array[_Words, UB](fill=_Words(0))
+    var mask = Array[_Raw[stride], UB](fill=_Raw[stride](0))
     var ch = Array[Int32, UB](fill=0)
     var ky = Array[Int32, UB](fill=0)
     var at = Array[Int64, UB](fill=0)
     comptime for q in range(UB):
         var u = t + q * THREADS
         var n0 = col0 + 8 * (u % NC)
-        if u < _PAIRS * NC and n0 < N:
+        if u < PAIRS * NC and n0 < N:
             var row_col = divmod32(Int32(n0), o8, g[10])
             var img_row = divmod32(row_col[0], rows, g[11])
-            var r = img_row[1] - Int32(g[5])
-            var c = row_col[1] - Int32(g[6])
+            var r = img_row[1] * Int32(stride) - Int32(g[5])
+            var c = row_col[1] * Int32(stride) - Int32(g[6])
             var ch_ky = divmod32(Int32(u // NC), kh, g[12])
             ch[q] = ch_ky[0]
             ky[q] = ch_ky[1]
@@ -404,10 +434,10 @@ def _conv16_kernel[
                 + Int(c)
             )
             row_b[q] = r
-            mask[q] = _window_mask[KW](c, ws)
-    # A tile later a unit's pair is _PAIRS further. The steps are the same
+            mask[q] = _window_mask[KW, stride](c, ws)
+    # A tile later a unit's pair is PAIRS further. The steps are the same
     # for every thread, so no thread divides in the tile loop.
-    var pair_step = divmod32(Int32(_PAIRS), kh, g[12])
+    var pair_step = divmod32(Int32(PAIRS), kh, g[12])
     var at_step = Int64(Int(pair_step[0]) * plane + Int(pair_step[1]) * Int(ws))
     var at_wrap = Int64(plane - Int(kh) * Int(ws))
 
@@ -428,13 +458,13 @@ def _conv16_kernel[
 
     @always_inline
     @__parameter
-    def fetch() -> Array[_Words, UB]:
+    def fetch() -> Array[_Raw[stride], UB]:
         """Load this thread's windows of the next tile of the input, and
         step to the tile after it."""
-        var out = Array[_Words, UB](fill=_Words(0))
+        var out = Array[_Raw[stride], UB](fill=_Raw[stride](0))
         comptime for q in range(UB):
             if ch[q] < planes and UInt32(row_b[q] + ky[q]) < UInt32(hs):
-                out[q] = _fetch[KW](x, Int(at[q]), lo4, hi4)
+                out[q] = _fetch[KW, stride](x, Int(at[q]), lo4, hi4)
             ch[q] += pair_step[0]
             ky[q] += pair_step[1]
             at[q] += at_step
@@ -446,12 +476,14 @@ def _conv16_kernel[
 
     @always_inline
     @__parameter
-    def put(raw: Array[_Words, UB], stage: Int):
+    def put(raw: Array[_Raw[stride], UB], stage: Int):
         """Shift the chunks out of the windows and store them."""
         comptime for q in range(UB):
             var u = t + q * THREADS
-            if u < _PAIRS * NC:
-                var ch = _chunks[KW](_window[KW](raw[q], mask[q]))
+            if u < PAIRS * NC:
+                var ch = _chunks[KW, stride](
+                    _window[KW, stride](raw[q], mask[q])
+                )
                 comptime for d in range(KW):
                     _put(
                         Bs,
@@ -467,7 +499,7 @@ def _conv16_kernel[
     async_copy_wait_group(0)
     barrier()
     # Tile 1 loads while the k steps of tile 0 run.
-    var raw = Array[_Words, UB](fill=_Words(0))
+    var raw = Array[_Raw[stride], UB](fill=_Raw[stride](0))
     if n_tiles > 1:
         issue(1, 1)
         async_copy_commit_group()
@@ -556,6 +588,7 @@ def _conv16_kernel[
 def _conv16_wgrad_kernel[
     dtype: DType,
     kw: Int,
+    stride: Int,
     aligned: Bool,
     C: Output,
     tiles: GatherTiles,
@@ -570,7 +603,7 @@ def _conv16_wgrad_kernel[
     k_chunk: Int64,
 ):
     """dw(m, n) = the sum over k of dy(m, k) x(n, k): the weight gradient
-    of a 3- or 5-wide, stride-1 convolution, with m the output channel,
+    of a convolution, with m the output channel,
     n = (channel, kernel row, kernel column) and k = (image, row, column
     up to a multiple of 8).
 
@@ -677,7 +710,7 @@ def _conv16_wgrad_kernel[
     # The masks depend only on the column. It is the same in every tile
     # when a tile covers whole rows.
     var varying = step_rc[1] != 0
-    var wmask = _Words(0)
+    var wmask = _Raw[stride](0)
     var tmask = _Words(0)
 
     @always_inline
@@ -685,7 +718,7 @@ def _conv16_wgrad_kernel[
     def masks():
         """The masks of the tile to load: the window's columns inside the
         image, and the positions inside the row."""
-        wmask = _window_mask[kw](col - Int32(g[6]), w)
+        wmask = _window_mask[kw, stride](col * Int32(stride) - Int32(g[6]), w)
         tmask = _tail_mask[4](ow - col)
 
     @always_inline
@@ -728,15 +761,15 @@ def _conv16_wgrad_kernel[
 
     @always_inline
     @__parameter
-    def fetch() -> Array[_Words, UB]:
+    def fetch() -> Array[_Raw[stride], UB]:
         """Load this thread's windows of the next tile of the input, and
         step to the tile after it."""
-        var out = Array[_Words, UB](fill=_Words(0))
+        var out = Array[_Raw[stride], UB](fill=_Raw[stride](0))
         var inside = k_at < k_end
-        var pos = Int(img) * image + Int(row) * Int(w) + Int(col)
+        var pos = Int(img) * image + (Int(row) * Int(w) + Int(col)) * stride
         comptime for q in range(UB):
-            if inside and UInt32(row + row_b[q]) < UInt32(h):
-                out[q] = _fetch[kw](x, Int(base_b[q]) + pos, lo4, hi4)
+            if inside and UInt32(row * Int32(stride) + row_b[q]) < UInt32(h):
+                out[q] = _fetch[kw, stride](x, Int(base_b[q]) + pos, lo4, hi4)
         k_at += BK
         img += step_ir[0]
         row += step_ir[1]
@@ -751,14 +784,14 @@ def _conv16_wgrad_kernel[
 
     @always_inline
     @__parameter
-    def put(raw: Array[_Words, UB], stage: Int):
+    def put(raw: Array[_Raw[stride], UB], stage: Int):
         """Shift the chunks out of the windows and store them. Positions
         past the row are 0 in both tiles."""
         var tail = SIMD[_U32, 4](tmask[0], tmask[1], tmask[2], tmask[3])
         comptime for q in range(UB):
             var u = t + q * THREADS
             if u < PB * KC:
-                var ch = _chunks[kw](_window[kw](raw[q], wmask))
+                var ch = _chunks[kw, stride](_window[kw, stride](raw[q], wmask))
                 comptime for d in range(kw):
                     var v = ch[d]
                     if o8 != ow:
@@ -905,15 +938,21 @@ def _pack[
 def _gather_geometry(
     images: Int,
     channels: Int,
-    height: Int,
-    width: Int,
+    var height: Int,
+    var width: Int,
     kernel_h: Int,
     pad_y: Int,
     pad_x: Int,
-    rows: Int,
-    cols: Int,
+    var rows: Int,
+    var cols: Int,
+    pointwise: Bool = False,
 ) -> Geometry:
     """Entries 0 to 13 of the kernels' geometry (see the module)."""
+    if pointwise:
+        width *= height
+        height = 1
+        cols *= rows
+        rows = 1
     var g = Geometry(0)
     var c8 = ceildiv(cols, 8) * 8
     g[0] = Int64(images)
@@ -966,8 +1005,24 @@ def gather_fits(
     )
 
 
+def _valid_gather(kh: Int, kw: Int, stride: Int, py: Int, px: Int) -> Bool:
+    if stride == 2:
+        return kh == 3 and kw == 3 and 0 <= px <= 1 and 0 <= py <= 1
+    if stride != 1:
+        return False
+    if kw == 1:
+        return kh == 1 and px == 0 and py == 0
+    return (kw == 3 or kw == 5) and 0 <= px < kw
+
+
 def _launch_forward[
-    dtype: DType, //, vector: Bool, has_bias: Bool, tiles: GatherTiles
+    dtype: DType,
+    //,
+    vector: Bool,
+    has_bias: Bool,
+    tiles: GatherTiles,
+    stride: Int,
+    kw: Int,
 ](
     ctx: DeviceContext,
     y: GpuPointer[dtype],
@@ -982,7 +1037,9 @@ def _launch_forward[
     comptime smem = 2 * (tiles.bm * row + tiles.bk * tiles.bn) * size_of[
         dtype
     ]()
-    ctx.enqueue_function[_conv16_kernel[dtype, vector, has_bias, tiles]](
+    ctx.enqueue_function[
+        _conv16_kernel[dtype, vector, has_bias, tiles, stride, kw]
+    ](
         y,
         x,
         weight,
@@ -1018,9 +1075,10 @@ def forward[
     m: Int,
     packed: Bool,
     kernel_w: Int = KERNEL_W,
+    stride: Int = 1,
 ) raises:
     """Queue y = the forward pass over `x`, [images, channels, height,
-    width], with a 3- or 5-wide kernel and stride 1.
+    width], with a 1-, 3- or 5-wide kernel.
 
     Parameters:
         dtype: The element type, 16 bits.
@@ -1045,13 +1103,14 @@ def forward[
         cols: Columns of `y`.
         m: Channels of `y`.
         packed: Whether `weight` is in `_pack`'s layout.
-        kernel_w: The kernel width, 3 or 5.
+        kernel_w: The kernel width, 1, 3 or 5.
+        stride: The spatial step, 1 or 2.
 
     Raises:
         An error for an unsupported width or if a launch fails.
     """
-    if kernel_w != KERNEL_W and kernel_w != 5:
-        raise Error("The forward gather needs a kernel width of 3 or 5")
+    if not _valid_gather(kernel_h, kernel_w, stride, pad_y, pad_x):
+        raise Error("Unsupported forward gather")
     var k = channels * kernel_h * kernel_w
     if not packed and (k % 8 != 0 or Int(weight) % 16 != 0):
         var copy = _pack[dtype, False](ctx, weight, m, k, 1)
@@ -1073,34 +1132,61 @@ def forward[
             m,
             True,
             kernel_w,
+            stride,
         )
         return
     var wt = weight
     var g = _gather_geometry(
-        images, channels, height, width, kernel_h, pad_y, pad_x, rows, cols
+        images,
+        channels,
+        height,
+        width,
+        kernel_h,
+        pad_y,
+        pad_x,
+        rows,
+        cols,
+        kernel_w == 1,
     )
     g[14] = Int64(ceildiv(k, 8) * 8)
     g[15] = Int64(k)
 
     @always_inline
     @__parameter
-    def run[T: GatherTiles]() raises:
+    def run[T: GatherTiles, kw: Int = KERNEL_W, step: Int = 1]() raises:
         if cols % 2 == 0 and Int(y) % 4 == 0:
-            _launch_forward[True, has_bias, T](ctx, y, x, wt, bias, g, m)
+            _launch_forward[True, has_bias, T, step, kw](
+                ctx, y, x, wt, bias, g, m
+            )
         else:
-            _launch_forward[False, has_bias, T](ctx, y, x, wt, bias, g, m)
+            _launch_forward[False, has_bias, T, step, kw](
+                ctx, y, x, wt, bias, g, m
+            )
 
     # From a sweep over the layers of the benchmarks (docs/performance/
     # gpu-tensor-cores.md). With K of 6 tiles or fewer, the start and the
     # end of a block cost more than its tiles, and the wide tile halves
     # the blocks. With few columns its blocks do not fill the GPU.
-    var n = images * rows * Int(g[9])
-    if kernel_w == 5:
-        run[FWD_5]()
+    var n = images * Int(g[7]) * Int(g[9])
+    if kernel_w == 1:
+        run[GatherTiles(64, 64, 32, 32, 32), 1]()
+    elif stride == 2:
+        run[FWD_64, 3, 2]()
+    elif kernel_w == 5:
+        var p = _policy(ctx)
+        if p.settings.conv5_rows == 64 and p.block_bytes >= 52 * 1024:
+            run[GatherTiles(64, 64, _PAIRS * 5, 32, 32), 5]()
+        else:
+            run[FWD_5, 5]()
     elif m > 32:
         run[FWD_64]()
     elif m > 16:
-        if k <= 6 * _FK and ceildiv(n, FWD_32_WIDE.bn) >= 8 * sm_count(ctx):
+        var p = _policy(ctx)
+        if (
+            k <= 6 * _FK
+            and ceildiv(n, FWD_32_WIDE.bn)
+            >= p.settings.conv3_wide_blocks * p.sms
+        ):
             run[FWD_32_WIDE]()
         else:
             run[FWD_32]()
@@ -1358,6 +1444,7 @@ def _launch_wgrad[
     dtype: DType,
     //,
     kw: Int,
+    stride: Int,
     aligned: Bool,
     tiles: GatherTiles,
     accumulate: Bool,
@@ -1380,6 +1467,7 @@ def _launch_wgrad[
             _conv16_wgrad_kernel[
                 dtype,
                 kw,
+                stride,
                 aligned,
                 StridedOutput[False],
                 tiles,
@@ -1415,6 +1503,7 @@ def _launch_wgrad[
         _conv16_wgrad_kernel[
             dtype,
             kw,
+            stride,
             aligned,
             StridedOutput[False],
             tiles,
@@ -1461,9 +1550,9 @@ def weight_grad[
     out_w: Int,
     out_channels: Int,
     kernel_w: Int = KERNEL_W,
+    stride: Int = 1,
 ) raises:
-    """Queue dw = (or +=) the weight gradient of a 3- or 5-wide,
-    stride-1 convolution.
+    """Queue dw = (or +=) the weight gradient of a convolution.
 
     Parameters:
         dtype: The element type, 16 bits.
@@ -1484,13 +1573,14 @@ def weight_grad[
         out_h: Output height.
         out_w: Output width.
         out_channels: Output channels.
-        kernel_w: The kernel width, 3 or 5.
+        kernel_w: The kernel width, 1, 3 or 5.
+        stride: The spatial step, 1 or 2.
 
     Raises:
         An error for an unsupported width or if a launch fails.
     """
-    if kernel_w != KERNEL_W and kernel_w != 5:
-        raise Error("The weight gradient gather needs a kernel width of 3 or 5")
+    if not _valid_gather(kernel_h, kernel_w, stride, padding, padding):
+        raise Error("Unsupported weight gradient gather")
     var g = _gather_geometry(
         images,
         channels,
@@ -1501,30 +1591,42 @@ def weight_grad[
         padding,
         out_h,
         out_w,
+        kernel_w == 1,
     )
     g[14] = Int64(out_channels)
     g[15] = Int64(images * out_channels * out_h * out_w)
     var m = out_channels
     var n = channels * kernel_h * kernel_w
-    var k = images * out_h * Int(g[9])
-    var sms = sm_count(ctx)
-    var aligned = out_w % 8 == 0 and Int(dy) % 16 == 0
+    var k = images * Int(g[7]) * Int(g[9])
+    var policy = _policy(ctx)
+    var sms = policy.sms
+    var aligned = Int(g[8]) % 8 == 0 and Int(dy) % 16 == 0
 
     @always_inline
     @__parameter
-    def run[T: GatherTiles, kw: Int = KERNEL_W]() raises:
+    def run[T: GatherTiles, kw: Int = KERNEL_W, step: Int = 1]() raises:
         var blocks = ceildiv(m, T.bm) * ceildiv(n, T.bn)
-        var splits = max(1, min(ceildiv(2 * sms, blocks), k // (8 * T.bk)))
+        var splits = max(
+            1,
+            min(
+                ceildiv(policy.settings.wgrad_blocks_per_sm * sms, blocks),
+                k // (policy.settings.wgrad_min_tiles * T.bk),
+            ),
+        )
         if aligned:
-            _launch_wgrad[kw, True, T, accumulate](
+            _launch_wgrad[kw, step, True, T, accumulate](
                 ctx, dw, x, dy, g, m, n, k, splits
             )
         else:
-            _launch_wgrad[kw, False, T, accumulate](
+            _launch_wgrad[kw, step, False, T, accumulate](
                 ctx, dw, x, dy, g, m, n, k, splits
             )
 
-    if kernel_w == 5:
+    if kernel_w == 1:
+        run[GatherTiles(64, 32, 64, 32, 16), 1]()
+    elif stride == 2:
+        run[WGRAD_64, 3, 2]()
+    elif kernel_w == 5:
         run[WGRAD_5, 5]()
     elif m > 32:
         if aligned:

@@ -1,5 +1,5 @@
 site_name: Ember
-site_description: A small PyTorch-style tensor library in Mojo, built around a fast matmul.
+site_description: A tensor and neural network library in Mojo with NumPy support, automatic differentiation and custom CPU and NVIDIA GPU kernels.
 site_url: https://nico-byte.github.io/ember/
 repo_url: https://github.com/nico-byte/ember
 copyright: Copyright 2026 nico-byte. Licensed under the Apache License 2.0.
@@ -86,6 +86,7 @@ nav:
       - How the matmul works: performance/matmul-design.md
       - GPU kernels:
           - How the GPU kernels work: performance/gpu-kernels.md
+          - GPU tuning and profiles: performance/gpu-tuning.md
           - Elementwise, sums and pooling: performance/gpu-elementwise.md
           - Matrix product: performance/gpu-matmul.md
           - Tensor cores: performance/gpu-tensor-cores.md

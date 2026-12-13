@@ -20,6 +20,11 @@ w = np.random.rand(1024, 2048).astype(np.float32)
 y = ember.matmul_nt(a, w)  # a @ w.T, with no copy of w.T
 ```
 
+On NVIDIA GPUs, Ember chooses kernels automatically. The RTX 5060 Ti has a
+tuned profile for matrix products and BF16 convolutions. Other GPUs use the
+general heuristics. See [GPU profiles and benchmarks](https://github.com/nico-byte/ember/blob/master/docs/performance/gpu-tuning.md)
+to measure a device from a source checkout.
+
 ## Training
 
 ```python

@@ -182,6 +182,8 @@ Only the GPU work is replayed, not the Python code:
   last batch of another size needs its own capture, or eager steps.
 - The step cannot copy between the host and the GPU: `numpy()`, `item()` and NumPy inputs
   raise an error while it is recorded.
+- The graph keeps the memory of the tensors that the step uses. A replay is valid after the
+  model, the optimizer and the tape are gone.
 
 Milliseconds per step on an RTX 5060 Ti, with the loss read after each step, best of 3 rounds
 of 300 steps. Times vary by up to 30% between runs. The models are those of

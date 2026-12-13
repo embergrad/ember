@@ -5,6 +5,8 @@ They compare the GPU with the CPU from the same seed, and replays with
 steps run one by one. Without a GPU they are skipped.
 """
 
+import gc
+
 import numpy as np
 import pytest
 
@@ -253,6 +255,59 @@ def test_replay_matches_eager(optimizer, dtype):
         graph.replay()
         replayed.append(out.item())
     np.testing.assert_allclose(replayed, eager, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("optimizer", ["sgd", "adam"])
+def test_replay_after_the_model_is_gone(optimizer):
+    """A graph shares the memory of the tensors that its step uses. A replay
+    is right after the model, the optimizer and the tape are gone, and it
+    does not write into tensors made after the capture."""
+    batches = [(rand(8, 20), RNG.integers(0, 5, 8)) for _ in range(4)]
+
+    def run(keep_model):
+        x = ember.Tensor.zeros((8, 20), device="gpu")
+        y = ember.Tensor.zeros((8,), dtype="int32", device="gpu")
+        out = ember.Tensor.zeros((), device="gpu")
+
+        def build():
+            model = mlp("gpu")
+            if optimizer == "sgd":
+                opt = ember.SGD(model.parameters(), lr=0.1)
+            else:
+                opt = ember.Adam(model.parameters(), lr=1e-2)
+            tape = ember.Tape()
+
+            def step():
+                opt.zero_grad()
+                loss = ember.cross_entropy(model(tape.input(x)), y)
+                tape.backward(loss)
+                opt.step()
+                out.copy_from(loss)
+                tape.reset()
+
+            graph = ember.capture(step)
+            return graph, ((model, opt, tape) if keep_model else None)
+
+        graph, kept = build()
+        gc.collect()
+        # New tensors of many sizes: they get the memory that is free now.
+        sizes = [n + extra for n in (2**k for k in range(15)) for extra in (0, n // 2)]
+        later = [
+            ember.Tensor(np.full(n, 1000, dtype=np.float32), device="gpu")
+            for n in sizes
+        ]
+        losses = []
+        for xb, yb in batches:
+            x.copy_from(xb)
+            y.copy_from(yb)
+            graph.replay()
+            losses.append(out.item())
+        for t in later:
+            assert (t.numpy() == 1000).all()
+        del kept
+        return losses
+
+    np.testing.assert_allclose(run(False), run(True), rtol=1e-6, atol=1e-7)
 
 
 def test_capture_rejects_host_copies():

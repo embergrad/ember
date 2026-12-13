@@ -381,6 +381,105 @@ def check_bf16_steps(mut results: TensorTestResults) raises:
         )
 
 
+def _orphan_graph(
+    adam: Bool,
+    x: Tensor[F32],
+    labels: Tensor[DType.int32],
+    loss: Tensor[F32],
+) raises -> StepGraph:
+    """The step of `_captured_steps`, recorded. The model, the optimizers
+    and the tape are gone when this returns: only the graph has their
+    memory."""
+    var gpu = Device.gpu()
+    var net = Net(gpu)
+    var sgd = SGD[F32](net.parameters(), lr=0.1)
+    var opt = Adam[F32](net.parameters(), lr=0.01)
+    var tape = Tape[F32]()
+
+    def step() raises {
+        mut tape,
+        mut sgd,
+        mut opt,
+        imm net,
+        imm x,
+        imm labels,
+        imm loss,
+        imm adam,
+    }:
+        if adam:
+            opt.zero_grad()
+        else:
+            sgd.zero_grad()
+        var l = ag.cross_entropy(tape, net(tape, tape.input(x.view())), labels)
+        tape.backward(l)
+        if adam:
+            opt.step()
+        else:
+            sgd.step()
+        var out = loss.view()
+        out.copy_from(tape[l])
+        tape.reset()
+
+    return capture(gpu, step)
+
+
+def _orphan_steps(adam: Bool) raises -> Tuple[List[Float64], Float64]:
+    """The losses of `_captured_steps` from a graph that is all that is left
+    of its model, and the number of elements that the replays changed in
+    tensors made after the capture."""
+    var gpu = Device.gpu()
+    var x = Tensor[F32].zeros([BATCH, 2, 8, 8], gpu)
+    var labels = Tensor[DType.int32].zeros([BATCH], gpu)
+    var loss = Tensor[F32].zeros(List[Int](), gpu)
+    var graph = _orphan_graph(adam, x, labels, loss)
+    # New tensors of many sizes: they get the memory that is free now.
+    var later = List[Tensor[F32]]()
+    var size = 1
+    while size <= 1 << 18:
+        for extra in range(3):
+            var t = Tensor[F32].zeros([size + extra * (size // 2)], gpu)
+            t.fill(1000)
+            later.append(t^)
+        size *= 2
+    var losses = List[Float64]()
+    for s in range(STEPS):
+        var b = _batch(s)
+        x.copy_from(b[0])
+        var host = Tensor[DType.int32]([BATCH])
+        for i in range(BATCH):
+            host.store(i, Int32(b[1][i]))
+        labels.copy_from(host)
+        graph.replay()
+        losses.append(Float64(loss.cpu().item()))
+    var changed = 0
+    for k in range(len(later)):
+        var back = later[k].cpu()
+        for i in range(back.size):
+            if back.load(i) != 1000:
+                changed += 1
+    return losses^, Float64(changed)
+
+
+def check_graph_keeps_tensors(mut results: TensorTestResults) raises:
+    """A graph shares the memory of the tensors its step uses: a replay is
+    right after the model is gone and new tensors exist."""
+    print("\nTest: a captured step after its model is gone")
+    for adam in [False, True]:
+        var name = String("Adam") if adam else String("SGD")
+        var captured = _captured_steps(adam)
+        var orphan = _orphan_steps(adam)
+        for s in range(STEPS):
+            results.assert_close(
+                orphan[0][s],
+                captured[0][s],
+                name + " step " + String(s) + ": loss without the model",
+                1e-6,
+            )
+        results.assert_close(
+            orphan[1], 0, name + ": tensors made after the capture"
+        )
+
+
 def check_training_steps(mut results: TensorTestResults) raises:
     print("\nTest: training steps on the GPU, eager and captured")
     for adam in [False, True]:
@@ -565,6 +664,7 @@ def training_gpu_test() raises:
     check_helpers(results)
     check_tape_ops(results)
     check_training_steps(results)
+    check_graph_keeps_tensors(results)
     check_bf16_steps(results)
     check_float64_conv(results)
     check_capture_errors(results)

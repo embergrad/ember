@@ -41,6 +41,13 @@ into the graph. A replay repeats that GPU work with the same addresses:
 - Buffers allocated during the recording belong to the graph. Freed ones are not handed to other
   tensors afterwards. A test showed this: a buffer allocated and dropped during the recording
   kept its address free while new buffers were allocated between replays.
+- Memory from before the recording that the step uses stays alive with the graph: the
+  parameters, their gradients, the optimizer state, the inputs. Each time GPU code takes the
+  address of a tensor during the recording, the graph gets a share of that tensor's memory.
+  Before this, the graph had only the addresses. Mojo destroys a value after its last use.
+  Thus a model that the code did not use after `capture` went away at once, and the next new
+  GPU tensor got its memory. Each replay then wrote weights into that tensor: a data set made
+  after the capture gave an infinite loss at the second step.
 - The inputs are tensors created before the capture. `copy_from` overwrites them between
   replays. The step copies the loss to a tensor that was also created before.
 - The host code of the body, including the tape's bookkeeping, runs only once. What it

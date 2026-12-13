@@ -7,12 +7,18 @@ strides are a `TensorLayout` from `ember.tensor.layout`.
 from std.memory import ArcPointer, unsafe_memcpy, unsafe_memset_zero
 from std.os import abort
 from std.python import PythonObject
-from std.sys import has_accelerator, simd_width_of
+from std.sys import has_accelerator, simd_width_of, size_of
 import std.random as random
 
 from ember.tensor._pointer import DataPointer
 from ember.tensor._alloc import alloc_data
-from ember.tensor._gpu import gpu_context, is_recording
+from ember.tensor._gpu import (
+    GpuMemory,
+    allocate_gpu,
+    gpu_context,
+    is_recording,
+    keep_for_graph,
+)
 from ember.tensor.device import Device
 import ember.kernels.gpu.elementwise as gpu_elementwise
 
@@ -42,15 +48,15 @@ struct _Buffer[dtype: DType](Movable):
 
     Either Ember allocated it and frees it, or it belongs to a Python object
     (a NumPy array) that the buffer keeps alive. GPU memory is a
-    `DeviceBuffer`, which frees it in stream order: after the work already
-    queued on the GPU.
+    `GpuMemory`, which the GPU frees in stream order: after the work
+    already queued on it. A recorded step that uses the memory shares it.
     """
 
     var ptr: DataPointer[Self.dtype]
     var owned: Bool
     var keeper: Optional[PythonObject]
     var device: Device
-    var gpu: Optional[DeviceBuffer[Self.dtype]]
+    var gpu: Optional[GpuMemory]
 
     def __init__(
         out self,
@@ -64,8 +70,13 @@ struct _Buffer[dtype: DType](Movable):
         self.device = Device.cpu()
         self.gpu = None
 
-    def __init__(out self, var gpu: DeviceBuffer[Self.dtype], device: Device):
-        self.ptr = gpu.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    def __init__(out self, var gpu: GpuMemory, device: Device):
+        self.ptr = (
+            gpu[]
+            .buffer.unsafe_ptr()
+            .unsafe_bitcast[Scalar[Self.dtype]]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
         self.owned = True
         self.keeper = None
         self.device = device
@@ -221,11 +232,10 @@ struct Tensor[dtype: DType](Copyable):
         comptime if not has_accelerator():
             raise Error(_NO_GPU)
         else:
-            var ctx = gpu_context(device)
-            var buffer = ctx.enqueue_create_buffer[Self.dtype](
-                max(layout.size(), 1)
+            var memory = allocate_gpu(
+                device, max(layout.size(), 1) * size_of[Self.dtype]()
             )
-            var buf = _Buffer[Self.dtype](buffer^, device)
+            var buf = _Buffer[Self.dtype](memory^, device)
             var ptr = buf.ptr
             return Self(_data=ptr, _layout=layout^, _buffer=ArcPointer(buf^))
 
@@ -407,9 +417,20 @@ struct Tensor[dtype: DType](Copyable):
             _not_on_gpu()
         return self._data
 
+    @always_inline
+    def _keep_for_graph(self):
+        """During a recording, let the graph share the memory of this GPU
+        tensor: the graph keeps the address. All GPU code takes the address
+        through `_gpu_ptr` or `_gpu_buffer`, which call this."""
+        comptime if has_accelerator():
+            if self._buffer:
+                if self._buffer.value()[].gpu:
+                    keep_for_graph(self._buffer.value()[].gpu.value())
+
     def _gpu_buffer(self, ctx: DeviceContext) -> DeviceBuffer[Self.dtype]:
         """A non-owning `DeviceBuffer` over the elements of a contiguous GPU
         tensor, for copies and kernels."""
+        self._keep_for_graph()
         return DeviceBuffer[Self.dtype](
             ctx, self._data, max(self.size, 1), owning=False
         )
@@ -1034,6 +1055,7 @@ struct Tensor[dtype: DType](Copyable):
     @always_inline
     def _gpu_ptr(self) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
         """The data pointer, as GPU kernels take it."""
+        self._keep_for_graph()
         return self._data.unsafe_origin_cast[MutAnyOrigin]()
 
     @always_inline

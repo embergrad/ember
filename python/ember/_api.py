@@ -200,7 +200,10 @@ class Tensor:
 
 class StepGraph:
     """A training step recorded by `capture`. `replay()` queues all of its
-    GPU work with one call and returns without waiting."""
+    GPU work with one call and returns without waiting.
+
+    The graph keeps the memory of the tensors that the step uses: a replay
+    is valid after the model, the optimizer and the tape are gone."""
 
     __slots__ = ("_g", "device")
 

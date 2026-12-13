@@ -37,6 +37,9 @@ A replay repeats the GPU work of the recording, and nothing else:
 - Tensors allocated during the recording, such as the tape's values and
   gradients, belong to the graph: their memory stays reserved for it and
   is not reused by other tensors while the graph exists.
+- The graph shares the memory of each older tensor that the step uses,
+  such as the parameters and the inputs. A replay is thus valid after the
+  model, the optimizer and the tape are gone.
 - Nothing in the body may wait for the GPU or copy between the host and the
   GPU: `to`, `cpu`, `item` and `copy_from` with a host tensor raise an
   error during the recording.
@@ -46,7 +49,13 @@ from std.sys import has_accelerator
 
 from max.gpu.host import DeviceGraph, DeviceGraphBuilder
 
-from ember.tensor._gpu import _set_recording, gpu_context, is_recording
+from ember.tensor._gpu import (
+    GpuMemory,
+    _set_recording,
+    gpu_context,
+    is_recording,
+    take_kept,
+)
 from ember.tensor.device import Device
 
 
@@ -54,22 +63,34 @@ struct StepGraph(Movable):
     """A recorded step, from `capture`.
 
     The graph keeps the memory of the tensors allocated while it was
-    recorded. Drop it to release that memory.
+    recorded. It also shares the memory of each older tensor that the step
+    uses, such as the parameters: a replay is valid after those tensors are
+    gone. Drop the graph to release that memory.
     """
 
     var _graph: DeviceGraph
     var device: Device
     """The GPU the step runs on."""
+    var _kept: List[GpuMemory]
+    """The memory from before the recording that the step reads or
+    writes."""
 
-    def __init__(out self, var graph: DeviceGraph, device: Device):
+    def __init__(
+        out self,
+        var graph: DeviceGraph,
+        device: Device,
+        var kept: List[GpuMemory],
+    ):
         """Wrap a recorded graph. Internal: use `capture`.
 
         Args:
             graph: The instantiated graph.
             device: Its GPU.
+            kept: The memory from before the recording that the step uses.
         """
         self._graph = graph^
         self.device = device
+        self._kept = kept^
 
     def replay(self) raises:
         """Queue the recorded step on the GPU and return without waiting.
@@ -116,11 +137,19 @@ def capture(device: Device, body: Some[def() raises]) raises -> StepGraph:
         # Finish the work queued so far: the graph must not depend on it.
         ctx.synchronize()
 
-        def build(mut builder: DeviceGraphBuilder) raises {imm body, imm device}:
+        def build(
+            mut builder: DeviceGraphBuilder,
+        ) raises {imm body, imm device}:
             _set_recording(device, builder.recording_context())
             try:
                 body()
             finally:
                 _set_recording(device, None)
 
-        return StepGraph(DeviceGraph.create(ctx, build), device)
+        var graph: DeviceGraph
+        try:
+            graph = DeviceGraph.create(ctx, build)
+        except e:
+            _ = take_kept()
+            raise e^
+        return StepGraph(graph^, device, take_kept())

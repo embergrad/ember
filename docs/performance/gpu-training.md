@@ -69,6 +69,42 @@ this card vary by up to 30% between runs:
 A copy of a new batch from the host into the step's input tensors adds 0.06 to 0.14 ms. Each
 `copy_from` from the host waits until the copy is done.
 
+Most of this time is not the wait. The table gives the µs that the copies of the images and
+the labels add to the MLP step. Each number is the best of 40 rounds of 200 steps. The variants
+ran in turn in one process, and each range is that of 4 to 6 runs. The last column compares
+each round with the same round of `copy_from` and gives the range of the medians:
+
+| Source of the batch | Batch 64 | Batch 256 | Step time against `copy_from` |
+| ------------------- | -------: | --------: | ----------------------------- |
+| Host memory, a wait after each copy (`copy_from`) | 49 to 59 | 95 to 131 | |
+| Host memory, no wait | 52 to 65 | 104 to 123 | 1 to 21% shorter |
+| Page-locked host memory, no wait | 55 to 78 | 92 to 101 | 25% shorter to 11% longer |
+| Only the labels, page-locked, no wait | 41 to 54 | 44 to 61 | |
+| A data set on the GPU | 17 to 24 | 19 to 25 | 26 to 43% shorter |
+
+One copy of 256 bytes from the host already adds 41 to 54 µs. The step has to wait for the
+copy on the GPU, with or without a wait on the host. Without the waits the step was shorter in
+the median, but not in its best round. Two runs of the same code differ by 3 to 7% in this
+comparison. PyTorch pays a similar price on this machine. With `copy_` from page-locked memory
+and `non_blocking=True`, a step of this size is 43 to 46 µs longer at batch 64. At batch 256 it
+is 69 to 70 µs longer.
+
+Ember keeps the wait. Without it, the GPU only gets the right data if the driver copies the
+source before the call returns. The CUDA driver does this for host memory that is not
+page-locked. In a test with 450 copies of 196 KiB to 64 MiB, no copy had wrong data when the
+source changed at once. A version that first copied the source to staging memory of its own
+does not depend on the driver. Its step was 1 to 14% shorter in the median. In the best round
+at batch 256 it was 10 to 14% longer.
+
+A data set that is on the GPU costs the least. A copy between two tensors on the same GPU does
+not wait, and a contiguous slice of the data set is a valid source. Here `x`, `labels` and
+`graph` are those of the captured step in [Training a network](../guide/training.md):
+
+```mojo
+--8<-- "docs/snippets/training_gpu.mojo:dataset"
+--8<-- "docs/snippets/training_gpu.mojo:batches"
+```
+
 The MLP step at batch 256 first replayed 42% slower than PyTorch's graph. Its kernels took
 114 µs against 98 µs for PyTorch's. Almost all of the gap was in the matrix products of the
 first layer. Their tile choice was not tuned on these shapes (see [Tile sizes and split

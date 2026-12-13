@@ -58,13 +58,26 @@ def main() raises:
         tape.reset()
     # --8<-- [end:eager]
 
+    # --8<-- [start:dataset]
+    # A data set of 8 batches on the GPU.
+    var host_images = Tensor[F32](8 * BATCH, 784)
+    host_images.rand()
+    var host_targets = Tensor[DType.int32](8, BATCH)
+    for i in range(8 * BATCH):
+        host_targets.store(i, Int32(i % 10))
+    var images = host_images.gpu()
+    var targets = host_targets.gpu()
+    # --8<-- [end:dataset]
+
     # --8<-- [start:capture]
     # The step's inputs and output: tensors that exist before the capture.
     var x = Tensor[F32].zeros([BATCH, 784], gpu)
     var labels = Tensor[DType.int32].zeros([BATCH], gpu)
     var loss = Tensor[F32].zeros(List[Int](), gpu)
 
-    def step() raises {mut tape, mut opt, imm model, imm x, imm labels, imm loss}:
+    def step() raises {
+        mut tape, mut opt, imm model, imm x, imm labels, imm loss
+    }:
         opt.zero_grad()
         var l = cross_entropy(tape, model(tape, tape.input(x.view())), labels)
         tape.backward(l)
@@ -81,3 +94,12 @@ def main() raises:
         graph.replay()
         print("loss", loss.cpu().item())
     # --8<-- [end:capture]
+
+    # --8<-- [start:batches]
+    for b in range(8):
+        # Each batch is a contiguous slice. A copy on the GPU does not wait.
+        x.copy_from(images.slice(b * BATCH, 0, BATCH, 784))
+        labels.copy_from(targets.slice(b, 0, 1, BATCH).view([BATCH]))
+        graph.replay()
+        print("loss", loss.cpu().item())
+    # --8<-- [end:batches]

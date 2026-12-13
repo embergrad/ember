@@ -123,6 +123,106 @@ def check_gpu_tensors(mut results: TensorTestResults) raises:
     results.assert_close(Float64(Int(raised)), 1, "missing GPU refused")
 
 
+def _wrong(g: Tensor[F32], value: Float32) raises -> Float64:
+    """The number of elements of a GPU tensor that differ from `value`."""
+    var host = g.cpu()
+    var wrong = 0
+    for i in range(host.size):
+        if host.load(i) != value:
+            wrong += 1
+    return Float64(wrong)
+
+
+def check_batch_copies(mut results: TensorTestResults) raises:
+    """Batches for a training step: from the host, where the source may
+    change as soon as the call returns, and from a data set on the GPU."""
+    if gpu_count() == 0:
+        print("\nSkipped: batch copies to the GPU (no GPU)")
+        return
+    print("\nTest: batch copies to the GPU")
+    var gpu = Device.gpu()
+    var big = Tensor[F32](2048, 2048)
+    big.rand()
+    var work = big.to(gpu)
+
+    # The GPU is busy when the copy starts, and the source changes at once.
+    var host = Tensor[F32](256, 784)
+    var g = Tensor[F32].zeros([256, 784], gpu)
+    var wrong = 0.0
+    for trial in range(10):
+        var value = Float32(trial + 1)
+        host.fill(value)
+        for _ in range(4):
+            var c = matmul(work, work)
+            _ = c.size
+        g.copy_from(host)
+        host.fill(-1)
+        wrong += _wrong(g, value)
+    results.assert_close(wrong, 0, "copy_from, then the source changes")
+
+    # The same for to(), with a source that is destroyed.
+    wrong = 0.0
+    for trial in range(10):
+        var value = Float32(trial + 1)
+        for _ in range(4):
+            var c = matmul(work, work)
+            _ = c.size
+        var moved = Tensor[F32].zeros([1], gpu)
+        if True:
+            var source = Tensor[F32](64, 784)
+            source.fill(value)
+            moved = source.to(gpu)
+            source.fill(-1)
+        wrong += _wrong(moved, value)
+    results.assert_close(wrong, 0, "to(), then the source is destroyed")
+
+    # Sizes from 1 element to above 1 MiB.
+    var counts: List[Int] = [1, 7, 1024, 100000, 3, 262144, 262145, 50000, 1]
+    wrong = 0.0
+    var kept = List[Tensor[F32]]()
+    for k in range(len(counts)):
+        var source = Tensor[F32](counts[k])
+        source.fill(Float32(k))
+        kept.append(source.to(gpu))
+        source.fill(-1)
+    for k in range(len(counts)):
+        wrong += _wrong(kept[k], Float32(k))
+    results.assert_close(wrong, 0, "sizes from 1 element to above 1 MiB")
+
+    # A data set on the GPU: each batch is a contiguous slice of it, and
+    # copy_from between two tensors on the GPU does not wait.
+    comptime BATCHES = 8
+    comptime BATCH = 16
+    var images = _counting([BATCHES * BATCH, 12])
+    var targets = Tensor[DType.int32](BATCHES, BATCH)
+    for i in range(BATCHES * BATCH):
+        targets.store(i, Int32(i * 3))
+    var gpu_images = images.to(gpu)
+    var gpu_targets = targets.to(gpu)
+    var x = Tensor[F32].zeros([BATCH, 3, 2, 2], gpu)
+    var labels = Tensor[DType.int32].zeros([BATCH], gpu)
+    var image_errors = 0
+    var label_errors = 0
+    for b in range(BATCHES):
+        x.copy_from(
+            gpu_images.slice(b * BATCH, 0, BATCH, 12).view([BATCH, 3, 2, 2])
+        )
+        labels.copy_from(gpu_targets.slice(b, 0, 1, BATCH).view([BATCH]))
+        var got = x.cpu()
+        var got_labels = labels.cpu()
+        for i in range(BATCH * 12):
+            if got.load(i) != images.load(b * BATCH * 12 + i):
+                image_errors += 1
+        for i in range(BATCH):
+            if got_labels.load(i) != targets.load(b * BATCH + i):
+                label_errors += 1
+    results.assert_close(Float64(image_errors), 0, "batches of images")
+    results.assert_close(Float64(label_errors), 0, "batches of int32 labels")
+    results.assert_close(
+        Float64(Int(gpu_images.cpu() == images)), 1, "the data set is unchanged"
+    )
+
+
 def _max_relative(cpu: Tensor[F32], gpu: Tensor[F32]) raises -> Float64:
     """The largest |cpu - gpu| / max(1, |cpu|) over the elements; 1e300 if
     one is not a number (`max` drops a NaN)."""
@@ -1067,6 +1167,7 @@ def device_test() raises:
     check_device_type(results)
     check_cpu_tensors(results)
     check_gpu_tensors(results)
+    check_batch_copies(results)
     check_gpu_elementwise(results)
     check_tanh(results)
     check_sigmoid(results)

@@ -94,9 +94,9 @@ other sizes, the CPU and PyTorch.
   `map`: the compiler rejects that. A learning rate or a threshold comes in as a value, as
   `lr` above. A number that is known when the program is compiled can stand in the formula.
 - `map_` writes the result into its first tensor and makes no new one.
-- A formula for `map_` can have two or three results. It returns them as a tuple, and `map_`
-  writes them into its first two or three tensors in one pass. Such a formula takes up to 12
-  values. The outputs must not share memory. See
+- A formula can have two, three or four results. It returns them as a tuple. `map_` writes
+  them into its first tensors in one pass, and `map` returns them as new tensors. Such a
+  formula takes up to 12 values. The outputs of `map_` must not share memory. See
   [A formula with several results](#a-formula-with-several-results).
 - On the tape, `ember.autograd.map` records a formula of one to three inputs together
   with its derivatives: `map[f, df](tape, x)`, `map[f, da, db](tape, a, b)` and
@@ -126,6 +126,16 @@ all the results at once:
 on. The other values are inputs: tensors or scalars, as for one result. Each step of the
 loop loads all its values before it stores a result. Thus the new parameter above uses the
 new velocity `v2`, and a result can also use the old elements of every output.
+
+`map` takes the same formula and writes none of its values. It returns a tuple of new
+tensors, one for each result:
+
+```mojo
+--8<-- "docs/snippets/quickstart.mojo:map2new"
+```
+
+A formula has at most four results. An AMSGrad step has four: the parameter, two averages
+and the largest second average.
 
 This is how to write your own optimizer at the speed of a built-in one. An Adam step as
 one formula takes the same time as `Adam.step()`: see

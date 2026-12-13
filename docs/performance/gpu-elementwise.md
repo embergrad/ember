@@ -82,8 +82,8 @@ before the `//` that makes the formula the first parameter.
 
 ### Several outputs
 
-`map_` also takes a formula with two or three results and writes them into its first two or
-three tensors. The kernel is `_formulas_kernel`. It differs from `_formula_kernel` in two
+`map_` also takes a formula with two to four results and writes them into its first
+tensors. The kernel is `_formulas_kernel`. It differs from `_formula_kernel` in two
 points. The formula returns its results as an array. The outputs are the first addresses of
 the address vector, so the kernel has no argument for them. The two vectors have 16 places,
 because a SIMD vector needs a power of two. `map_` takes up to 12 values.
@@ -103,8 +103,34 @@ compares `Adam.step()` with [Adam as a formula](../experiments/fused.md#an-optim
 of ten values. On the GPU both take 1.27 ms for 16,777,216 parameters. At 65,536 parameters the
 formula takes 6.4 µs and `Adam.step()` 13.3 µs, because the built-in step is two launches.
 
-`map_` with several results is 21 functions: two or three results, for each count of values
-up to 12. `scripts/gen_map_outputs.py` writes them into `ember/ops/map.mojo`.
+`map` with such a formula uses the same kernel and returns new tensors. It makes one tensor
+for each result and puts their addresses in the first places of the address vector. The
+values come after them. Each of the first places has the bit of a scalar, so the kernel does
+not read the new memory. A formula of 12 values and four results fills the 16 places.
+
+The functions with several results are 66. `map_` has 30: two to four results, for each
+count of values from the count of results to 12. `map` has 36: two to four results, for 1
+to 12 values. `scripts/gen_map_outputs.py` writes them into `ember/ops/map.mojo`.
+
+This count has a cost at compile time. At the first use of `map` or `map_` in a program, the
+compiler checks the body of each function of that name. The call of the kernel in the body
+is the cost, 3 to 9 ms for each function. The docstrings and the helper functions cost
+nothing. More calls add nothing, and a program that uses neither name pays nothing.
+
+The Quickstart example uses both names. Each time below is the mean of five builds after
+the first build.
+
+| Functions with several results | Build |
+| ------------------------------ | ----: |
+| 1, the function that the example calls | 2.72 s |
+| 21: `map_` with two and three results | 2.90 s |
+| 30: also `map_` with four results | 2.99 s |
+| 66: also `map` with two to four results | 3.23 s |
+
+A formula of `ember.compile` does not pay this cost. The module that `ember.compile` writes
+has the body of `map` in it and does not use the name. When the module called `map` and
+`map_`, with the 21 functions of two and three results, the first call of a formula took
+4.94 to 5.24 s. It takes 4.72 to 4.95 s now.
 
 ### tanh
 

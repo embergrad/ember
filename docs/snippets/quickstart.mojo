@@ -80,6 +80,12 @@ def main() raises:
     print(stepped[0, 0], velocity[0, 0])
     # --8<-- [end:map2]
 
+    # --8<-- [start:map2new]
+    # The same formula with `map`: two new tensors, and no value changes.
+    var both = map[momentum_step](stepped, velocity, g, lr, 0.9)
+    print(both[0][0, 0], both[1][0, 0])
+    # --8<-- [end:map2new]
+
     # --8<-- [start:layer]
     var layer = Linear[F32](128, 10)
     var y = relu(layer.forward(a))  # [64, 10]

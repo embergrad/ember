@@ -176,8 +176,8 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   thread over all of K. 1024 x 1024 x 1024 of equal elements is off by 1.1e-5, 3 times
   cuBLAS's error. Smaller products with a long K run in
   [slices](performance/gpu-matmul.md#ordered-slices).
-- `map` takes at most eight values and writes one tensor. `map_` also writes two or three
-  tensors from one formula of up to 12 values, in Mojo only. On the tape `map` takes one to
+- A formula with one result takes at most eight values. A formula with two to four results
+  takes up to 12 values, in Mojo only. On the tape `map` takes one to
   three inputs in Mojo, and up to seven
   arrays and numbers through `ember.compile` in Python.
 - From Python and in a program made with `mojo build`, a parallel region on the CPU costs

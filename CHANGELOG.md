@@ -2,6 +2,10 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.3.4](https://github.com/nico-byte/ember/releases/tag/v0.3.4) - 2026-12-13
+
+- Accelerate BF16 stride-2 convolution input gradients on GPU tensor cores ([03217ed](https://github.com/nico-byte/ember/commit/03217edde5a290d9ba08de8d3ff7483ee7b671f8))
+
 ## [0.3.3](https://github.com/nico-byte/ember/releases/tag/v0.3.3) - 2026-12-13
 
 - Tune FP32 and TF32 matmul, BF16 pointwise convolution gradients, CPU MSE and normalization ([d36dfc5](https://github.com/nico-byte/ember/commit/d36dfc56d8a98f903d59217281de4d9e8696cd73))

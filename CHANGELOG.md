@@ -2,6 +2,11 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.3.8](https://github.com/nico-byte/ember/releases/tag/v0.3.8) - 2026-12-14
+
+- Add versioned GPU training comparisons with PyTorch 2.15 and a benchmarking playbook ([dbda164](https://github.com/nico-byte/ember/commit/dbda164b4ce81d750e281ad92048bd8268de6473))
+- Reset FP32 split-K locks on every graph replay and support A100 GPU profiles ([c94f59f](https://github.com/nico-byte/ember/commit/c94f59f666bf031ec20565412ed66c5b5d4fe2ae))
+
 ## [0.3.7](https://github.com/nico-byte/ember/releases/tag/v0.3.7) - 2026-12-13
 
 - Add GPU tuning profiles and accelerate BF16 pointwise and stride-2 convolutions ([8fa14ab](https://github.com/nico-byte/ember/commit/8fa14aba1a88e972e6373031c6039097670c1993))

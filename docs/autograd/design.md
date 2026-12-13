@@ -320,8 +320,14 @@ each SD19 step. `step()` skips a parameter without a gradient.
 A backward function gets the buffer with `tape.grad_buffer(v)` and writes into it, e.g.
 with `matmul_tn_into(..., accumulate=tape.has_grad(v))`. Then it calls
 `tape.set_has_grad(v)`. For the weight of the first SD19 layer, this saves a copy of 67 MB
-in each step. The other operations pass a new tensor to `accumulate`, which copies it into
-a parameter's buffer.
+in each step.
+
+The backward pass of `map` writes each derivative directly into the parameter's buffer.
+If the same parameter appears twice, the second derivative adds to the first in the
+same loop that computes it. For other values, `tape.grad_in_place(v)` allows this
+addition when the tape owns the only reference to a contiguous, dense gradient.
+Shared gradients and uniform gradients go through `accumulate`. A unary map can also
+reuse its output gradient when the input needs a new gradient.
 
 ### Show the graph
 

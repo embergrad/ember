@@ -583,6 +583,35 @@ struct Tape[dtype: DType](Sized):
         ref buf = self._grads[v.id]
         return buf.view()
 
+    def grad_in_place(self, v: Value) -> Bool:
+        """Whether a backward function gains from writing the gradient of a
+        value into `grad_buffer(v)`, instead of passing a new tensor to
+        `accumulate`.
+
+        True for a parameter: `accumulate` copies a new tensor into the
+        buffer of the layer, or adds it. True also for a value whose
+        gradient is already a tensor that no other tensor shares: there
+        `accumulate` adds the new tensor in a second pass. For the first
+        gradient of any other value a new tensor is as good, because it
+        becomes the gradient without a copy.
+
+        Args:
+            v: The value.
+
+        Returns:
+            True if `grad_buffer(v)` is the place to write: overwrite it if
+            `has_grad(v)` is False, else add to it, then call
+            `set_has_grad(v)`.
+        """
+        if not self._needs_grad[v.id] or self._uniform[v.id]:
+            return False
+        if v.id == self._unit_seed:
+            return False
+        if self._param_of[v.id] >= 0:
+            return True
+        ref g = self._grads[v.id]
+        return self._has_grad[v.id] and g._is_sole_owner() and g.is_contiguous()
+
     def set_has_grad(mut self, v: Value):
         """Record that the gradient buffer of a value holds its gradient.
 

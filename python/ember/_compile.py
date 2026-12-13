@@ -603,18 +603,20 @@ def _one_pass(
     dtype: str,
     values: list[tuple[str, bool]],
     result: str | None = None,
+    into: str | None = None,
 ) -> list[str]:
     """The Mojo statements that run `formula` over `values` in one pass.
 
     Each value is an expression and whether it is a scalar. With `result`,
     the statements make a new tensor of that name, as `ember.ops.map` does.
-    Without it they write the first value, as `map_` does.
+    With `into` they write the tensor of that name. With neither they write
+    the first value, as `map_` does.
 
     They are the body of `map` and not a call of it. At the first use of
     `map` in a module, the compiler checks each function of that name, and
     that makes the build of each formula longer.
     """
-    name = "map" if result else "map_"
+    name = "map" if result or into else "map_"
     first = values[0][0]
     count = len(values)
     scalars = sum(1 << j for j, (_, scalar) in enumerate(values) if scalar)
@@ -627,7 +629,7 @@ def _one_pass(
         for j, (value, _) in enumerate(values)
         if j
     ]
-    target = first
+    target = into or first
     if result:
         target = result
         lines += [
@@ -657,16 +659,33 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
     # The gradient of the output is the last value of each backward formula:
     # below a sum or a mean it is one number (`Tape.uniform_grad`), which
     # `map` takes as a scalar, and its first value must be a tensor.
+    # A second formula adds this product to the gradient that an input
+    # already has, the value after `grad`, if `map` has a value left for it.
     grads = []
+    adds = tensors + scalars + 2 <= 8
     for i in range(tensors):
         d = _diff(root, ("x", i), {})
         grads.append(d != _ZERO)
         if d != _ZERO:
+            product = _mul(("x", "grad"), d)
             out.append(
-                _formula(
-                    f"_g{i}", [*params, "grad"], _mul(("x", "grad"), d), bf16
-                ).replace("xgrad", "grad")
+                _formula(f"_g{i}", [*params, "grad"], product, bf16).replace(
+                    "xgrad", "grad"
+                )
             )
+            if adds:
+                # Reuse the derivative, including its rounding to the tape
+                # dtype before accumulation on a bfloat16 tape.
+                typed = ", ".join(
+                    f"{p}: SIMD[D, w]" for p in [*params, "grad", "prior"]
+                )
+                out += [
+                    "@always_inline",
+                    f"def _a{i}[w: Int]({typed}) -> SIMD[D, w]:",
+                    f"    return prior + _g{i}[w]({args}, grad)",
+                    "",
+                    "",
+                ]
 
     load_x = [f"    var x{i} = Value(Int(py=ids[{i}]))" for i in range(tensors)]
     load_s = [f"    var s{j} = Float64(py=scalars[{j}])" for j in range(scalars)]
@@ -674,21 +693,54 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
     values += [(s, True) for s in ss]
     attrs = f"[{', '.join(ss)}]" if ss else "List[Float64]()"
 
-    def passes(grad: str, uniform: bool, indent: str) -> list[str]:
+    def passes(
+        grad: str, uniform: bool, indent: str, taken: list[str] | None = None
+    ) -> list[str]:
+        """One pass for each input that needs a gradient. The pass writes
+        the gradient buffer of a parameter, or adds to the gradient that
+        the input already has (`Tape.grad_in_place`). Else it makes a new
+        tensor, which becomes the gradient, or runs `taken`."""
         lines = []
+        given = [*values, (grad, uniform)]
+        deep = indent + "        "
         for i in range(tensors):
-            if grads[i]:
+            if not grads[i]:
+                continue
+            place = f"tape.grad_in_place(x{i})"
+            if not uniform:
+                place += f" and {grad}.is_contiguous()"
+            new_tensor = taken or [
+                *_one_pass(deep, f"_g{i}", "D", given, result="d"),
+                f"{deep}tape.accumulate(x{i}, d^)",
+            ]
+            lines += [f"{indent}if tape.needs_grad(x{i}):"]
+            if adds:
                 lines += [
-                    f"{indent}if tape.needs_grad(x{i}):",
+                    f"{indent}    if {place}:",
+                    f"{deep}var add_to = tape.has_grad(x{i})",
+                    f"{deep}var buffer = tape.grad_buffer(x{i})",
+                    f"{deep}if add_to:",
                     *_one_pass(
-                        indent + "    ",
-                        f"_g{i}",
+                        deep + "    ",
+                        f"_a{i}",
                         "D",
-                        [*values, (grad, uniform)],
-                        result="d",
+                        [*given, ("buffer", False)],
+                        into="buffer",
                     ),
-                    f"{indent}    tape.accumulate(x{i}, d^)",
+                    f"{deep}else:",
+                    *_one_pass(deep + "    ", f"_g{i}", "D", given, into="buffer"),
+                    f"{deep}tape.set_has_grad(x{i})",
                 ]
+            else:
+                # Eight values already: a gradient that the input has is
+                # added in a second pass.
+                lines += [
+                    f"{indent}    if not tape.has_grad(x{i}) and {place}:",
+                    f"{deep}var buffer = tape.grad_buffer(x{i})",
+                    *_one_pass(deep, f"_g{i}", "D", given, into="buffer"),
+                    f"{deep}tape.set_has_grad(x{i})",
+                ]
+            lines += [f"{indent}    else:", *new_tensor]
         return lines
 
     in_place = tensors == 1 and grads[0]
@@ -717,13 +769,18 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
             "        return",
         ]
     if in_place:
-        out += [
-            "    # The gradient of the output is not read again: it becomes the",
-            "    # gradient of the input.",
-            "    var dx = tape.take_grad(y)",
-            *_one_pass("    ", "_g0_into", "D", [("dx", False), *values]),
-            "    tape.accumulate(x0, dx^)",
-        ]
+        out += passes(
+            "tape.grad(y)",
+            False,
+            "    ",
+            taken=[
+                "            # The gradient of the output is not read again: it",
+                "            # becomes the gradient of the input.",
+                "            var dx = tape.take_grad(y)",
+                *_one_pass(" " * 12, "_g0_into", "D", [("dx", False), *values]),
+                "            tape.accumulate(x0, dx^)",
+            ],
+        )
     elif any(grads):
         out += passes("tape.grad(y)", False, "    ")
     else:

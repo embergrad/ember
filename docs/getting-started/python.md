@@ -234,8 +234,10 @@ tape.backward(loss)
   the Values, and returns a Value. An array beside a Value joins the tape as an input, a
   `Parameter` as a parameter.
 - The derivative comes from the formula. `compile` works it out for each input, and the
-  backward pass is one more loop or kernel for each input that needs a gradient. No
-  backward function is written.
+  backward pass runs a loop or kernel for each input that needs a gradient. It can
+  write directly into a parameter's gradient buffer. With seven arguments, adding to
+  an existing gradient takes a separate pass because the arguments and the output
+  gradient fill all eight input slots.
 - A formula can contain `+ - * / **`, comparisons, `&`, `|` and `~` between
   conditions, `abs`, NumPy's `exp`, `log`, `log1p`, `log2`, `log10`, `sqrt`, `tanh`,
   `maximum`, `minimum`, `where`, `clip`, `square` and `sign`, and `ember.relu`,

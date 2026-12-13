@@ -5,12 +5,25 @@ forward pass is `ember.ops.map`: one loop, or one GPU kernel. The backward
 pass needs the derivative of the formula with respect to each value, as a
 formula of the same values, and multiplies it by the gradient of the output
 in one more pass per value that needs a gradient.
+
+For a parameter the pass writes directly into the layer's gradient buffer.
+It can also add to an existing gradient when the tape owns it exclusively.
+Shared gradients still go through `Tape.accumulate`.
 """
 
 from ember.autograd.tape import Tape, Value
-from ember.ops.map import Formula1, Formula2, Formula3
+from ember.kernels.cpu.elementwise import MAP_VALUES, Values, ValuesFn
+from ember.ops.map import (
+    Formula1,
+    Formula2,
+    Formula3,
+    _pack1,
+    _pack2,
+    _pack3,
+    _run,
+)
 from ember.ops.map import map as map_eager
-from ember.ops.map import map_ as map_eager_
+from ember.tensor import Tensor
 
 
 def map[
@@ -144,160 +157,110 @@ def map[
 
 
 @always_inline
-def _chain1[
-    dtype: DType, df: Formula1[dtype], w: Int
-](grad: SIMD[dtype, w], x: SIMD[dtype, w]) -> SIMD[dtype, w]:
-    """The gradient of the input: grad * df(x)."""
-    return grad * df[w](x)
+def _times[
+    dtype: DType, k: Int, d: ValuesFn[dtype], adds: Bool, w: Int
+](values: Values[dtype, w]) -> SIMD[dtype, w]:
+    """The gradient that a formula of `k` inputs gives one of them: the
+    gradient of the output, value `k`, times the derivative `d` of the
+    inputs, values 0 to `k - 1`. With `adds`, value `k + 1` is the
+    gradient that the input has so far, and the result is their sum."""
+    var product = values[k] * d[w](values)
+    comptime if adds:
+        return values[k + 1] + product
+    else:
+        return product
 
 
-@always_inline
-def _chain2[
-    dtype: DType, d: Formula2[dtype], w: Int
-](grad: SIMD[dtype, w], a: SIMD[dtype, w], b: SIMD[dtype, w]) -> SIMD[dtype, w]:
-    return grad * d[w](a, b)
+def _give[
+    dtype: DType, //, k: Int, d: ValuesFn[dtype]
+](mut tape: Tape[dtype], i: Int, j: Int) raises:
+    """Give input `j` of node `i`, a formula of `k` inputs, its gradient: the
+    gradient of the output times `d`, in one pass.
 
+    The gradient of the output is a tensor or, below a `sum` or a `mean`,
+    one number (`Tape.uniform_grad`), which the pass takes as a scalar and
+    does not read from memory.
 
-@always_inline
-def _chain3[
-    dtype: DType, d: Formula3[dtype], w: Int
-](
-    grad: SIMD[dtype, w],
-    a: SIMD[dtype, w],
-    b: SIMD[dtype, w],
-    c: SIMD[dtype, w],
-) -> SIMD[dtype, w]:
-    return grad * d[w](a, b, c)
+    The pass writes where the gradient of the input lives, when the tape
+    has such a place (`Tape.grad_in_place`): the gradient buffer of a
+    parameter, or a gradient that the input already has. It overwrites a
+    buffer without a gradient and adds to one with a gradient, as the
+    built-in operations do for the weight of a layer. Else the result is a
+    new tensor, which becomes the gradient of the input without a copy.
+    """
+    var v = tape.nodes[i].inputs[j]
+    if not tape.needs_grad(v):
+        return
+    var x = tape.nodes[i].inputs[0]
+    var y = tape.nodes[i].output
+    var addresses = SIMD[DType.int64, MAP_VALUES](0)
+    var constants = SIMD[dtype, MAP_VALUES](0)
+    comptime for m in range(k):
+        addresses[m] = Int64(Int(tape[tape.nodes[i].inputs[m]]._gpu_ptr()))
+    var one = tape.uniform_grad(y)
+    var dense = True
+    if one:
+        constants[k] = Scalar[dtype](one.value())
+    else:
+        dense = tape.grad(y).is_contiguous()
+        addresses[k] = Int64(Int(tape.grad(y)._gpu_ptr()))
+    var direct = dense and tape.grad_in_place(v)
+    var result: Tensor[dtype]
+    if direct:
+        result = tape.grad_buffer(v)
+    elif k == 1 and not one:
+        # A unary formula has no further use for the output gradient.
+        # take_grad makes a contiguous copy if it cannot be reused.
+        result = tape.take_grad(y)
+        addresses[k] = Int64(Int(result._gpu_ptr()))
+    else:
+        if not dense:
+            raise Error(
+                "map: the gradient ", tape.grad(y).layout, " is not contiguous"
+            )
+        result = Tensor[dtype].uninitialized(tape.shape(x), tape[x].device())
 
-
-# The same products with the gradient as the last value: below a `sum` or a
-# `mean` the gradient of the output is one number (`Tape.uniform_grad`), which
-# `map` takes as a scalar. The pass then reads the inputs only.
-
-
-@always_inline
-def _scaled1[
-    dtype: DType, df: Formula1[dtype], w: Int
-](x: SIMD[dtype, w], grad: SIMD[dtype, w]) -> SIMD[dtype, w]:
-    return grad * df[w](x)
-
-
-@always_inline
-def _scaled2[
-    dtype: DType, d: Formula2[dtype], w: Int
-](a: SIMD[dtype, w], b: SIMD[dtype, w], grad: SIMD[dtype, w]) -> SIMD[dtype, w]:
-    return grad * d[w](a, b)
-
-
-@always_inline
-def _scaled3[
-    dtype: DType, d: Formula3[dtype], w: Int
-](
-    a: SIMD[dtype, w],
-    b: SIMD[dtype, w],
-    c: SIMD[dtype, w],
-    grad: SIMD[dtype, w],
-) -> SIMD[dtype, w]:
-    return grad * d[w](a, b, c)
+    var dst = Int(result._gpu_ptr())
+    if direct and tape.has_grad(v):
+        addresses[k + 1] = Int64(dst)
+        if one:
+            _run[k + 2, 1 << k, _times[dtype, k, d, True, ...]](
+                tape[x], dst, addresses, constants
+            )
+        else:
+            _run[k + 2, 0, _times[dtype, k, d, True, ...]](
+                tape[x], dst, addresses, constants
+            )
+    elif one:
+        _run[k + 1, 1 << k, _times[dtype, k, d, False, ...]](
+            tape[x], dst, addresses, constants
+        )
+    else:
+        _run[k + 1, 0, _times[dtype, k, d, False, ...]](
+            tape[x], dst, addresses, constants
+        )
+    if direct:
+        tape.set_has_grad(v)
+    else:
+        tape.accumulate(v, result^)
 
 
 def _backward1[
     dtype: DType, df: Formula1[dtype]
 ](mut tape: Tape[dtype], i: Int) raises:
-    var x = tape.nodes[i].inputs[0]
-    var y = tape.nodes[i].output
-    var one = tape.uniform_grad(y)
-    if one:
-        tape.accumulate(
-            x, map_eager[_scaled1[dtype, df, ...]](tape[x], one.value())
-        )
-        return
-    # The gradient of the output is not read again: it becomes the result.
-    var dx = tape.take_grad(y)
-    map_eager_[_chain1[dtype, df, ...]](dx, tape[x])
-    tape.accumulate(x, dx^)
+    _give[1, _pack1[dtype, df, ...]](tape, i, 0)
 
 
 def _backward2[
     dtype: DType, da: Formula2[dtype], db: Formula2[dtype]
 ](mut tape: Tape[dtype], i: Int) raises:
-    var a = tape.nodes[i].inputs[0]
-    var b = tape.nodes[i].inputs[1]
-    var y = tape.nodes[i].output
-    var one = tape.uniform_grad(y)
-    if one:
-        var g = one.value()
-        if tape.needs_grad(a):
-            tape.accumulate(
-                a, map_eager[_scaled2[dtype, da, ...]](tape[a], tape[b], g)
-            )
-        if tape.needs_grad(b):
-            tape.accumulate(
-                b, map_eager[_scaled2[dtype, db, ...]](tape[a], tape[b], g)
-            )
-        return
-    if tape.needs_grad(a):
-        tape.accumulate(
-            a,
-            map_eager[_chain2[dtype, da, ...]](tape.grad(y), tape[a], tape[b]),
-        )
-    if tape.needs_grad(b):
-        tape.accumulate(
-            b,
-            map_eager[_chain2[dtype, db, ...]](tape.grad(y), tape[a], tape[b]),
-        )
+    _give[2, _pack2[dtype, da, ...]](tape, i, 0)
+    _give[2, _pack2[dtype, db, ...]](tape, i, 1)
 
 
 def _backward3[
     dtype: DType, da: Formula3[dtype], db: Formula3[dtype], dc: Formula3[dtype]
 ](mut tape: Tape[dtype], i: Int) raises:
-    var a = tape.nodes[i].inputs[0]
-    var b = tape.nodes[i].inputs[1]
-    var c = tape.nodes[i].inputs[2]
-    var y = tape.nodes[i].output
-    var one = tape.uniform_grad(y)
-    if one:
-        var g = one.value()
-        if tape.needs_grad(a):
-            tape.accumulate(
-                a,
-                map_eager[_scaled3[dtype, da, ...]](
-                    tape[a], tape[b], tape[c], g
-                ),
-            )
-        if tape.needs_grad(b):
-            tape.accumulate(
-                b,
-                map_eager[_scaled3[dtype, db, ...]](
-                    tape[a], tape[b], tape[c], g
-                ),
-            )
-        if tape.needs_grad(c):
-            tape.accumulate(
-                c,
-                map_eager[_scaled3[dtype, dc, ...]](
-                    tape[a], tape[b], tape[c], g
-                ),
-            )
-        return
-    if tape.needs_grad(a):
-        tape.accumulate(
-            a,
-            map_eager[_chain3[dtype, da, ...]](
-                tape.grad(y), tape[a], tape[b], tape[c]
-            ),
-        )
-    if tape.needs_grad(b):
-        tape.accumulate(
-            b,
-            map_eager[_chain3[dtype, db, ...]](
-                tape.grad(y), tape[a], tape[b], tape[c]
-            ),
-        )
-    if tape.needs_grad(c):
-        tape.accumulate(
-            c,
-            map_eager[_chain3[dtype, dc, ...]](
-                tape.grad(y), tape[a], tape[b], tape[c]
-            ),
-        )
+    _give[3, _pack3[dtype, da, ...]](tape, i, 0)
+    _give[3, _pack3[dtype, db, ...]](tape, i, 1)
+    _give[3, _pack3[dtype, dc, ...]](tape, i, 2)

@@ -1090,6 +1090,57 @@ def check_map_inputs_on_tape(mut results: TensorTestResults) raises:
             _worst(ec, g[3]), 0, "three inputs, third" + tag, atol=1e-6
         )
 
+        # All three inputs name the same parameter. The first derivative
+        # overwrites the buffer and the next two must add to it. A second
+        # backward pass adds again, this time with a dense output gradient.
+        var weight = Parameter[F32](a.to(device))
+        var expected = Tensor[F32]([n])
+        for step in range(2):
+            var tape = Tape[F32]()
+            var p = tape.param(ParamRef[F32](weight))
+            var y = tape_map[
+                _fma[F32, ...],
+                _fma_da[F32, ...],
+                _fma_db[F32, ...],
+                _fma_dc[F32, ...],
+            ](tape, p, p, p)
+            if step == 1:
+                y = tape_mul(tape, y, tape.input(b.to(device)))
+            tape.backward(tape_sum(tape, y))
+            for i in range(n):
+                var scale = 1 + b.load(i) if step == 1 else Float32(1)
+                expected.store(i, 4 * a.load(i) * scale)
+            results.assert_close(
+                _worst(expected, weight.grad.cpu()),
+                0,
+                String("map parameter step ", step) + tag,
+                atol=2e-6,
+            )
+
+        # A previous contribution can still be visible through another
+        # tensor. Adding the derivative must leave the other view alone.
+        var prior = b.to(device)
+        var saved = prior.copy()
+        var shared = Tape[F32]()
+        var leaf = shared.leaf(a.to(device))
+        shared.accumulate(leaf, prior.view())
+        var cube = tape_map[
+            _product[F32, ...], _product_da[F32, ...], _product_db[F32, ...]
+        ](shared, leaf, leaf)
+        shared.backward(tape_sum(shared, cube))
+        results.assert_close(
+            _worst(prior, saved), 0, "map preserves shared gradient" + tag
+        )
+        var total = Tensor[F32]([n])
+        for i in range(n):
+            total.store(i, b.load(i) + 3 * a.load(i) * a.load(i))
+        results.assert_close(
+            _worst(total, shared.grad(leaf)),
+            0,
+            "map accumulates after detaching" + tag,
+            atol=2e-6,
+        )
+
 
 def _uniform_cases(
     device: Device, x: Tensor[F32], w: Tensor[F32]

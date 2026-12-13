@@ -338,6 +338,62 @@ def test_tape_mixes_values_arrays_and_scalars():
         huber(q, target)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_compiled_parameter_accumulation(device):
+    @ember.compile
+    def product(a, b):
+        return a * b
+
+    x = rand(1003)
+    weights = rand(1003)
+    p = ember.Parameter(x, device=device)
+    opt = ember.SGD([p], lr=0.1)
+    tape = ember.Tape()
+    for step in range(3):
+        if step == 2:
+            opt.zero_grad()
+        v = tape.param(p)
+        # A repeated input must see the contribution from its first use.
+        y = product(v, v)
+        if step == 1:
+            y = y * tape.input(ember.Tensor(weights, device=device))
+        tape.backward(y.sum())
+        expected = 2 * x * (1 + weights) if step == 1 else 2 * x
+        np.testing.assert_allclose(p.grad, expected, **TOL)
+        tape.reset()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_compiled_bfloat16_rounds_before_accumulation(device):
+    @ember.compile
+    def difference(a, b):
+        return 1.003 * b - a
+
+    p = ember.Parameter(rand(37), device=device)
+    tape = ember.Tape(dtype="bfloat16")
+    v = tape.param(p)
+    tape.backward(difference(v, v).sum())
+    # The second contribution rounds to 1 in bfloat16 before it meets -1.
+    np.testing.assert_array_equal(p.grad, 0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_compiled_gradient_at_argument_limit(device):
+    # Seven arguments plus the upstream gradient fill all eight slots.
+    # A prior gradient must still be added, in a separate pass.
+    @ember.compile
+    def scale(x, a, b, c, d, e, f):
+        return x * (a + b + c + d + e + f)
+
+    p = ember.Parameter(rand(37), device=device)
+    tape = ember.Tape()
+    for factor in (1, 2):
+        y = scale(tape.param(p), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+        tape.backward(y.sum())
+        np.testing.assert_array_equal(p.grad, 21 * factor)
+        tape.reset()
+
+
 def test_relu_slope_at_zero_is_zero():
     @ember.compile
     def my_relu(x):

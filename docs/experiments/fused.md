@@ -286,11 +286,21 @@ on float32 arrays, through `ember.compile` with a new result array, and with `ou
 - NumPy's GELU is slow because of `x**3`, which NumPy 2.5 computes with the general
   power: 35 ns per element, against 0.13 ns for `x * x * x`. `compile` writes the product.
 
-The next numbers are for the forward and the backward pass of `gelu(p).sum()` on a tape,
-for a parameter `p` of 65,536, 1,048,576 and 16,777,216 elements. They take 33 µs, 315 µs
-and 5.7 ms on the CPU, and 47 µs, 66 µs and 1.23 ms on the GPU. This is more than the Mojo
-case above, whose input is no parameter: the tape copies the gradient of a parameter into
-the parameter's buffer.
+### Gradient writes
+
+The backward pass of Mojo's `map` can write the derivative directly into a parameter's
+gradient buffer. How much does skipping the copy save over a full training step?
+The table gives median times in milliseconds for the forward pass, backward pass
+and SGD update together, with 16,777,216 float32 elements. Each of 12 rounds ran
+both versions in the same process on a Ryzen 7 9850X3D or an RTX 5060 Ti.
+
+| Loss | CPU, copy | CPU, direct | GPU, copy | GPU, direct |
+| --- | ---: | ---: | ---: | ---: |
+| `sum(gelu(p))` | 10.37 | 7.77 | 1.87 | 1.45 |
+| `mean((x * gamma + beta - t)²)` | 33.61 | 29.18 | 5.58 | 4.53 |
+
+The savings depend on the size of the buffer. At 65,536 elements the CPU time
+for the GELU step fell from 31.3 to 28.8 µs.
 
 ### Accuracy
 

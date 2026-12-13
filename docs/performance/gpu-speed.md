@@ -6,8 +6,9 @@ numbers are from the machine and the software that the [overview](gpu-kernels.md
 
 ## Measuring kernels
 
-The card limits its power, and its clock changes from run to run. A kernel's duration varied by
-up to 30% even under Nsight Compute. Its cycle count (`sm__cycles_elapsed.max`) varies by about
+The card changes its clock with the load ([Benchmarks](benchmarks.md#the-clock-of-the-card)),
+and the clock differs from run to run. A kernel's duration varied by up to 30% even under
+Nsight Compute. Its cycle count (`sm__cycles_elapsed.max`) varies by about
 1%. Thus the comparison of the kernels is in cycles, summed over all kernels of an operation (a
 split-K product counts its add).
 

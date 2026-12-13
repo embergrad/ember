@@ -100,6 +100,10 @@ picked 8 splits of K = 256 (73,400 against 24,600). On the 24 shapes the rules p
 split at most 6% slower than the best of the sweep. Every shape is now at most 3.7% slower than
 cuBLAS with cold caches and 2.6% with warm caches.
 
+The [sweep over 50 square sizes](benchmarks.md#matrix-product-on-the-gpu) shows a limit of the
+float32 kernel, for rows that are not a multiple of 4 elements long. Ember is then 2 to 25%
+slower than cuBLAS at most sizes from 1432. At smaller sizes it is up to 36% slower.
+
 Elements that are not 4 bytes wide, and operands that cannot copy whole tiles, use the older
 kernel, `_gemm_kernel`. It stages the next tile in registers (the `STAGED_*` tiles).
 

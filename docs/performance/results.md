@@ -6,7 +6,12 @@ selection and have a separate [measurement history](results/profiles.md).
 
 ## GPU training
 
-Versioned training reports are added after the release wheel passes the full suite.
+| GPU | Started (UTC) | Ember | PyTorch | Coverage |
+| --- | --- | --- | --- | --- |
+| [GeForce RTX 5060 Ti, 16 GB](results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132/index.md) | 2026-12-13 | 0.3.8 | 2.15.0+cu132 | 84 of 84 cases |
+
+The RTX 5060 Ti report covers MNIST and SD19 with MLP and CNN models in
+FP32, TF32 and BF16. The run started on December 14 in Berlin.
 
 ### Reading a comparison
 

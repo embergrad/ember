@@ -85,6 +85,7 @@ nav:
       - Fused formulas: experiments/fused.md
   - Performance:
       - Benchmark results: performance/results.md
+      - RTX 5060 Ti / Ember 0.3.8 / PyTorch 2.15.0: performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132/index.md
       - Historical measurements:
           - CPU training: performance/results/cpu.md
           - Python overhead: performance/results/python.md

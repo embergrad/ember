@@ -72,6 +72,9 @@ from ember.kernels.gpu.gemm import (
     reciprocal_bits,
 )
 from ember.kernels.gpu.tensor_core import (
+    MMA_32x64,
+    _gemm_mma16_kernel,
+    shared_bytes,
     _lanes16,
     _load16_a,
     _load16_b,
@@ -1141,6 +1144,179 @@ def input_grad[
         width,
         channels,
         True,
+    )
+
+
+def _fold_pairs[
+    dtype: DType
+](dx: GpuPointer[dtype], patches: GpuPointer[DType.float32], g: Geometry):
+    """For padding 1 and even sides, the center of each window starts a
+    2 x 2 square of input pixels. Its right and lower neighbors can also
+    contribute to three of those four pixels."""
+    var i = Int(global_idx.x)
+    var oh = Int(g[8])
+    var ow = Int(g[9])
+    var plane = oh * ow
+    if i >= Int(g[0] * g[1]) * plane:
+        return
+    var co = divmod32(Int32(i), Int32(plane), g[13])
+    var rc = divmod32(co[1], Int32(ow), g[14])
+    var x = Int(rc[1])
+    var y = Int(rc[0])
+    var a = Int(co[0]) * 9 * plane + Int(co[1])
+    var tl = patches.unsafe_load(a + 4 * plane)
+    var tr = patches.unsafe_load(a + 5 * plane)
+    var bl = patches.unsafe_load(a + 7 * plane)
+    var br = patches.unsafe_load(a + 8 * plane)
+    if x + 1 < ow:
+        tr += patches.unsafe_load(a + 3 * plane + 1)
+        br += patches.unsafe_load(a + 6 * plane + 1)
+    if y + 1 < oh:
+        bl += patches.unsafe_load(a + plane + ow)
+        br += patches.unsafe_load(a + 2 * plane + ow)
+        if x + 1 < ow:
+            br += patches.unsafe_load(a + ow + 1)
+    var out_at = 4 * (Int(co[0]) * plane + y * ow) + 2 * x
+    dx.unsafe_store(out_at, SIMD[DType.float32, 2](tl, tr).cast[dtype]())
+    dx.unsafe_store(
+        out_at + 2 * ow, SIMD[DType.float32, 2](bl, br).cast[dtype]()
+    )
+
+
+def _fold_stride2[
+    dtype: DType
+](
+    dx: GpuPointer[dtype],
+    patches: GpuPointer[DType.float32],
+    g: Geometry,
+    reciprocal: Int64,
+):
+    """Fold a 3 x 3 patch gradient into each pixel without atomic adds."""
+    var i = Int(global_idx.x)
+    var plane = Int(g[2] * g[3])
+    if i >= plane:
+        return
+    var channel = Int(block_idx.z) * Int(g[1]) + Int(block_idx.y)
+    var rc = divmod32(Int32(i), Int32(g[3]), reciprocal)
+    var y = Int(rc[0]) + Int(g[7])
+    var x = Int(rc[1]) + Int(g[7])
+    var oh = Int(g[8])
+    var ow = Int(g[9])
+    # y = 2 * oy + ky. Odd y admits only tap 1, even y taps 0 and 2.
+    # Apply the same rule to x. Clip both ends for partial windows.
+    var total = Float32(0)
+    comptime for r in range(2):
+        var oy = (y >> 1) - r
+        var ky = (y & 1) + 2 * r
+        if ky < 3 and 0 <= oy < oh:
+            comptime for c in range(2):
+                var ox = (x >> 1) - c
+                var kx = (x & 1) + 2 * c
+                if kx < 3 and 0 <= ox < ow:
+                    var row = channel * 9 + ky * 3 + kx
+                    total += patches.unsafe_load((row * oh + oy) * ow + ox)
+    dx.unsafe_store(channel * plane + i, Scalar[dtype](total))
+
+
+def _stride2_input_grad[
+    dtype: DType, //
+](
+    ctx: DeviceContext,
+    dx: GpuPointer[dtype],
+    dy: GpuPointer[dtype],
+    weight: GpuPointer[dtype],
+    g: Geometry,
+) raises:
+    """Compute W.T @ dy per image, keeping float32 through the overlap sum.
+
+    Uses the NCHW geometry from conv.mojo. The transposed weight is shared
+    across images. Only the operands need padded rows for 16-byte reads.
+    """
+    var batch = Int(g[0])
+    var channels = Int(g[1])
+    var m = channels * 9
+    var n = Int(g[8] * g[9])
+    var k = Int(g[10])
+    var parts = ctx.enqueue_create_buffer[DType.float32](batch * m * n)
+    var p = GpuPointer[DType.float32](
+        unsafe_from_address=Int(parts.unsafe_ptr())
+    )
+    var ga = Geometry(0)
+    var gb = Geometry(0)
+    var gc = Geometry(0)
+    ga[0] = 1
+    ga[1] = Int64(ceildiv(m, 8) * 8)
+    gb[0] = 1
+    gb[1] = Int64(ceildiv(n, 8) * 8)
+    gb[2] = Int64(k) * gb[1]
+    gc[0] = Int64(n)
+    gc[1] = Int64(m * n)
+    comptime T = MMA_32x64
+    comptime X = Strided[False, True]
+    comptime smem = shared_bytes[X, X, T, dtype]()
+
+    @always_inline
+    @__parameter
+    def product(a: GpuPointer[dtype], b: GpuPointer[dtype]) raises:
+        ctx.enqueue_function[
+            _gemm_mma16_kernel[
+                dtype, X, X, StridedOutput[False], T, False, DType.float32
+            ]
+        ](
+            p,
+            a,
+            b,
+            ga,
+            gb,
+            gc,
+            Int64(m),
+            Int64(n),
+            Int64(k),
+            Int64(1),
+            Int64(k),
+            grid_dim=(ceildiv(m, T.bm) * ceildiv(n, T.bn), 1, batch),
+            block_dim=T.threads(),
+            shared_mem_bytes=smem,
+            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
+                UInt32(smem)
+            ),
+        )
+
+    @always_inline
+    @__parameter
+    def with_weight(a: GpuPointer[dtype]) raises:
+        if n % 8 or Int(dy) % 16:
+            var packed = _pack[dtype, False](ctx, dy, batch * k, n, 1)
+            product(
+                a,
+                GpuPointer[dtype](unsafe_from_address=Int(packed.unsafe_ptr())),
+            )
+        else:
+            product(a, dy)
+
+    if m % 8 or Int(weight) % 16:
+        var packed = _pack[dtype, False](ctx, weight, k, m, 1)
+        with_weight(
+            GpuPointer[dtype](unsafe_from_address=Int(packed.unsafe_ptr()))
+        )
+    else:
+        with_weight(weight)
+    if g[7] == 1 and (Int(g[2]) | Int(g[3])) % 2 == 0 and Int(dx) % 4 == 0:
+        ctx.enqueue_function[_fold_pairs[dtype]](
+            dx,
+            p,
+            g,
+            grid_dim=ceildiv(batch * channels * n, 128),
+            block_dim=128,
+        )
+        return
+    ctx.enqueue_function[_fold_stride2[dtype]](
+        dx,
+        p,
+        g,
+        reciprocal_bits(Int(g[3])),
+        grid_dim=(ceildiv(Int(g[2] * g[3]), 128), channels, batch),
+        block_dim=128,
     )
 
 

@@ -1788,8 +1788,9 @@ def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
 
 
 def input_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
-    """As `forward_keeps_16_bits`, for `conv2d_input_grad`: also every
-    convolution with at most 4 input channels (the direct kernel).
+    """Whether the input gradient can use the 16-bit kernels, including
+    the direct kernel for at most four channels and the batched product
+    for selected 3 x 3 convolutions with stride 2.
 
     Parameters:
         dtype: The element type.
@@ -1803,7 +1804,28 @@ def input_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
     """
     comptime if dtype != DType.bfloat16:
         return False
-    return s.channels <= 4 or _input_grad_gathers(s)
+    return s.channels <= 4 or _input_grad_gathers(s) or _stride2_patches(s)
+
+
+def _stride2_patches(s: ConvShape) -> Bool:
+    # The general fold uses one grid plane per image and one row per channel.
+    if not (
+        s.stride == 2
+        and s.kernel_h == 3
+        and s.kernel_w == 3
+        and 0 <= s.padding <= 1
+        and 0 < s.batch <= 65535
+        and 8 <= s.channels <= 65535
+        and s.out_channels >= 16
+    ):
+        return False
+    # Budget 64 MiB for float32 patches and both possible BF16 copies.
+    # Each packed row starts on a 16-byte boundary.
+    var m = s.channels * 9
+    var n = s.out_h * s.out_w
+    var patches = 4 * s.batch * m * n
+    var packed = 16 * s.out_channels * (ceildiv(m, 8) + s.batch * ceildiv(n, 8))
+    return patches + packed <= (1 << 26)
 
 
 def _input_grad_gathers(s: ConvShape) -> Bool:
@@ -2011,6 +2033,9 @@ def conv2d_input_grad[
         _input_grad_small(ctx, dx, dy, weight, g, s)
         return
     comptime if dtype == DType.bfloat16:
+        if _stride2_patches(s):
+            conv16._stride2_input_grad(ctx, dx, dy, weight, g)
+            return
         if _input_grad_gathers(s):
             conv16.input_grad(
                 ctx,

@@ -72,5 +72,8 @@ windows through registers. [Convolutions in
 bfloat16](gpu-tensor-cores.md#convolutions-in-bfloat16) describes them.
 
 With 1 to 4 input channels, such a convolution also stays in bfloat16. Its forward pass uses the
-register-staged kernel, and its gradients use the direct kernels above where these apply. Ember
-widens the other bfloat16 convolutions to float32 and uses the kernels of this page.
+register-staged kernel, and its gradients use the direct kernels above where these apply.
+
+The input gradient can also use a batched matrix product for 1 x 1 kernels with stride 1
+and for [3 x 3 kernels with stride 2](gpu-tensor-cores.md#stride-2-input-gradients).
+The remaining passes widen bfloat16 inputs to float32.

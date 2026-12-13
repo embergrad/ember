@@ -376,25 +376,42 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
         )
 
 
-def check_pointwise_gradients(mut results: TensorTestResults) raises:
+def check_batched_conv_gradients(mut results: TensorTestResults) raises:
     if gpu_count() == 0:
         return
     # Aligned and odd channel/plane strides. Request all three gradients
     # together so the batched product must coexist with the other passes.
-    var shapes: List[List[Int]] = [[3, 32, 16, 64], [2, 7, 11, 13]]
+    # Batch, channels, height, width, filters, kernel, stride, padding.
+    var shapes: List[List[Int]] = [
+        [3, 32, 16, 16, 64, 1, 1, 0],
+        [2, 7, 11, 11, 13, 1, 1, 0],
+        [3, 32, 14, 14, 64, 3, 2, 1],
+        [2, 16, 16, 16, 32, 3, 2, 1],
+        [2, 9, 10, 14, 17, 3, 2, 1],
+        [1, 8, 2, 2, 16, 3, 2, 1],
+        [2, 8, 10, 13, 16, 3, 2, 1],
+        [2, 7, 12, 12, 16, 3, 2, 1],
+        [2, 9, 11, 13, 17, 3, 2, 1],
+        [4, 17, 15, 17, 33, 3, 2, 0],
+        [1, 8, 8, 10, 16, 3, 2, 0],
+        [2, 8, 1, 1, 16, 3, 2, 1],
+    ]
     for s in shapes:
-        var x = _values([s[0], s[1], s[2], s[2]], 101)
-        var w = _values([s[3], s[1], 1, 1], 102)
-        var b = _values([s[3]], 103)
-        var dy = _values([s[0], s[3], s[2], s[2]], 104)
+        var x = _values([s[0], s[1], s[2], s[3]], 101)
+        var w = _values([s[4], s[1], s[5], s[5]], 102)
+        var b = _values([s[4]], 103)
+        var g = conv_geometry(x, w, s[6], s[7])
+        var dy = _values([s[0], s[4], g.out_h(), g.out_w()], 104)
+        var name = String(
+            " for ", s[1], " channels, ", s[2], "x", s[3], ", stride ", s[6]
+        )
         var tape = Tape[BF16]()
         var a = tape.leaf(x.cast[BF16]().gpu())
         var p = tape.leaf(w.cast[BF16]().gpu())
         var q = tape.leaf(b.cast[BF16]().gpu())
-        var y = ag.conv2d(tape, a, p, q)
+        var y = ag.conv2d(tape, a, p, q, stride=s[6], padding=s[7])
         var d = tape.input(dy.cast[BF16]().gpu())
         tape.backward(ag.sum(tape, ag.mul(tape, y, d)))
-        var g = conv_geometry(x, w, 1, 0)
         results.assert_close(
             Float64(
                 _beyond_sum(
@@ -404,7 +421,7 @@ def check_pointwise_gradients(mut results: TensorTestResults) raises:
                 )
             ),
             0,
-            "pointwise input gradient",
+            "input gradient" + name,
         )
         var dw = Tensor[F32](w.layout.shape)
         var terms = Tensor[F32](w.layout.shape)
@@ -415,7 +432,7 @@ def check_pointwise_gradients(mut results: TensorTestResults) raises:
         results.assert_close(
             Float64(_beyond_sum(tape.grad(p), dw, terms)),
             0,
-            "pointwise weight gradient",
+            "weight gradient" + name,
         )
         results.assert_close(
             Float64(
@@ -424,7 +441,7 @@ def check_pointwise_gradients(mut results: TensorTestResults) raises:
                 )
             ),
             0,
-            "pointwise bias gradient",
+            "bias gradient" + name,
         )
 
 
@@ -640,7 +657,7 @@ def bfloat16_test() raises:
     check_channel_sums(results)
     check_conv_sums(results)
     check_gpu_conv_passes(results)
-    check_pointwise_gradients(results)
+    check_batched_conv_gradients(results)
     check_tape_ops(results)
     check_optimizers(results)
     results.print_summary()

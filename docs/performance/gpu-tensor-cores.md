@@ -246,7 +246,8 @@ need them.
 
 A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forward and backward
 ([Convolutions in bfloat16](#convolutions-in-bfloat16)). The input gradient of a
-1 x 1 convolution can use a batched product. Ember widens the remaining passes as
+1 x 1 convolution or a 3 x 3 convolution with stride 2 can use a batched product.
+Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the
 TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
 16-bit output gradient directly.
@@ -326,6 +327,43 @@ of the transposed weight and the output gradient. The weight is shared across
 images. The usual product alignment rules decide whether to widen the operands.
 For 64 images of 16 x 16 positions, 32 input and 64 output channels, this cut
 the cold cost from 88.9 to 21.9 thousand cycles on the RTX 5060 Ti.
+
+### Stride 2 input gradients
+
+For a 3 x 3 convolution with stride 2, each output position contributes to
+nine pixels per input channel. Ember multiplies the transposed weight by the
+output gradient of each image on tensor cores, keeping the patch gradients
+in float32. Each input pixel sums up to four overlapping contributions
+before rounding once to bfloat16. No two threads write the same pixel.
+
+With padding 1 and even image dimensions, one thread writes a 2 x 2 square
+starting at the center of a window. Its right and lower neighbors supply
+the other contributions. The general kernel uses the parity of the padded
+coordinates to find the contributing windows for one pixel at a time.
+
+This path needs padding 0 or 1, at least 8 input and 16 output channels,
+and at most 65,535 images and input channels each. Ember falls back to the
+previous implementation if the float32 patches and both possible aligned
+copies of the operands would exceed 64 MiB. For 64 images of 14 x 14 with
+32 input and 64 output channels, the patches use 3.45 MiB and the padded
+output gradient uses another 0.44 MiB.
+
+Thousands of GPU cycles per input gradient on the RTX 5060 Ti, with cold
+caches and padding 1, including packing and the overlap sum.
+
+| Images | Side | Channels in / out | v0.3.3 | Batched product and fold |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 14 | 32 / 64 | 354.8 | 70.2 |
+| 64 | 16 | 32 / 64 | 408.0 | 64.4 |
+| 16 | 28 | 64 / 128 | 1073.3 | 145.0 |
+
+For the 14 x 14 case, elapsed time per call fell from 141.7 to 37.7 µs,
+including allocation and kernel launches. Each timed block made 200 calls
+and synchronized the GPU at the end. These are medians over 16 blocks per
+build, running the builds in both orders. The forward pass and weight
+gradient use the same kernels as in v0.3.3.
+
+### Stride 1 gathers
 
 Before, Ember widened every bfloat16 convolution. The gathers of the float32 kernels copy one
 4-byte element at a time with `cp.async`, which has no 2-byte form and needs an aligned source.

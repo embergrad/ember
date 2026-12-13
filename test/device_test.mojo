@@ -638,8 +638,8 @@ def check_gpu_bfloat16(mut results: TensorTestResults) raises:
     # and 32 x 64 tiles that fill the GPU, 32 x 32 tiles without a split
     # and with 8 and 32 splits, 64 x 32 tiles with 4 splits; then sizes off
     # the tiles, a K that ends in half a tile, rows of C that are not
-    # 16-byte aligned (element stores), and operand rows that are not
-    # (widened to float32).
+    # 16-byte aligned (element stores), paired loads along K or M, and
+    # odd row lengths (widened to float32).
     var shapes: List[List[Int]] = [
         [512, 512, 64],
         [16, 4000, 8],
@@ -650,6 +650,12 @@ def check_gpu_bfloat16(mut results: TensorTestResults) raises:
         [33, 72, 136],
         [40, 48, 264],
         [64, 10, 784],
+        [10, 128, 256],
+        [256, 128, 10],
+        [14, 40, 72],
+        [34, 24, 66],
+        [31, 16, 2],
+        [17, 24, 11],
         [5, 7, 3],
     ]
     for s in shapes:
@@ -695,8 +701,15 @@ def check_gpu_bfloat16(mut results: TensorTestResults) raises:
             "bfloat16 matmul_tn " + tag,
         )
     # c += a @ b rounds once, C + the float32 sum: on the tensor cores
-    # without and with a split, and widened.
-    var added: List[List[Int]] = [[64, 64, 64], [64, 128, 3136], [64, 64, 68]]
+    # without and with a split, paired loads, and widened.
+    var added: List[List[Int]] = [
+        [64, 64, 64],
+        [64, 128, 3136],
+        [64, 64, 68],
+        [64, 128, 10],
+        [32, 32, 2050],
+        [64, 64, 67],
+    ]
     for s in added:
         var m = s[0]
         var n = s[1]

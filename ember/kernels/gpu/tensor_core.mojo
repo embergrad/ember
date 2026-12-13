@@ -812,10 +812,10 @@ def _start16[
     SIMD[DType.int32, _groups16[outer, bk, threads]()],
 ]:
     """Where this thread's groups of the tile at `k0` start, and how many
-    bytes each copies (16 or 0). A group outside the matrix reads at the
+    bytes each copies (0 to 16). A group outside the matrix reads at the
     last row (or group) inside it and copies nothing, so every address
-    stays inside the matrix; along k, a k-contiguous operand's rows hold
-    whole groups because K is a multiple of 8 (`RUNS`)."""
+    stays inside the matrix. For paired loads, clip the last group of
+    a k-major operand here and a k-contiguous one in `_issue16_tail`."""
     comptime L = _groups16[outer, bk, threads]()
     var t = Int(thread_idx.x)
     var offs = SIMD[DType.int64, L](0)
@@ -833,7 +833,29 @@ def _start16[
         )
         offs[q] = v[0]
         sizes[q] = Int32(16) if inside else Int32(0)
+        comptime if not X.RUNS and not X.K_CONTIGUOUS:
+            if inside:
+                sizes[q] = Int32(2 * min(8, outer_size - o))
     return (offs, sizes)
+
+
+@always_inline
+def _copy16[dtype: DType, runs: Bool](
+    p: _Global[dtype], off: Int, s: _Shared[dtype], size: Int32
+):
+    """Zero-fill a group of eight. Each valid pair starts on four bytes."""
+    comptime if runs:
+        async_copy[16, fill=Scalar[dtype](0)](
+            p.unsafe_offset(off if size > 0 else 0), s, src_size=size
+        )
+    else:
+        comptime for j in range(4):
+            var valid = size >= Int32(4 * (j + 1))
+            async_copy[4, fill=Scalar[dtype](0)](
+                p.unsafe_offset(off + 2 * j if valid else 0),
+                s.unsafe_offset(2 * j),
+                src_size=Int32(4) if valid else Int32(0),
+            )
 
 
 @always_inline
@@ -850,10 +872,8 @@ def _issue16[
     var t = Int(thread_idx.x)
     comptime for q in range(_groups16[outer, bk, threads]()):
         var place = _place16[X, outer, bk, threads](t, q)
-        async_copy[16, fill=Scalar[dtype](0)](
-            p.unsafe_offset(Int(offs[q])),
-            s.unsafe_offset(place[2]),
-            src_size=sizes[q],
+        _copy16[dtype, X.RUNS](
+            p, Int(offs[q]), s.unsafe_offset(place[2]), sizes[q]
         )
 
 
@@ -868,17 +888,15 @@ def _issue16_tail[
     k0: Int,
     k_end: Int,
 ):
-    """`_issue16` for the last, partial tile: k from `k_end` on is 0. K is a
-    multiple of 8, so a group of a k-contiguous row is all in or all
-    out."""
+    """Copy the last tile, filling positions from `k_end` on with zero."""
     var t = Int(thread_idx.x)
     comptime for q in range(_groups16[outer, bk, threads]()):
         var place = _place16[X, outer, bk, threads](t, q)
         var size = sizes[q] if k0 + place[1] < k_end else Int32(0)
-        async_copy[16, fill=Scalar[dtype](0)](
-            p.unsafe_offset(Int(offs[q]) if size > 0 else 0),
-            s.unsafe_offset(place[2]),
-            src_size=size,
+        comptime if X.K_CONTIGUOUS and not X.RUNS:
+            size = min(size, Int32(2 * max(0, k_end - k0 - place[1])))
+        _copy16[dtype, X.RUNS](
+            p, Int(offs[q]), s.unsafe_offset(place[2]), size
         )
 
 
@@ -995,7 +1013,7 @@ def _gemm_mma16_kernel[
 ):
     """The product of 16-bit operands on tensor cores
     (`mma.sync.m16n8k16`, float32 sums), with the pipeline of
-    `_gemm_mma_kernel`. Both operands are AFFINE with 16-byte runs, copied
+    `_gemm_mma_kernel`. Both operands are AFFINE with at least 4-byte runs, copied
     in groups of 8 along their contiguous axis into swizzled tiles
     (`_swz`); every fragment comes from `ldmatrix`, transposed for a
     k-major tile, so C's rows keep their order."""
@@ -1015,7 +1033,7 @@ def _gemm_mma16_kernel[
     comptime LB = _groups16[BN, BK, THREADS]()
     comptime assert size_of[dtype]() == 2, "16-bit elements"
     comptime assert A.AFFINE and B.AFFINE, "operands that move by a step"
-    comptime assert A.RUNS and B.RUNS, "16-byte aligned runs of 8"
+    comptime assert B.RUNS, "B requires 16-byte aligned runs of 8"
     comptime assert S >= 2, "at least two stages"
     comptime assert BK % 16 == 0, "bk: a multiple of 16"
     comptime assert WM % 16 == 0 and WN % 16 == 0, "whole m16 and n16 tiles"

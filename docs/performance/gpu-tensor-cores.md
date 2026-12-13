@@ -220,8 +220,15 @@ sweep. They are 10% and 11% faster than those of the first rules. These averages
 (119,200 cycles against 60,000 on 32 x 32). 64 x 64 tiles with 4 chunks were the fastest for two
 of the 49 shapes (160 x 160 x 5000 by 9%). No rule covers them.
 
-**Other shapes.** Ember widens a product whose operand rows do not start on 16-byte boundaries.
-It casts both operands to float32, and the float32 product runs in TF32. TF32 holds every
+**Other shapes.** A layer with ten outputs gives a gradient with 20 bytes per row.
+In both matrix products of the backward pass this gradient is the left operand.
+When its rows start on four-byte boundaries and B and C keep their 16-byte
+alignment, the kernel copies A in pairs of bfloat16 elements. Four `cp.async`
+instructions fill the same 16-byte group in shared memory. The last group
+gets zeros for pairs beyond the row, including when A is transposed.
+
+For other unaligned inputs, Ember casts both operands to float32 and runs
+the product in TF32. TF32 holds every
 bfloat16 value, so the result is the same as on the bfloat16 tensor cores. The float32 kernels
 need rows of only 4 bytes, but are the kernel the TF32 setting selects. If only the rows of C
 are not aligned, the product stays on the tensor cores, and the kernel writes C element by
@@ -269,11 +276,27 @@ brackets. Negative is faster.
 | 16 x 144 times 144 x 50176 | 98.8 (105.3), -6.2% | 60.3 (79.9), -25% |
 | 64 x 65536 times 65536 x 64 | 120.6 (122.9), -1.9% | 65.1 (97.7), -33% |
 
-Six take more than 5% longer than cuBLAS. Four are the widened gradients of the 10-output
-layers, whose three casts alone take about 15,000 cycles. A kernel that copies unaligned 16-bit
-tiles through registers into the tensor cores would remove them. That kernel is not written.
+The table above records the original sweep before paired loads. Four of
+the six gaps over 5% came from the widened gradients of the 10-output layers.
+In a second comparison on the same GPU, each of these products took a single
+kernel with paired loads. Numbers are thousands of cycles per product, summed
+over kernels and averaged over three products per run. Each range covers two
+runs with the order of the builds reversed.
 
-The others are the forward passes of 256 x 3136 to 128, warm only, and of 256 x 4096 to 4096.
+| Gradient | Batch | Cold, widened | Cold, pairs | Warm, widened | Warm, pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Weight | 64 | 21.7–22.1 | 7.3–7.5 | 20.9–24.3 | 7.2–7.6 |
+| Input | 64 | 20.6–23.5 | 7.0 | 25.0–28.6 | 6.7–7.0 |
+| Weight | 256 | 28.0–30.8 | 10.0 | 23.0–24.3 | 8.8–9.5 |
+| Input | 256 | 21.0–23.9 | 6.8–7.0 | 20.0–21.1 | 5.9–6.6 |
+
+For an eager 784–128–10 MLP with SGD the kernel count per step fell from
+34 to 28 at batch 64 and from 35 to 28 at batch 256. At batch 256 the sum
+of cold kernel cycles fell from 239–247 thousand to 193–211 thousand.
+These counts exclude host overhead.
+
+The other two gaps in the original sweep were the forward passes of
+256 x 3136 to 128, warm only, and of 256 x 4096 to 4096.
 For the second, the best tile of the sweep, 32 x 64, was 1.5% faster than the 64 x 64 one
 chosen. The first was 16% slower cold and warm on 32 x 64 tiles with K in 2 chunks. It now runs
 on 64 x 32 tiles with 4, the fastest of the sweep cold and within 2% of it warm. The warm times

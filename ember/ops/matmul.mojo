@@ -13,6 +13,7 @@ from std.utils.numerics import get_accum_type
 from ember.tensor import Tensor
 from ember.tensor._gpu import gpu_context
 import ember.kernels.gpu.gemm as gpu_gemm
+import ember.kernels.gpu.tensor_core as gpu_tensor_core
 import ember.kernels.gpu.elementwise as gpu_elementwise
 from ember.ops.precision import allow_tf32
 from ember.kernels.cpu.gemm import gemm
@@ -593,13 +594,12 @@ def _gpu_product[
     of `a` and `b` lie `a_batch` and `b_batch` elements apart (0 to reuse
     one matrix), and those of `c` follow each other.
 
-    16-bit operands go to the tensor cores when their rows start on 16-byte
-    boundaries. Otherwise they are widened to float32 and the float32
+    The bfloat16 tensor-core kernel normally copies 16 bytes at a time.
+    If B and C keep that alignment, A can also use 4-byte pairs. Other
+    unaligned 16-bit inputs are widened to float32 and the float32
     product runs in TF32 (`exact_tf32`): TF32 holds every bfloat16 value,
     so the result is the same, and the float32 kernels need rows of only 4
-    bytes. A copy per operand beats the kernel for unaligned 16-bit
-    operands, which stages them in registers: a 256 x 128 by 128 x 10
-    product took 59k cycles in it, 4x cuBLAS.
+    bytes.
     """
     var device = c.device()
     if a.device() != device or b.device() != device:
@@ -654,6 +654,36 @@ def _gpu_product[
             vector_ab and Int(c._gpu_ptr()) % vector_bytes == 0 and n % run == 0
         )
         var ctx = gpu_context(device)
+        comptime if dtype == DType.bfloat16:
+            # A narrow output gradient often has ten columns. Read it in
+            # pairs while retaining full vector loads of B and stores to C.
+            if (
+                not vector_ab
+                and min(m, n, k) > 0
+                and (lead_a | a_batch) % 2 == 0
+                and Int(a._gpu_ptr()) % 4 == 0
+                and (lead_b | b_batch | n) % run == 0
+                and (Int(b._gpu_ptr()) | Int(c._gpu_ptr())) % vector_bytes == 0
+            ):
+                gpu_tensor_core.choose_mma[
+                    gpu_gemm.Strided[not transpose_a, False],
+                    gpu_gemm.Strided[transpose_b, True],
+                    gpu_gemm.StridedOutput[True],
+                    accumulate,
+                ](
+                    ctx,
+                    c._gpu_ptr(),
+                    a._gpu_ptr(),
+                    b._gpu_ptr(),
+                    ga,
+                    gb,
+                    gc,
+                    m,
+                    n,
+                    k,
+                    batches,
+                )
+                return
         comptime if dtype.is_half_float():
             if not vector_ab:
                 comptime F32 = DType.float32

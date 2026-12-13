@@ -508,6 +508,79 @@ def _twelve[
     return (low + 64 * high, low - high)
 
 
+def _rotate4[
+    d: DType, w: Int
+](a: SIMD[d, w], b: SIMD[d, w], c: SIMD[d, w], e: SIMD[d, w]) -> Tuple[
+    SIMD[d, w], SIMD[d, w], SIMD[d, w], SIMD[d, w]
+]:
+    return (b, c, e, a)
+
+
+def _largest[
+    d: DType, w: Int
+](largest: SIMD[d, w], v: SIMD[d, w]) -> SIMD[d, w]:
+    return max(largest, v)
+
+
+def _descend_plain[
+    d: DType, w: Int
+](
+    p: SIMD[d, w],
+    m: SIMD[d, w],
+    v: SIMD[d, w],
+    step: SIMD[d, w],
+    eps: SIMD[d, w],
+) -> SIMD[d, w]:
+    return p - step * m / (math.sqrt(v) + eps)
+
+
+def _amsgrad[
+    d: DType, w: Int
+](
+    p: SIMD[d, w],
+    m: SIMD[d, w],
+    v: SIMD[d, w],
+    largest: SIMD[d, w],
+    g: SIMD[d, w],
+    beta1: SIMD[d, w],
+    beta2: SIMD[d, w],
+    step: SIMD[d, w],
+    eps: SIMD[d, w],
+) -> Tuple[SIMD[d, w], SIMD[d, w], SIMD[d, w], SIMD[d, w]]:
+    """An AMSGrad step: nine values, of which the first four are written."""
+    var m2 = _first_moment[d, w](m, g, beta1)
+    var v2 = _second_moment[d, w](v, g, beta2)
+    var largest2 = _largest[d, w](largest, v2)
+    return (_descend_plain[d, w](p, m2, largest2, step, eps), m2, v2, largest2)
+
+
+def _twelve4[
+    d: DType, w: Int
+](
+    a: SIMD[d, w],
+    b: SIMD[d, w],
+    c: SIMD[d, w],
+    e: SIMD[d, w],
+    f: SIMD[d, w],
+    g: SIMD[d, w],
+    h: SIMD[d, w],
+    i: SIMD[d, w],
+    j: SIMD[d, w],
+    k: SIMD[d, w],
+    l: SIMD[d, w],
+    m: SIMD[d, w],
+) -> Tuple[SIMD[d, w], SIMD[d, w], SIMD[d, w], SIMD[d, w]]:
+    """`_twelve` and its two parts."""
+    var low = a + 2 * b + 4 * c + 8 * e + 16 * f + 32 * g
+    var high = h + 2 * i + 4 * j + 8 * k + 16 * l + 32 * m
+    return (low + 64 * high, low - high, low, high)
+
+
+def _split[d: DType, w: Int](a: SIMD[d, w]) -> Tuple[SIMD[d, w], SIMD[d, w]]:
+    """One value, two results."""
+    return (a * 2, a + 1)
+
+
 def _positive[dtype: DType](n: Int) -> Tensor[dtype]:
     """Values between 0 and 0.01, as second moments."""
     var t = Tensor[dtype]([n])
@@ -523,8 +596,8 @@ def _check_outputs_device[
     name: String,
     atol: Float64,
 ) raises:
-    """`map_` with two and three results on `device`, against each element
-    calculated alone and against one `map_` for each output."""
+    """`map_` and `map` with two to four results on `device`, against each
+    element calculated alone and against one `map_` for each output."""
     for n in [1, 3, 4, 7, 17, 1001, 70001]:
         var tag = String(" ", name, " n=", n)
         var a = _signed[dtype](n)
@@ -614,6 +687,149 @@ def _check_outputs_device[
             "twelve values, second" + tag,
             atol=512 * atol,
         )
+        # Four results: each tensor gets the next one.
+        x = da.copy()
+        y = db.copy()
+        z = dc.copy()
+        var fourth = (a * 3).to(device).copy()
+        map_[_rotate4[dtype, ...]](x, y, z, fourth)
+        results.assert_close(_worst(b, x), 0, "four results, first" + tag)
+        results.assert_close(_worst(c, y), 0, "four results, second" + tag)
+        results.assert_close(
+            _worst(a * 3, z), 0, "four results, third" + tag, atol=atol
+        )
+        results.assert_close(_worst(a, fourth), 0, "four results, fourth" + tag)
+        # An AMSGrad step: one pass against four, bit for bit.
+        var p4 = a.to(device).copy()
+        var m4 = (b * 0.025).to(device).copy()
+        var v4 = _positive[dtype](n).to(device).copy()
+        var l4 = (v4 * 1.5).copy()
+        var p5 = p4.copy()
+        var m5 = m4.copy()
+        var v5 = v4.copy()
+        var l5 = l4.copy()
+        # `map` with the old values, before `map_` overwrites them.
+        var fresh = map[_amsgrad[dtype, ...]](
+            p4, m4, v4, l4, g, beta1, beta2, step, eps
+        )
+        for round in range(2):
+            map_[_amsgrad[dtype, ...]](
+                p4, m4, v4, l4, g, beta1, beta2, step, eps
+            )
+            map_[_moments[dtype, ...]](m5, v5, g, beta1, beta2)
+            map_[_largest[dtype, ...]](l5, v5)
+            map_[_descend_plain[dtype, ...]](p5, m5, l5, step, eps)
+            if round == 0:
+                # After one step, the tensors hold what `map` returned.
+                results.assert_close(
+                    _worst(p4, fresh[0]),
+                    0,
+                    "map, four results, p" + tag,
+                    atol=0,
+                )
+                results.assert_close(
+                    _worst(m4, fresh[1]),
+                    0,
+                    "map, four results, m" + tag,
+                    atol=0,
+                )
+                results.assert_close(
+                    _worst(v4, fresh[2]),
+                    0,
+                    "map, four results, v" + tag,
+                    atol=0,
+                )
+                results.assert_close(
+                    _worst(l4, fresh[3]),
+                    0,
+                    "map, four results, largest" + tag,
+                    atol=0,
+                )
+        results.assert_close(_worst(p5, p4), 0, "AMSGrad, p" + tag, atol=0)
+        results.assert_close(_worst(m5, m4), 0, "AMSGrad, m" + tag, atol=0)
+        results.assert_close(_worst(v5, v4), 0, "AMSGrad, v" + tag, atol=0)
+        results.assert_close(
+            _worst(l5, l4), 0, "AMSGrad, largest" + tag, atol=0
+        )
+        # Twelve values and four results, in place and as new tensors.
+        x = da.copy()
+        y = db.copy()
+        z = dc.copy()
+        # The fourth value is an output here, so it is a tensor of s1.
+        var w4 = Tensor[dtype]([n])
+        w4.fill(s1)
+        w4 = w4.to(device).copy()
+        map_[_twelve4[dtype, ...]](x, y, z, w4, da, s2, db, dc, s1, da, s2, db)
+        var new4 = map[_twelve4[dtype, ...]](
+            da, db, dc, s1, da, s2, db, dc, s1, da, s2, db
+        )
+        results.assert_close(
+            _worst(sum_, x), 0, "twelve to four, first" + tag, atol=512 * atol
+        )
+        results.assert_close(
+            _worst(difference, y),
+            0,
+            "twelve to four, second" + tag,
+            atol=512 * atol,
+        )
+        results.assert_close(
+            _worst(x, new4[0]), 0, "map, twelve to four, first" + tag, atol=0
+        )
+        results.assert_close(
+            _worst(y, new4[1]), 0, "map, twelve to four, second" + tag, atol=0
+        )
+        results.assert_close(
+            _worst(z, new4[2]), 0, "map, twelve to four, third" + tag, atol=0
+        )
+        results.assert_close(
+            _worst(w4, new4[3]), 0, "map, twelve to four, fourth" + tag, atol=0
+        )
+        # `map` with two and three results: new tensors, and the values stay.
+        var pair = map[_cross[dtype, ...]](da, db)
+        results.assert_close(
+            _worst(cross_a, pair[0]),
+            0,
+            "map, two results, first" + tag,
+            atol=atol,
+        )
+        results.assert_close(
+            _worst(cross_b, pair[1]),
+            0,
+            "map, two results, second" + tag,
+            atol=atol,
+        )
+        results.assert_close(_worst(a, da), 0, "map keeps a" + tag, atol=0)
+        results.assert_close(_worst(b, db), 0, "map keeps b" + tag, atol=0)
+        var triple = map[_rotate[dtype, ...]](da, db, dc)
+        results.assert_close(_worst(b, triple[0]), 0, "map, three, first" + tag)
+        results.assert_close(
+            _worst(c, triple[1]), 0, "map, three, second" + tag
+        )
+        results.assert_close(_worst(a, triple[2]), 0, "map, three, third" + tag)
+        # One value, two results; and a first moment with scalars.
+        var halves = map[_split[dtype, ...]](da)
+        results.assert_close(
+            _worst(a * 2, halves[0]),
+            0,
+            "map, one value, first" + tag,
+            atol=atol,
+        )
+        results.assert_close(
+            _worst(a + 1, halves[1]),
+            0,
+            "map, one value, second" + tag,
+            atol=atol,
+        )
+        var m6 = m1.copy()
+        var v6 = v1.copy()
+        var moments = map[_moments[dtype, ...]](m6, v6, g, beta1, beta2)
+        map_[_moments[dtype, ...]](m6, v6, g, beta1, beta2)
+        results.assert_close(
+            _worst(m6, moments[0]), 0, "map, moments, m" + tag, atol=0
+        )
+        results.assert_close(
+            _worst(v6, moments[1]), 0, "map, moments, v" + tag, atol=0
+        )
     # Rows of a slice start one element in: on a GPU, not 16-byte aligned.
     var wide = Tensor[dtype]([3, 33])
     wide.rand()
@@ -636,6 +852,22 @@ def _check_outputs_device[
         _worst(expected2, on_device.slice(2, 1, 1, 32)),
         0,
         String("misaligned views, second ", name),
+        atol=atol,
+    )
+    # `map` reads such rows and writes new tensors.
+    var rows = map[_cross[dtype, ...]](
+        wide.to(device).slice(0, 1, 1, 32), wide.to(device).slice(2, 1, 1, 32)
+    )
+    results.assert_close(
+        _worst(expected1, rows[0]),
+        0,
+        String("map, misaligned views, first ", name),
+        atol=atol,
+    )
+    results.assert_close(
+        _worst(expected2, rows[1]),
+        0,
+        String("map, misaligned views, second ", name),
         atol=atol,
     )
     # The row between them is not written.
@@ -669,6 +901,14 @@ def _raises_cross(mut a: Tensor[F32], mut b: Tensor[F32]) -> Bool:
     except:
         return True
     return False
+
+
+def _raises_new(a: Tensor[F32], b: Tensor[F32]) -> Bool:
+    try:
+        _ = map[_cross[F32, ...]](a, b)
+        return False
+    except:
+        return True
 
 
 def check_map_outputs_errors(mut results: TensorTestResults) raises:
@@ -720,10 +960,34 @@ def check_map_outputs_errors(mut results: TensorTestResults) raises:
     results.assert_close(
         _worst(before, a), 0, "a refused call writes nothing", atol=0
     )
+    # `map` with several results: the same checks for its values.
+    results.assert_close(
+        Float64(Int(not _raises_new(a, b))), 1, "map, two tensors run"
+    )
+    results.assert_close(
+        Float64(Int(_raises_new(a, c))), 1, "map, shapes differ"
+    )
+    results.assert_close(
+        Float64(Int(_raises_new(gaps, whole))),
+        1,
+        "map, a first value that is not contiguous",
+    )
+    results.assert_close(
+        Float64(Int(_raises_new(whole, gaps))),
+        1,
+        "map, a second value that is not contiguous",
+    )
+    # A value may be given two times, and the values may share memory.
+    results.assert_close(
+        Float64(Int(not _raises_new(upper, lower))), 1, "map, values overlap"
+    )
     if gpu_count() > 0:
         var on_gpu = b.gpu()
         results.assert_close(
             Float64(Int(_raises_cross(a, on_gpu))), 1, "outputs on two devices"
+        )
+        results.assert_close(
+            Float64(Int(_raises_new(a, on_gpu))), 1, "map, two devices"
         )
 
 

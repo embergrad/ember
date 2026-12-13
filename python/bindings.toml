@@ -335,7 +335,7 @@ note = "Used by the backward functions of `sum` and `mean`."
 ["ember.ops.map"]
 status = "bound"
 python = "compile"
-note = "The formula is a compile-time parameter in Mojo, so no function can take it from Python. `ember.compile` writes the formula from a Python function and compiles a module that calls `map_`."
+note = "The formula is a compile-time parameter in Mojo, so no function can take it from Python. `ember.compile` writes the formula from a Python function and compiles a module that runs the loop of `map` and `map_`."
 
 ["ember.ops.map_"]
 status = "bound"

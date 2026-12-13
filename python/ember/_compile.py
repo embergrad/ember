@@ -578,10 +578,69 @@ from ember.autograd import Tape, Value
 from ember.interop import numpy_view
 from ember.kernels.cpu import activation
 import ember.kernels.cpu.elementwise as elementwise
-from ember.ops import map, map_
+from ember.ops.map import (
+    _add,
+    _first,
+    _pack1,
+    _pack2,
+    _pack3,
+    _pack4,
+    _pack5,
+    _pack6,
+    _pack7,
+    _pack8,
+    _run,
+)
+from ember.tensor import Tensor
 
 comptime F32 = DType.float32
 """
+
+
+def _one_pass(
+    indent: str,
+    formula: str,
+    dtype: str,
+    values: list[tuple[str, bool]],
+    result: str | None = None,
+) -> list[str]:
+    """The Mojo statements that run `formula` over `values` in one pass.
+
+    Each value is an expression and whether it is a scalar. With `result`,
+    the statements make a new tensor of that name, as `ember.ops.map` does.
+    Without it they write the first value, as `map_` does.
+
+    They are the body of `map` and not a call of it. At the first use of
+    `map` in a module, the compiler checks each function of that name, and
+    that makes the build of each formula longer.
+    """
+    name = "map" if result else "map_"
+    first = values[0][0]
+    count = len(values)
+    scalars = sum(1 << j for j, (_, scalar) in enumerate(values) if scalar)
+    lines = [
+        f'{indent}var addresses = _first("{name}", {first})',
+        f"{indent}var constants = SIMD[{dtype}, elementwise.MAP_VALUES](0)",
+    ]
+    lines += [
+        f'{indent}_add("{name}", {first}, {j}, {value}, addresses, constants)'
+        for j, (value, _) in enumerate(values)
+        if j
+    ]
+    target = first
+    if result:
+        target = result
+        lines += [
+            f"{indent}var {result} = Tensor[{dtype}].uninitialized(",
+            f"{indent}    {first}.layout.shape, {first}.device()",
+            f"{indent})",
+        ]
+    lines += [
+        f"{indent}_run[{count}, {scalars}, _pack{count}[{dtype}, {formula}, ...]](",
+        f"{indent}    {first}, Int({target}._gpu_ptr()), addresses, constants",
+        f"{indent})",
+    ]
+    return lines
 
 
 def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
@@ -611,18 +670,24 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
 
     load_x = [f"    var x{i} = Value(Int(py=ids[{i}]))" for i in range(tensors)]
     load_s = [f"    var s{j} = Float64(py=scalars[{j}])" for j in range(scalars)]
-    values = ", ".join([f"tape[x{i}]" for i in range(tensors)] + ss)
+    values = [(f"tape[x{i}]", False) for i in range(tensors)]
+    values += [(s, True) for s in ss]
     attrs = f"[{', '.join(ss)}]" if ss else "List[Float64]()"
 
-    def passes(grad: str, indent: str) -> list[str]:
+    def passes(grad: str, uniform: bool, indent: str) -> list[str]:
         lines = []
         for i in range(tensors):
             if grads[i]:
                 lines += [
                     f"{indent}if tape.needs_grad(x{i}):",
-                    f"{indent}    tape.accumulate(",
-                    f"{indent}        x{i}, map[_g{i}]({values}, {grad})",
-                    f"{indent}    )",
+                    *_one_pass(
+                        indent + "    ",
+                        f"_g{i}",
+                        "D",
+                        [*values, (grad, uniform)],
+                        result="d",
+                    ),
+                    f"{indent}    tape.accumulate(x{i}, d^)",
                 ]
         return lines
 
@@ -648,7 +713,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
             "    var one = tape.uniform_grad(y)",
             "    if one:",
             "        var g = one.value()",
-            *passes("g", "        "),
+            *passes("g", True, "        "),
             "        return",
         ]
     if in_place:
@@ -656,11 +721,11 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
             "    # The gradient of the output is not read again: it becomes the",
             "    # gradient of the input.",
             "    var dx = tape.take_grad(y)",
-            f"    map_[_g0_into](dx, {values})",
+            *_one_pass("    ", "_g0_into", "D", [("dx", False), *values]),
             "    tape.accumulate(x0, dx^)",
         ]
     elif any(grads):
-        out += passes("tape.grad(y)", "    ")
+        out += passes("tape.grad(y)", False, "    ")
     else:
         out.append("    pass")
     out += [
@@ -680,7 +745,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
         "    ref tape = pointer[]",
         *load_x,
         *load_s,
-        f"    var result = map[_f]({values})",
+        *_one_pass("    ", "_f", "D", values, result="result"),
         "    var v = tape.record(",
         "        String(name),",
         f"        [{', '.join(xs)}],",
@@ -713,7 +778,12 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
             "    var o = numpy_view[F32](dst)",
             *[f"    var x{i} = numpy_view[F32](arrays[{i}])" for i in range(tensors)],
             *load_s,
-            f"    map_[_into]({', '.join(['o'] + params)})",
+            *_one_pass(
+                "    ",
+                "_into",
+                "F32",
+                [("o", False), *[(x, False) for x in xs], *[(s, True) for s in ss]],
+            ),
             "    return dst",
             "",
             "",

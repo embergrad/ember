@@ -423,6 +423,47 @@ A call with one region gains nothing, because the hand-off costs one expensive r
 optimizer step of the MNIST CNN is such a call: with a hand-off it took 82 µs, without it
 74 to 77 µs. It stays on the Python thread.
 
+### Run a whole CPU training loop on a runtime thread
+
+If your model has its own `forward`, try passing the entire loop to
+`ember.run`. This pays for one hand-off across all the steps, including the
+loss and optimizer. For example, given a model, optimizer and batches:
+
+```python
+def train(batches):
+    tape = ember.Tape()
+    for x, y in batches:
+        opt.zero_grad()
+        loss = ember.cross_entropy(model(tape.input(x)), y)
+        tape.backward(loss)
+        opt.step()
+        tape.reset()
+    return model
+
+trained = ember.run(train, batches)
+```
+
+The caller waits and gets the return value or exception. Keep calls that
+require the main Python thread, such as installing signal handlers, outside
+`train`. Other Python threads can still use Ember, but their CPU kernels run
+serially while the loop owns the worker pool. A nested or concurrent
+`ember.run` calls its function directly.
+
+Measure the whole loop with and without the wrapper. Small models often have
+too little parallel work to benefit. For GPU training, see [capturing the
+step](#capturing-the-step).
+
+On the Ryzen 7 9850X3D under WSL 2, the following are median CPU step times
+in µs with SGD. Six rounds alternated the order of the two loops. Each
+timed block ran 100 to 600 steps, with the hand-off outside the timer.
+
+| Model | Batch | Direct | Inside `ember.run` |
+| --- | ---: | ---: | ---: |
+| MLP 784-128-10 | 64 | 164 | 164 |
+| MLP 784-256-10 | 64 | 281 | 171 |
+| CNN 32-64, 28 x 28, `Sequential` | 64 | 3,349 | 3,208 |
+| Same CNN, custom `forward` | 64 | 3,737 | 3,333 |
+
 ## Requirements
 
 - Linux (x86-64 or ARM64, glibc 2.34 or later) or macOS on Apple silicon.

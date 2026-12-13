@@ -17,6 +17,7 @@ passed as strings: "cpu", "gpu" or "gpu:N". `capture` records a Python
 function's GPU work as a `StepGraph`.
 """
 
+from std.ffi import external_call
 from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
@@ -28,7 +29,7 @@ from ember.tensor import Device, StepGraph, capture, gpu_count
 import ember.autograd as ag
 from ember.autograd import Tape, Value
 from ember.interop import from_numpy, numpy_view
-from ember.kernels.cpu.parallel import PARALLEL_GRAIN
+from ember.kernels.cpu.parallel import PARALLEL_GRAIN, _POOL_OWNER
 from ember.nn import Conv2d, Linear, Parameter, ParamRef
 from ember.nn import seed as seed_layers
 from ember.ops import (
@@ -77,6 +78,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[tensor]("tensor")
         m.def_function[tensor_zeros]("tensor_zeros")
         m.def_function[capture_step]("capture")
+        m.def_function[run_on_runtime]("run_on_runtime")
         # Constructors of the training types.
         m.def_function[parameter]("parameter")
         m.def_function[linear_parameters]("linear_parameters")
@@ -674,6 +676,57 @@ def capture_step(
 # --------------------------------------------------------------------------- #
 
 
+def run_on_runtime(call: PythonObject) raises -> PythonObject:
+    """Call `call()` on a thread of the Mojo runtime and wait for it.
+
+    Every parallel region that Ember starts inside `call` is then the cheap
+    kind (2 to 5 µs, not 12 to 26 µs): see `_on_runtime_thread`. The caller
+    gives up the GIL, the runtime thread takes it for the call, and the
+    caller takes it back.
+
+    Args:
+        call: A Python function without arguments that raises no error.
+
+    Returns:
+        None.
+
+    Raises:
+        An error if `call` raises one.
+    """
+    var thread = _POOL_OWNER.get_or_create_ptr()
+    if thread[] != 0:
+        _ = call()
+        return PythonObject(None)
+    var failed = False
+    var message = String()
+    var failed_ptr = UnsafePointer(to=failed)
+    var message_ptr = UnsafePointer(to=message)
+
+    def task(i: Int) {imm call, imm thread, imm failed_ptr, imm message_ptr}:
+        if i != 0:
+            return
+        var gil = external_call["PyGILState_Ensure", Int32]()
+        thread[] = external_call["pthread_self", UInt]()
+        try:
+            _ = call()
+        except e:
+            failed_ptr[] = True
+            message_ptr[] = String(e)
+        thread[] = 1
+        external_call["PyGILState_Release", NoneType](gil)
+
+    # Reserve the pool during hand-off too, before a competing call can
+    # acquire the GIL and wait on the worker that needs it.
+    thread[] = 1
+    var saved = external_call["PyEval_SaveThread", Int]()
+    parallelize(task, 2, 2)
+    external_call["PyEval_RestoreThread", NoneType](saved)
+    thread[] = 0
+    if failed:
+        raise Error(message)
+    return PythonObject(None)
+
+
 def _on_runtime_thread(body: Some[def() raises]) raises:
     """Run `body` on a thread of the Mojo runtime and wait for it.
 
@@ -699,6 +752,9 @@ def _on_runtime_thread(body: Some[def() raises]) raises:
     Raises:
         The error of `body`.
     """
+    if _POOL_OWNER.get_or_create_ptr()[] != 0:
+        body()
+        return
     var failed = False
     var message = String()
     var failed_ptr = UnsafePointer(to=failed)

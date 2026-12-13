@@ -6,11 +6,10 @@ into a reused batch buffer, so the dataset stays in its small storage type.
 """
 
 from std.sys import num_physical_cores
-from max.algorithm import parallelize
 
 from ember.tensor import Tensor
 from ember.kernels.cpu.elementwise import cast_affine
-from ember.kernels.cpu.parallel import PARALLEL_GRAIN
+from ember.kernels.cpu.parallel import PARALLEL_GRAIN, parallelize
 
 
 def gather_rows[

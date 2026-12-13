@@ -77,6 +77,7 @@ __all__ = [
     "mse",
     "relu",
     "relu_",
+    "run",
     "seed",
     "set_float32_matmul_precision",
     "sigmoid",

@@ -33,6 +33,8 @@ On a GPU, create the layers with `device="gpu"` and put the batches in
 
 from __future__ import annotations
 
+import ctypes
+import threading
 from collections.abc import Iterable, Sequence
 
 import numpy as np
@@ -67,6 +69,7 @@ __all__ = [
     "mse",
     "relu",
     "relu_",
+    "run",
     "seed",
     "set_float32_matmul_precision",
     "sigmoid",
@@ -240,6 +243,77 @@ def capture(step, device: str = "gpu") -> StepGraph:
     if not d.startswith("gpu"):
         raise ValueError("capture records GPU work; use device='gpu'")
     return StepGraph(_ext.capture(step, d), d)
+
+
+_run_lock = threading.Lock()
+
+
+def run(fn, *args, **kwargs):
+    """Call `fn(*args, **kwargs)` on a thread of the Mojo runtime and
+    return its result.
+
+    Give it the function that holds your training loop: `ember.run(train)`.
+    On the CPU, a kernel starts its threads faster from a thread of the
+    runtime than from the thread that runs Python: a parallel region costs
+    2 to 5 µs there, not 12 to 26 µs. The gain grows with the number of
+    calls into Ember that use threads. Small models and GPU work are
+    unlikely to benefit.
+
+    `fn` runs on another thread while the caller waits. An error that `fn`
+    raises comes back to the caller. Ctrl-C requests an interrupt in
+    `fn` when it returns to Python. Code that needs the main thread, such as
+    `signal.signal`, does not work inside `fn`. A call of `run` inside
+    `fn`, or while another thread uses `run`, calls `fn` directly. Other
+    Python threads run Ember's CPU kernels serially during the callback.
+    """
+    if not _run_lock.acquire(blocking=False):
+        return fn(*args, **kwargs)
+    box = {}
+    done = threading.Event()
+
+    def call():
+        try:
+            box["thread"] = threading.get_ident()
+            box["value"] = fn(*args, **kwargs)
+        except BaseException as e:  # noqa: BLE001 - relay even Ctrl-C and SystemExit
+            box["error"] = e
+        finally:
+            box.pop("thread", None)
+
+    def dispatch():
+        try:
+            _ext.run_on_runtime(call)
+        except BaseException as e:  # noqa: BLE001 - re-raised on the calling thread
+            box["error"] = e
+        finally:
+            done.set()
+
+    interrupted = False
+    try:
+        # The helper thread waits inside the extension. The caller waits
+        # here, in Python, so it can receive Ctrl-C and pass it on.
+        helper = threading.Thread(target=dispatch, name="ember-run")
+        helper.start()
+        # An interrupted Thread.join can mark a running thread as stopped
+        # on CPython 3.12. Wait for explicit completion before releasing the pool.
+        while True:
+            try:
+                if done.wait(0.1):
+                    break
+            except KeyboardInterrupt:
+                interrupted = True
+                ident = box.get("thread")
+                if ident is not None:
+                    ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                        ctypes.c_ulong(ident), ctypes.py_object(KeyboardInterrupt)
+                    )
+    finally:
+        _run_lock.release()
+    if "error" in box:
+        raise box["error"]
+    if interrupted:
+        raise KeyboardInterrupt
+    return box["value"]
 
 
 # --------------------------------------------------------------------------- #

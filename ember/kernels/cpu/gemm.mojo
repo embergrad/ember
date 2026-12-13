@@ -17,7 +17,7 @@ from std.sys import (
     size_of,
 )
 from std.sys.defines import get_defined_int
-from max.algorithm import parallelize
+from ember.kernels.cpu.parallel import parallelize
 from ember.tensor import Tensor
 from ember.tensor._pointer import DataPointer
 from ember.kernels.cpu.intmath import _roundup

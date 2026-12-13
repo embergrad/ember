@@ -15,7 +15,7 @@
 # Python-only: the Python package gets no API of its own by accident.
 #
 # Python-only names are for logic that a fast Python library needs and Mojo
-# does not. There is none at the moment. One table per Python name at the end
+# does not. One table per Python name at the end
 # of this file:
 #   [python_only.<name>]   note = why it has no Mojo counterpart (required)
 
@@ -378,3 +378,6 @@ note = "The Mojo type of a formula of 7 values. Python has no such value: `ember
 ["ember.ops.Formula8"]
 status = "skip"
 note = "The Mojo type of a formula of 8 values. Python has no such value: `ember.compile` writes the formulas."
+
+[python_only.run]
+note = "Calls a Python function on a thread of the Mojo runtime, where a parallel region costs 2 to 5 µs and not 12 to 26 µs. The thread that runs Python is never such a thread. `main` of a Mojo program under `mojo run` is one."

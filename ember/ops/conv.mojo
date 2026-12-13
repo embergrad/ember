@@ -25,7 +25,6 @@ from std.sys import (
 )
 from std.utils.numerics import get_accum_type
 
-from max.algorithm import parallelize
 
 from ember.kernels.cpu.conv import (
     ConvGeometry,
@@ -42,7 +41,7 @@ import ember.kernels.gpu.pool as gpu_pool
 import ember.kernels.gpu.reduce as gpu_reduce
 import ember.kernels.gpu.elementwise as gpu_elementwise
 from ember.kernels.gpu.elementwise import GpuPointer
-from ember.kernels.cpu.parallel import parallel_for
+from ember.kernels.cpu.parallel import parallel_for, parallelize
 from ember.tensor import Device, Tensor, TensorLayout
 
 

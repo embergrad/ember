@@ -11,9 +11,8 @@ A together.
 from std.sys import num_physical_cores, simd_width_of
 from std.utils.numerics import get_accum_type
 
-from max.algorithm import parallelize
 
-from ember.kernels.cpu.parallel import PARALLEL_GRAIN
+from ember.kernels.cpu.parallel import PARALLEL_GRAIN, parallelize
 
 comptime SKINNY_ROWS = 4
 """The most rows of A that `skinny_nt` handles; larger products use the

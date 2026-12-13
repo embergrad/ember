@@ -310,6 +310,51 @@ def test_replay_after_the_model_is_gone(optimizer):
     np.testing.assert_allclose(run(False), run(True), rtol=1e-6, atol=1e-7)
 
 
+@pytest.mark.parametrize("captured", [False, True])
+def test_run_on_the_gpu(captured):
+    """GPU steps inside `ember.run` give the same losses as outside it, also
+    for a model from outside and for a captured step."""
+    batches = [(rand(8, 20), RNG.integers(0, 5, 8)) for _ in range(4)]
+
+    def steps(model):
+        opt = ember.Adam(model.parameters(), lr=1e-2)
+        tape = ember.Tape()
+        x = ember.Tensor.zeros((8, 20), device="gpu")
+        y = ember.Tensor.zeros((8,), dtype="int32", device="gpu")
+        out = ember.Tensor.zeros((), device="gpu")
+
+        def step():
+            opt.zero_grad()
+            loss = ember.cross_entropy(model(tape.input(x)), y)
+            tape.backward(loss)
+            opt.step()
+            out.copy_from(loss)
+            tape.reset()
+
+        graph = ember.capture(step) if captured else None
+        losses = []
+        for xb, yb in batches:
+            x.copy_from(xb)
+            y.copy_from(yb)
+            if captured:
+                graph.replay()
+            else:
+                step()
+            losses.append(out.item())
+        return losses
+
+    ember.seed(3)
+    outside = steps(mlp("gpu"))
+    ember.seed(3)
+    made_outside = mlp("gpu")
+    inside = ember.run(steps, made_outside)
+    assert inside == outside
+    assert np.isfinite(outside).all()
+    # The model is valid after `run`, on the thread of the caller.
+    again = steps(made_outside)
+    assert np.isfinite(again).all() and again != outside
+
+
 def test_capture_rejects_host_copies():
     model = mlp("gpu")
     tape = ember.Tape()

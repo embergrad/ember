@@ -1,8 +1,53 @@
 """Run a vectorized loop body on all cores."""
 
 from std.algorithm import vectorize
+from std.ffi import _Global, external_call
 from std.sys import num_physical_cores
-from max.algorithm import parallelize
+from max.algorithm import parallelize as _parallelize
+
+
+def _no_owner() -> UInt:
+    return 0
+
+
+comptime _POOL_OWNER = _Global["ember_pool_owner", _no_owner]
+
+
+def _pool_available() -> Bool:
+    """A Python callback can occupy a worker while waiting on another
+    thread. That thread must not enqueue work requiring the occupied worker.
+    The binding sets the owner under the GIL before handing off the callback.
+
+    Returns:
+        Whether the current thread can submit work to the runtime.
+    """
+    try:
+        var owner = _POOL_OWNER.get_or_create_ptr()[]
+        return owner == 0 or owner == external_call["pthread_self", UInt]()
+    except:
+        return False
+
+
+@always_inline
+def parallelize[func: def(idx: Int) -> None, //](
+    body: func, count: Int, workers: Int
+):
+    """Run independent tasks locally when another thread owns the pool.
+
+    Parameters:
+        func: Type of the task body.
+
+    Args:
+        body: Function to call for each index.
+        count: Number of tasks.
+        workers: Maximum number of workers to use.
+    """
+    if _pool_available():
+        _parallelize(body, count, workers)
+    else:
+        for i in range(count):
+            body(i)
+
 
 comptime PARALLEL_GRAIN = 1 << 18
 """The smallest number of elements for one task.

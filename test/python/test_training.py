@@ -6,8 +6,12 @@ models with PyTorch and are skipped where it is not installed.
 Run them against a built wheel with `make test-python`.
 """
 
+import os
+import signal
+import subprocess
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -285,6 +289,168 @@ def test_runtime_thread_from_a_second_python_thread():
     thread.join()
     t = np.tanh(x)
     np.testing.assert_allclose(result["grad"], t + x * (1 - t * t), **TOL)
+
+
+class OwnForward(ember.Module):
+    """A model that calls its layers one by one: no `Sequential` path."""
+
+    def __init__(self):
+        self.conv = ember.Conv2d(1, 4, 3, padding=1)
+        self.pool = ember.MaxPool2d(2)
+        self.flat = ember.Flatten()
+        self.first = ember.Linear(4 * 4 * 4, 16)
+        self.last = ember.Linear(16, 5)
+
+    def forward(self, x):
+        x = self.flat(self.pool(self.conv(x).relu_()))
+        return self.last(self.first(x).tanh())
+
+
+def _train_own_forward(optimizer, steps):
+    ember.seed(11)
+    rng = np.random.default_rng(11)
+    model = OwnForward()
+    opt = (
+        ember.SGD(model.parameters(), lr=0.05)
+        if optimizer == "sgd"
+        else ember.Adam(model.parameters(), lr=1e-2)
+    )
+    tape = ember.Tape()
+    x = rng.standard_normal((6, 1, 8, 8)).astype(np.float32)
+    y = rng.integers(0, 5, 6)
+    losses = []
+    for _ in range(steps):
+        opt.zero_grad()
+        loss = ember.cross_entropy(model(tape.input(x)), y)
+        tape.backward(loss)
+        opt.step()
+        losses.append(loss.item())
+        tape.reset()
+    return losses, model.state_dict()
+
+
+@pytest.mark.parametrize("optimizer", ["sgd", "adam"])
+def test_run_trains_the_same(optimizer):
+    """`ember.run` changes the thread, not the results."""
+    losses, state = _train_own_forward(optimizer, 6)
+    run_losses, run_state = ember.run(_train_own_forward, optimizer, 6)
+    assert run_losses == losses
+    assert losses[-1] < losses[0]
+    assert state.keys() == run_state.keys()
+    for name in state:
+        np.testing.assert_array_equal(run_state[name], state[name])
+
+
+def test_run_passes_arguments_and_the_result():
+    assert ember.run(lambda a, b=1: (a, b), 3, b=4) == (3, 4)
+    assert ember.run(lambda: None) is None
+    caller = threading.get_ident()
+    assert ember.run(threading.get_ident) != caller
+
+
+def test_run_raises_what_the_function_raises():
+    class Stop(Exception):
+        pass
+
+    def fails():
+        raise Stop("from the function")
+
+    with pytest.raises(Stop, match="from the function"):
+        ember.run(fails)
+    with pytest.raises(Exception, match="matmul_nt"):
+        ember.run(lambda: ember.Linear(5, 3)(rand(4, 7)))
+    assert ember.run(lambda: 7) == 7  # the next call works
+
+
+def test_run_inside_run_and_from_two_threads():
+    """A nested call, and a call while another thread uses `run`, call the
+    function directly."""
+
+    def nested():
+        inner = ember.run(threading.get_ident)
+        return inner == threading.get_ident()
+
+    assert ember.run(nested)
+    results = {}
+    started = threading.Event()
+    go_on = threading.Event()
+
+    def first():
+        def body():
+            started.set()
+            go_on.wait(30)
+            return threading.get_ident()
+
+        results["first"] = (threading.get_ident(), ember.run(body))
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert started.wait(30)
+    me = threading.get_ident()
+    assert ember.run(threading.get_ident) == me  # the other call is active
+    losses, _ = ember.run(_train_own_forward, "sgd", 2)
+    go_on.set()
+    thread.join()
+    caller, ran_on = results["first"]
+    assert ran_on != caller
+    assert losses == _train_own_forward("sgd", 2)[0]
+
+
+def test_run_waits_for_parallel_work_on_another_thread():
+    # A worker waiting for a second thread must not prevent that thread
+    # from finishing a large matmul. Bound the test even if the GIL is stuck.
+    subprocess.run(
+        [sys.executable, "-c", """
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+import ember
+
+x = np.ones((1024, 1024), dtype=np.float32)
+with ThreadPoolExecutor(1) as pool:
+    def wait():
+        return pool.submit(ember.matmul, x, x).result()
+    np.testing.assert_array_equal(ember.run(wait), 1024)
+np.testing.assert_array_equal(ember.matmul(x, x), 1024)
+"""],
+        # Pass Python's environment explicitly, excluding native runtime
+        # changes that can cause the child to lose its virtual environment.
+        env=os.environ.copy(),
+        check=True,
+        timeout=60,
+    )
+
+
+def test_run_dispatch_error(monkeypatch):
+    def fail(call):
+        raise RuntimeError("runtime unavailable")
+
+    monkeypatch.setattr(ember._ext, "run_on_runtime", fail)
+    with pytest.raises(RuntimeError, match="runtime unavailable"):
+        ember.run(lambda: None)
+
+
+def test_run_stops_at_ctrl_c():
+    """Ctrl-C reaches the function, and `run` works again after it."""
+    state = {"stopped": False}
+
+    def loop():
+        try:
+            end = time.monotonic() + 30
+            while time.monotonic() < end:
+                pass
+        except KeyboardInterrupt:
+            state["stopped"] = True
+            raise
+
+    timer = threading.Timer(0.3, signal.raise_signal, [signal.SIGINT])
+    timer.start()
+    start = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        ember.run(loop)
+    timer.join()
+    assert time.monotonic() - start < 10
+    assert state["stopped"]
+    assert ember.run(lambda: 5) == 5
 
 
 def test_large_values_decide_the_runtime_thread():

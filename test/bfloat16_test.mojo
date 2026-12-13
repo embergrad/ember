@@ -10,7 +10,13 @@ import ember.autograd as ag
 from ember.autograd import Tape, Value
 from ember.nn import Linear, ParamRef
 from ember.ops import matmul_nt, matmul_tn
-from ember.ops.conv import channel_sums
+from ember.ops.conv import (
+    channel_sums,
+    conv2d,
+    conv2d_input_grad,
+    conv2d_weight_grad,
+    conv_geometry,
+)
 from ember.optim import SGD, Adam
 from test.utils.test_results import TensorTestResults
 
@@ -218,6 +224,156 @@ def check_conv_sums(mut results: TensorTestResults) raises:
                 0.006,
                 parts[i] + " gradient on the " + place,
             )
+
+
+def _absolute(t: Tensor[F32]) raises -> Tensor[F32]:
+    var out = Tensor[F32](t.layout.shape.copy())
+    for i in range(t.size):
+        out.store(i, abs(t.load(i)))
+    return out^
+
+
+def _beyond_sum(
+    got: Tensor[BF16], want: Tensor[F32], terms: Tensor[F32]
+) raises -> Int:
+    """How many elements of `got` are further from the float32 sums `want`
+    than a bfloat16 rounding (half a unit in the last place, with a little
+    room) and the float32 noise of a sum in another order. `terms` holds
+    the sums of the absolute terms, which bound that noise."""
+    var g = got.cpu().cast[F32]()
+    if g.layout.shape != want.layout.shape:
+        return want.size + 1
+    var bad = 0
+    for i in range(want.size):
+        var w = Float64(want.load(i))
+        var room = abs(w) / 250 + Float64(terms.load(i)) * 4e-6 + 1e-30
+        if not (abs(Float64(g.load(i)) - w) <= room):
+            bad += 1
+    return bad
+
+
+def check_gpu_conv_passes(mut results: TensorTestResults) raises:
+    print("\nTest: bfloat16 convolution passes on the GPU")
+    if gpu_count() == 0:
+        return
+    # [batch, channels, height, width, filters, kernel height, padding],
+    # all with 3 kernel columns and stride 1. The first rows are the layers
+    # of the CNNs in the benchmarks. Then: positions per row that are not a
+    # multiple of 8, channel counts that are not, each padding, kernels
+    # that are not square, more filters than one tile, an input of one
+    # element, and few channels (the direct gradient kernels). The last
+    # three take the wide forward tile and rows that a tile of the weight
+    # gradient does not cover whole.
+    var shapes: List[List[Int]] = [
+        [64, 32, 14, 14, 64, 3, 1],
+        [8, 16, 64, 64, 32, 3, 1],
+        [8, 32, 32, 32, 64, 3, 1],
+        [4, 1, 28, 28, 32, 3, 1],
+        [2, 3, 20, 20, 16, 3, 1],
+        [2, 4, 12, 12, 8, 3, 1],
+        [2, 2, 9, 9, 8, 2, 1],
+        [3, 8, 9, 11, 16, 3, 0],
+        [3, 8, 9, 11, 16, 3, 2],
+        [2, 5, 7, 13, 7, 3, 1],
+        [2, 12, 17, 8, 20, 3, 1],
+        [1, 6, 3, 3, 3, 3, 0],
+        [2, 8, 10, 16, 8, 1, 0],
+        [2, 8, 10, 16, 8, 2, 1],
+        [2, 7, 12, 30, 70, 5, 2],
+        [1, 40, 6, 40, 130, 3, 1],
+        [1, 16, 1, 1, 16, 3, 1],
+        [1, 9, 33, 65, 17, 3, 1],
+        [9, 16, 64, 64, 32, 3, 1],
+        [3, 20, 10, 72, 40, 3, 1],
+        [2, 8, 12, 40, 24, 3, 0],
+    ]
+    var gpu = Device.gpu()
+    var seed = 100
+    for s in shapes:
+        var pad = s[6]
+        var x = _values([s[0], s[1], s[2], s[3]], seed)
+        var w = _values([s[4], s[1], s[5], 3], seed + 1)
+        var b = _values([s[4]], seed + 2)
+        var g = conv_geometry(x, w, 1, pad)
+        var dy = _values([s[0], s[4], g.out_h(), g.out_w()], seed + 3)
+        var dw0 = _values([s[4], s[1], s[5], 3], seed + 4)
+        seed += 5
+        var ax = _absolute(x)
+        var aw = _absolute(w)
+        var ad = _absolute(dy)
+        var gx = x.cast[BF16]().to(gpu)
+        var gw = w.cast[BF16]().to(gpu)
+        var gd = dy.cast[BF16]().to(gpu)
+        var name = String(
+            s[0],
+            "x",
+            s[1],
+            "x",
+            s[2],
+            "x",
+            s[3],
+            " to ",
+            s[4],
+            " filters of ",
+            s[5],
+            "x3, padding ",
+            pad,
+        )
+        results.assert_close(
+            Float64(
+                _beyond_sum(
+                    conv2d(gx, gw, b.cast[BF16]().to(gpu), padding=pad),
+                    conv2d(x, w, b, padding=pad),
+                    conv2d(ax, aw, _absolute(b), padding=pad),
+                )
+            ),
+            0,
+            "forward with bias, " + name,
+        )
+        results.assert_close(
+            Float64(
+                _beyond_sum(
+                    conv2d(gx, gw, padding=pad),
+                    conv2d(x, w, padding=pad),
+                    conv2d(ax, aw, padding=pad),
+                )
+            ),
+            0,
+            "forward, " + name,
+        )
+        results.assert_close(
+            Float64(
+                _beyond_sum(
+                    conv2d_input_grad(gd, gw, g),
+                    conv2d_input_grad(dy, w, g),
+                    conv2d_input_grad(ad, aw, g),
+                )
+            ),
+            0,
+            "input gradient, " + name,
+        )
+        var got = Tensor[BF16].uninitialized([s[4], s[1], s[5], 3], gpu)
+        conv2d_weight_grad(got, gx, gd, g, accumulate=False)
+        var want = Tensor[F32]([s[4], s[1], s[5], 3])
+        conv2d_weight_grad(want, x, dy, g, accumulate=False)
+        var terms = Tensor[F32]([s[4], s[1], s[5], 3])
+        conv2d_weight_grad(terms, ax, ad, g, accumulate=False)
+        results.assert_close(
+            Float64(_beyond_sum(got, want, terms)),
+            0,
+            "weight gradient, " + name,
+        )
+        var added = dw0.cast[BF16]().to(gpu)
+        conv2d_weight_grad(added, gx, gd, g, accumulate=True)
+        var want_added = dw0.cast[F32]()
+        conv2d_weight_grad(want_added, x, dy, g, accumulate=True)
+        for i in range(terms.size):
+            terms.store(i, terms.load(i) + abs(dw0.load(i)))
+        results.assert_close(
+            Float64(_beyond_sum(added, want_added, terms)),
+            0,
+            "weight gradient added to a tensor, " + name,
+        )
 
 
 def check_channel_sums(mut results: TensorTestResults) raises:
@@ -431,6 +587,7 @@ def bfloat16_test() raises:
     check_cpu_vectors(results)
     check_channel_sums(results)
     check_conv_sums(results)
+    check_gpu_conv_passes(results)
     check_tape_ops(results)
     check_optimizers(results)
     results.print_summary()

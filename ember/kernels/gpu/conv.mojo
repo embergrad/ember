@@ -39,6 +39,7 @@ from max.gpu.primitives.warp import shuffle_xor
 from max.gpu.host import DeviceContext
 
 from ember.kernels.gpu.elementwise import GpuPointer, sm_count
+import ember.kernels.gpu.conv_tensor_core as conv16
 from max.gpu import barrier, block_idx, global_idx, syncwarp, thread_idx
 from max.gpu.memory import AddressSpace, async_copy
 
@@ -1764,6 +1765,73 @@ def _aligned[dtype: DType](*ptrs: GpuPointer[dtype]) -> Bool:
     return True
 
 
+def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
+    """Whether `conv2d` computes this convolution of 16-bit elements at
+    its best without a cast to float32: bfloat16, 3 wide, stride 1 (on
+    tensor cores from 5 input channels on, `conv_tensor_core.mojo`).
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        s: The sizes.
+
+    Returns:
+        False for the shapes that the float32 kernels compute faster, casts
+        included.
+    """
+    comptime if dtype != DType.bfloat16:
+        return False
+    return conv16.gather_fits(
+        s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w
+    )
+
+
+def input_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
+    """As `forward_keeps_16_bits`, for `conv2d_input_grad`: also every
+    convolution with at most 4 input channels (the direct kernel).
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        s: The sizes.
+
+    Returns:
+        False for the shapes that the float32 kernels compute faster, casts
+        included.
+    """
+    comptime if dtype != DType.bfloat16:
+        return False
+    return s.channels <= 4 or _input_grad_gathers(s)
+
+
+def _input_grad_gathers(s: ConvShape) -> Bool:
+    return s.padding <= s.kernel_h - 1 and conv16.gather_fits(
+        s.batch, s.kernel_w, s.stride, s.padding, s.height, s.width
+    )
+
+
+def weight_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
+    """As `forward_keeps_16_bits`, for `conv2d_weight_grad`.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        s: The sizes.
+
+    Returns:
+        False for the shapes that the float32 kernels compute faster, casts
+        included.
+    """
+    comptime if dtype != DType.bfloat16:
+        return False
+    return conv16.gather_fits(
+        s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w
+    )
+
+
 def conv2d[
     dtype: DType, //
 ](
@@ -1797,6 +1865,48 @@ def conv2d[
         An error if a launch fails.
     """
     s.check()
+    comptime if dtype == DType.bfloat16:
+        # From 5 input channels on, on tensor cores.
+        if s.channels > 4 and forward_keeps_16_bits[dtype](s):
+            if bias:
+                conv16.forward[True](
+                    ctx,
+                    y,
+                    x,
+                    weight,
+                    bias.value(),
+                    s.batch,
+                    s.channels,
+                    s.height,
+                    s.width,
+                    s.kernel_h,
+                    s.padding,
+                    s.padding,
+                    s.out_h,
+                    s.out_w,
+                    s.out_channels,
+                    False,
+                )
+            else:
+                conv16.forward[False](
+                    ctx,
+                    y,
+                    x,
+                    weight,
+                    weight,
+                    s.batch,
+                    s.channels,
+                    s.height,
+                    s.width,
+                    s.kernel_h,
+                    s.padding,
+                    s.padding,
+                    s.out_h,
+                    s.out_w,
+                    s.out_channels,
+                    False,
+                )
+            return
     var g = s.geometry()
     var plane = s.out_h * s.out_w
     var gw = Geometry(0)
@@ -1900,6 +2010,24 @@ def conv2d_input_grad[
         # A product with 1 to 4 rows: the direct kernel.
         _input_grad_small(ctx, dx, dy, weight, g, s)
         return
+    comptime if dtype == DType.bfloat16:
+        if _input_grad_gathers(s):
+            conv16.input_grad(
+                ctx,
+                dx,
+                dy,
+                weight,
+                s.batch,
+                s.channels,
+                s.height,
+                s.width,
+                s.kernel_h,
+                s.padding,
+                s.out_h,
+                s.out_w,
+                s.out_channels,
+            )
+            return
     if plane % 4 == 0 and _aligned(dx):
         gemm[WeightT, Col2im, Planes[True, False]](
             ctx, dx, weight, dy, g, g, gx, s.channels, s.batch * plane, k
@@ -2178,6 +2306,24 @@ def conv2d_weight_grad[
         else:
             _weight_grad_small[3, accumulate](ctx, dw, x, dy, g, s)
         return
+    comptime if dtype == DType.bfloat16:
+        if weight_grad_keeps_16_bits[dtype](s):
+            conv16.weight_grad[accumulate](
+                ctx,
+                dw,
+                x,
+                dy,
+                s.batch,
+                s.channels,
+                s.height,
+                s.width,
+                s.kernel_h,
+                s.padding,
+                s.out_h,
+                s.out_w,
+                s.out_channels,
+            )
+            return
     # Few columns: the register kernel.
     if s.patch() >= 32:
         if vector:

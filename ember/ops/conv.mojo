@@ -1069,24 +1069,25 @@ def _conv2d_gpu[
 ) raises -> Tensor[dtype]:
     """The forward pass on the GPU that holds `x`.
 
-    16-bit operands are widened to float32 and the float32 pass runs in
-    TF32, which holds every bfloat16 value: the copies of `cp.async`, which
-    feed the gathers of the float32 kernels, move 4 bytes or more, so a
-    16-bit gather could only be staged in registers, which is slower than
-    a copy of the operands."""
+    bfloat16 convolutions 3 wide with stride 1 run in bfloat16
+    (`forward_keeps_16_bits`). Other 16-bit operands are widened to float32
+    and the float32 pass runs in TF32, which holds every bfloat16 value."""
     var device = x.device()
     _same_device("the weight", device, weight)
     if has_bias:
         _same_device("the bias", device, bias)
         if not bias.is_contiguous():
             raise Error("conv2d: the bias must be contiguous")
-    comptime if dtype.is_half_float():
-        comptime F32 = DType.float32
-        var b32 = bias.cast[F32]() if has_bias else Tensor[F32]([0])
-        var y32 = _conv2d_gpu_tf32(
-            x.cast[F32](), weight.cast[F32](), b32, has_bias, g
-        )
-        return y32.cast[dtype]()
+    comptime if dtype.is_half_float() and has_accelerator():
+        if not gpu_conv.forward_keeps_16_bits[dtype](
+            _conv_shape(g, weight.layout.shape[0])
+        ):
+            comptime F32 = DType.float32
+            var b32 = bias.cast[F32]() if has_bias else Tensor[F32]([0])
+            var y32 = _conv2d_gpu_tf32(
+                x.cast[F32](), weight.cast[F32](), b32, has_bias, g
+            )
+            return y32.cast[dtype]()
     comptime if not has_accelerator():
         raise Error("conv2d: Ember was compiled without GPU support")
     else:
@@ -1154,52 +1155,70 @@ def _conv2d_grads_gpu[
     accumulate: Bool,
 ) raises -> Tensor[dtype]:
     """`_conv2d_grads` on the GPU that holds `dy`; the caller has checked
-    the shapes. 16-bit operands are widened to float32, as in
-    `_conv2d_gpu`."""
+    the shapes. The passes of 16-bit operands that have no 16-bit kernel
+    are widened to float32, as in `_conv2d_gpu`."""
     var device = dy.device()
     var weight_grad = dw.size > 0
     var bias_grad = db.size > 0
     comptime if dtype.is_half_float() and has_accelerator():
         comptime F32 = DType.float32
-
-        def wide(t: Tensor[dtype], add: Bool) raises -> Tensor[F32]:
-            if t.size == 0:
-                return Tensor[F32]([0])
-            if add:
-                return t.cast[F32]()
-            return Tensor[F32].uninitialized(t.layout.shape, t.device())
-
-        var dw32 = wide(dw, accumulate)
-        # The bias gradient reads the 16-bit dy, half the bytes.
-        var no_db = Tensor[F32]([0])
-        var dx32 = _conv2d_grads_gpu(
-            dy.cast[F32](),
-            x.cast[F32]() if weight_grad else Tensor[F32]([0]),
-            weight.cast[F32]() if input_grad else Tensor[F32]([0]),
-            g,
-            input_grad=input_grad,
-            dw=dw32,
-            db=no_db,
-            accumulate=accumulate,
-        )
-        var ctx = gpu_context(device)
-        if weight_grad:
-            gpu_elementwise.cast(ctx, dw._gpu_ptr(), dw32._gpu_ptr(), dw.size)
-        if bias_grad:
-            _same_device("the bias gradient", device, db)
-            var oc = dy.layout.shape[1]
-            var plane = g.out_h() * g.out_w()
-            if accumulate:
-                gpu_reduce.channel_sums[True](
-                    ctx, db._gpu_ptr(), dy._gpu_ptr(), g.batch, oc, plane
+        var s16 = _conv_shape(g, dy.layout.shape[1])
+        var wide_dx = input_grad and not gpu_conv.input_grad_keeps_16_bits[
+            dtype
+        ](s16)
+        var wide_dw = weight_grad and not gpu_conv.weight_grad_keeps_16_bits[
+            dtype
+        ](s16)
+        if wide_dx or wide_dw:
+            # These passes run in float32; the others, and the bias
+            # gradient, which sums the 16-bit dy, in a second call.
+            var dw32 = Tensor[F32]([0])
+            if wide_dw:
+                dw32 = dw.cast[F32]() if accumulate else Tensor[
+                    F32
+                ].uninitialized(dw.layout.shape, dw.device())
+            var no_db = Tensor[F32]([0])
+            var dx32 = _conv2d_grads_gpu(
+                dy.cast[F32](),
+                x.cast[F32]() if wide_dw else Tensor[F32]([0]),
+                weight.cast[F32]() if wide_dx else Tensor[F32]([0]),
+                g,
+                input_grad=wide_dx,
+                dw=dw32,
+                db=no_db,
+                accumulate=accumulate,
+            )
+            if wide_dw:
+                gpu_elementwise.cast(
+                    gpu_context(device), dw._gpu_ptr(), dw32._gpu_ptr(), dw.size
+                )
+            var rest: Tensor[dtype]
+            if wide_dw:
+                var no_dw = Tensor[dtype]([0])
+                rest = _conv2d_grads_gpu(
+                    dy,
+                    x,
+                    weight,
+                    g,
+                    input_grad=input_grad and not wide_dx,
+                    dw=no_dw,
+                    db=db,
+                    accumulate=accumulate,
                 )
             else:
-                gpu_reduce.channel_sums[False](
-                    ctx, db._gpu_ptr(), dy._gpu_ptr(), g.batch, oc, plane
+                rest = _conv2d_grads_gpu(
+                    dy,
+                    x,
+                    weight,
+                    g,
+                    input_grad=False,
+                    dw=dw,
+                    db=db,
+                    accumulate=accumulate,
                 )
-        if input_grad:
-            return dx32.cast[dtype]()
-        return Tensor[dtype].uninitialized([0])
+            if wide_dx:
+                return dx32.cast[dtype]()
+            return rest^
     if input_grad:
         _same_device("the weight", device, weight)
     if weight_grad:

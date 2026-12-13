@@ -2,6 +2,10 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.3.3](https://github.com/nico-byte/ember/releases/tag/v0.3.3) - 2026-12-13
+
+- Tune FP32 and TF32 matmul, BF16 pointwise convolution gradients, CPU MSE and normalization ([d36dfc5](https://github.com/nico-byte/ember/commit/d36dfc56d8a98f903d59217281de4d9e8696cd73))
+
 ## [0.3.2](https://github.com/nico-byte/ember/releases/tag/v0.3.2) - 2026-12-13
 
 - Fuse gradient writes in Mojo map and Python ember.compile ([ca4d932](https://github.com/nico-byte/ember/commit/ca4d9329cf7a0f61e181a9d6279508b0cd3c8201))

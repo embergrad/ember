@@ -17,7 +17,7 @@ passed as strings: "cpu", "gpu" or "gpu:N". `capture` records a Python
 function's GPU work as a `StepGraph`.
 """
 
-from std.ffi import external_call
+from std.ffi import OwnedDLHandle, external_call
 from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
@@ -697,15 +697,25 @@ def run_on_runtime(call: PythonObject) raises -> PythonObject:
     if thread[] != 0:
         _ = call()
         return PythonObject(None)
+    # Resolve the hosting interpreter's API before dropping the GIL.
+    # macOS links the Mojo extension without a specific libpython.
+    var host = OwnedDLHandle()
+    var ensure = host.get_function[Int32]("PyGILState_Ensure")
+    var release = host.get_function("PyGILState_Release")
+    var save = host.get_function[Int]("PyEval_SaveThread")
+    var restore = host.get_function("PyEval_RestoreThread")
     var failed = False
     var message = String()
-    var failed_ptr = UnsafePointer(to=failed)
-    var message_ptr = UnsafePointer(to=message)
+    var failed_ptr = Pointer(to=failed)
+    var message_ptr = Pointer(to=message)
 
-    def task(i: Int) {imm call, imm thread, imm failed_ptr, imm message_ptr}:
+    def task(i: Int) {
+        imm call, imm thread, imm failed_ptr, imm message_ptr,
+        imm ensure, imm release
+    }:
         if i != 0:
             return
-        var gil = external_call["PyGILState_Ensure", Int32]()
+        var gil = ensure()
         thread[] = external_call["pthread_self", UInt]()
         try:
             _ = call()
@@ -713,14 +723,14 @@ def run_on_runtime(call: PythonObject) raises -> PythonObject:
             failed_ptr[] = True
             message_ptr[] = String(e)
         thread[] = 1
-        external_call["PyGILState_Release", NoneType](gil)
+        release(gil)
 
     # Reserve the pool during hand-off too, before a competing call can
     # acquire the GIL and wait on the worker that needs it.
     thread[] = 1
-    var saved = external_call["PyEval_SaveThread", Int]()
+    var saved = save()
     parallelize(task, 2, 2)
-    external_call["PyEval_RestoreThread", NoneType](saved)
+    restore(saved)
     thread[] = 0
     if failed:
         raise Error(message)

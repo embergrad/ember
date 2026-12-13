@@ -295,6 +295,12 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
         [1, 3, 5, 5, 6, 5, 0, 5],
         [1, 1, 1, 1, 1, 5, 2, 5],
         [2, 8, 7, 15, 16, 5, 2, 5],
+        # Packed weight rows, one input channel and a partial second tile.
+        [4, 1, 28, 28, 32, 5, 2, 5],
+        [2, 5, 12, 17, 33, 5, 1, 5],
+        # Wider padding and a non-square kernel keep the float32 fallback.
+        [2, 5, 9, 8, 11, 5, 3, 5],
+        [2, 7, 8, 9, 13, 3, 1, 5],
     ]
     var gpu = Device.gpu()
     var seed = 100

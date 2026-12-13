@@ -76,6 +76,7 @@ register-staged kernel, and its gradients use the direct kernels above where the
 
 The input gradient can also use a batched matrix product for 1 x 1 kernels with stride 1
 and for [3 x 3 kernels with stride 2](gpu-tensor-cores.md#stride-2-input-gradients).
-The [5 x 5 weight gradient](gpu-tensor-cores.md#5-x-5-weight-gradients) uses
-bfloat16 tensor cores with stride 1 and padding from 0 to 2.
+For 5 x 5 kernels with stride 1 and padding from 0 to 2, the
+[forward pass](gpu-tensor-cores.md#5-x-5-forward-pass) and
+[weight gradient](gpu-tensor-cores.md#5-x-5-weight-gradients) use bfloat16 tensor cores.
 The remaining passes widen bfloat16 inputs to float32.

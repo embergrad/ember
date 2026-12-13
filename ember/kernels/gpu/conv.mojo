@@ -1782,6 +1782,12 @@ def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
     """
     comptime if dtype != DType.bfloat16:
         return False
+    if s.kernel_h == 5 and s.kernel_w == 5:
+        return (
+            s.stride == 1
+            and 0 <= s.padding <= 2
+            and s.batch * s.out_h * (ceildiv(s.out_w, 8) * 8) < (1 << 31) - 1024
+        )
     return conv16.gather_fits(
         s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w
     )
@@ -1847,17 +1853,7 @@ def weight_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
         False for the shapes that the float32 kernels compute faster, casts
         included.
     """
-    comptime if dtype != DType.bfloat16:
-        return False
-    if s.kernel_h == 5 and s.kernel_w == 5:
-        return (
-            s.stride == 1
-            and 0 <= s.padding <= 2
-            and s.batch * s.out_h * (ceildiv(s.out_w, 8) * 8) < (1 << 31) - 1024
-        )
-    return conv16.gather_fits(
-        s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w
-    )
+    return forward_keeps_16_bits[dtype](s)
 
 
 def conv2d[
@@ -1894,8 +1890,10 @@ def conv2d[
     """
     s.check()
     comptime if dtype == DType.bfloat16:
-        # From 5 input channels on, on tensor cores.
-        if s.channels > 4 and forward_keeps_16_bits[dtype](s):
+        # The small-channel direct path applies to 3-wide kernels only.
+        if (s.channels > 4 or s.kernel_w == 5) and forward_keeps_16_bits[dtype](
+            s
+        ):
             if bias:
                 conv16.forward[True](
                     ctx,
@@ -1914,6 +1912,7 @@ def conv2d[
                     s.out_w,
                     s.out_channels,
                     False,
+                    kernel_w=s.kernel_w,
                 )
             else:
                 conv16.forward[False](
@@ -1933,6 +1932,7 @@ def conv2d[
                     s.out_w,
                     s.out_channels,
                     False,
+                    kernel_w=s.kernel_w,
                 )
             return
     var g = s.geometry()

@@ -247,8 +247,9 @@ need them.
 A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forward and backward
 ([Convolutions in bfloat16](#convolutions-in-bfloat16)). The input gradient of a
 1 x 1 convolution or a 3 x 3 convolution with stride 2 can use a batched product.
-The [5 x 5 weight gradient](#5-x-5-weight-gradients) also stays in bfloat16
-with stride 1 and padding from 0 to 2.
+For 5 x 5 kernels with stride 1 and padding from 0 to 2, the
+[forward pass](#5-x-5-forward-pass) and [weight gradient](#5-x-5-weight-gradients)
+also stay in bfloat16.
 Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the
 TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
@@ -365,6 +366,47 @@ and synchronized the GPU at the end. These are medians over 16 blocks per
 build, running the builds in both orders. The forward pass and weight
 gradient use the same kernels as in v0.3.3.
 
+### 5 x 5 forward pass
+
+With stride 1 and padding from 0 to 2, each block computes 32 output
+channels at 64 positions. The block processes 16 pairs of input channel
+and kernel row at a time. Five columns per pair give 80 products per
+output in five tensor-core steps. The input gather reuses the same
+overlapping windows as the weight gradient below.
+
+The shared-memory layout permutes groups of 64 elements, so each
+80-element weight row occupies 128 slots. Reducing the block from 64
+to 32 output channels cuts the two stages from 52 to 36 KiB. On an
+RTX 5060 Ti this reduced the cold cost for 64 images of 32 x 14 x 14
+with 64 output channels from 159 to 125 thousand cycles.
+
+These are forward times in microseconds on the same GPU with padding 2.
+Each entry is the median of 16 batches of 100 calls after warmup, divided
+by 100. The two builds ran in both orders. The calls include output
+allocation and weight packing when needed.
+
+| Input (NCHW) | Output channels | Bias | v0.3.5 | Tensor cores |
+| --- | ---: | --- | ---: | ---: |
+| 64 x 32 x 14 x 14 | 64 | no | 108.0 | 45.5 |
+| 64 x 32 x 14 x 14 | 64 | yes | 110.6 | 45.6 |
+| 64 x 32 x 16 x 16 | 64 | no | 140.3 | 58.9 |
+| 16 x 64 x 28 x 28 | 128 | no | 350.5 | 156.7 |
+| 8 x 9 x 11 x 11 | 17 | no | 40.5 | 14.6 |
+| 32 x 1 x 28 x 28 | 32 | no | 36.9 | 27.6 |
+| 8 x 16 x 32 x 32 | 32 | no | 45.6 | 15.3 |
+
+For comparison, these are thousands of GPU cycles per call across all
+kernels, averaged over three calls without bias. Both libraries receive
+NCHW tensors. PyTorch 2.15 uses cuDNN with algorithm benchmarking enabled.
+The costs include any layout conversions. The selected algorithm can vary
+between runs, especially for single-channel inputs.
+
+| Input to output channels | Ember cold | cuDNN cold | Ember warm | cuDNN warm |
+| --- | ---: | ---: | ---: | ---: |
+| 64 x 32 x 14 x 14 to 64 | 124.8 | 225.1 | 124.3 | 146.0 |
+| 16 x 64 x 28 x 28 to 128 | 423.0 | 446.5 | 422.2 | 392.0 |
+| 32 x 1 x 28 x 28 to 32 | 44.5 | 161.5 | 42.0 | 70.4 |
+
 ### 5 x 5 weight gradients
 
 With stride 1 and padding from 0 to 2, the five horizontal offsets for
@@ -373,7 +415,7 @@ up to seven aligned 32-bit words, masks the borders and forms five groups
 of eight bfloat16 values. Each 64 x 80 tile covers 64 output channels and
 16 groups of five weights. When several blocks contribute to one tile,
 Ember sums their partial results in float32 and rounds once to bfloat16.
-The forward pass and input gradient still widen their operands.
+The 5 x 5 input gradient still widens its operands.
 
 On an RTX 5060 Ti, the following times in microseconds cover just the
 weight gradient with padding 2. Each entry is the median of 16 timed
@@ -389,6 +431,8 @@ order after warmup.
 | 8 x 9 x 11 x 11 | 17 | overwrite | 60.0 | 23.4 |
 
 ### Stride 1 gathers
+
+The following details and tile sizes apply to kernels three columns wide.
 
 Before, Ember widened every bfloat16 convolution. The gathers of the float32 kernels copy one
 4-byte element at a time with `cp.async`, which has no 2-byte form and needs an aligned source.

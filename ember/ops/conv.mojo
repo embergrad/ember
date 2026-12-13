@@ -1069,7 +1069,8 @@ def _conv2d_gpu[
 ) raises -> Tensor[dtype]:
     """The forward pass on the GPU that holds `x`.
 
-    bfloat16 convolutions 3 wide with stride 1 run in bfloat16
+    With stride 1 and padding 0 to 2, bfloat16 convolutions with
+    3-wide or 5 x 5 kernels run in bfloat16
     (`forward_keeps_16_bits`). Other 16-bit operands are widened to float32
     and the float32 pass runs in TF32, which holds every bfloat16 value."""
     var device = x.device()

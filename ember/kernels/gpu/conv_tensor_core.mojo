@@ -1,7 +1,7 @@
 """2D convolution of bfloat16 tensors on tensor cores.
 
-All three passes of 3-wide convolutions and the 5x5 weight gradient
-use stride-1 gathers with
+All three passes of 3-wide convolutions, plus the 5x5 forward pass and
+weight gradient, use stride-1 gathers with
 `mma.sync.m16n8k16` on swizzled 16-bit tiles as in `tensor_core.mojo`. The
 gathered operand does not come through `cp.async`, which has no 2-byte copy
 and needs aligned sources. Each thread loads it into registers and stores it
@@ -13,14 +13,14 @@ channel and one kernel row, the three kernel columns of 8 neighbouring
 output positions read the same 10 input elements, shifted by 0, 1 and 2. A
 thread loads those 10 elements once, as the 6 aligned 4-byte words that
 hold them, and shifts three 16-byte chunks out of them (`_fetch`,
-`_chunks`): 6 loads for 24 elements of the tile. The 5x5 weight gradient
+`_chunks`): 6 loads for 24 elements of the tile. Each 5x5 gather
 uses 7 words covering 12 elements to form 5 chunks. So that 8 neighbouring
 positions always lie in one row of the image, the product counts the
 positions of a row up to a multiple of 8; the columns past the row are
 computed and not stored.
 
-A tile is 48 deep in the forward pass: 16 pairs of (channel, kernel row)
-times 3 kernel columns, in the order of the weight's memory.
+A forward tile holds 16 pairs of (channel, kernel row) in weight order.
+It is 48 deep for three columns and 80 deep for five.
 
 | Product | A | B |
 | ------- | - | - |
@@ -28,7 +28,7 @@ times 3 kernel columns, in the order of the weight's memory.
 | input gradient | weight, transposed and flipped (`_pack_kernel`) | output gradient, gathered |
 | weight gradient | output gradient, rows of positions | input, gathered, one row per (channel, kernel row, kernel column) |
 
-The input gradient of a stride-1 convolution is the forward pass of the
+The input gradient of a 3-wide stride-1 convolution is the forward pass of the
 output gradient with the transposed, flipped weight and padding
 `kernel - 1 - padding`, so it runs on the forward kernel.
 
@@ -86,17 +86,13 @@ from ember.kernels.gpu.tensor_core import (
 
 
 comptime KERNEL_W = 3
-"""The kernel width the gathers are written for."""
+"""Default kernel width for the stride-1 gathers."""
 
 comptime _PAIRS = 16
 """(channel, kernel row) pairs in one tile of the forward kernel."""
 
 comptime _FK = _PAIRS * KERNEL_W
 """Depth of a tile of the forward kernel: 48, three k steps of 16."""
-
-comptime _FROW = 64
-"""Elements between the rows of the weight's tile in shared memory: the 6
-chunks of a row lie in a row of 8, so `_swz` can permute them."""
 
 comptime _KC = Strided[True, True]
 """Marks a shared tile whose rows run along k, for `_lanes16`."""
@@ -118,11 +114,16 @@ struct GatherTiles(ImplicitlyCopyable):
     var bn: Int
     """Columns of C per block."""
     var bk: Int
-    """Depth of a tile, in elements (the forward kernel's is `_FK`)."""
+    """Depth of a tile, in elements (16 kernel rows for forward)."""
     var wm: Int
     """Rows of C per warp, a multiple of 16."""
     var wn: Int
     """Columns of C per warp, a multiple of 16."""
+
+    def _weight_row(self) -> Int:
+        """Forward weight row padded for the shared-memory swizzle,
+        which permutes groups of eight 8-element chunks."""
+        return ceildiv(self.bk, 64) * 64
 
     def threads(self) -> Int:
         """Threads per block.
@@ -131,6 +132,10 @@ struct GatherTiles(ImplicitlyCopyable):
             32 per warp tile.
         """
         return 32 * (self.bm // self.wm) * (self.bn // self.wn)
+
+
+comptime FWD_5 = GatherTiles(32, 64, _PAIRS * 5, 16, 32)
+"""Five k steps cover sixteen 5-wide kernel rows."""
 
 
 comptime FWD_64 = GatherTiles(64, 64, _FK, 32, 32)
@@ -297,7 +302,7 @@ def _conv16_kernel[
     m: Int64,
 ):
     """y(m, n) = the sum over k of weight(m, k) x(n, k): the forward pass
-    of a 3-wide, stride-1 convolution, with n = (image, row, column up to
+    of a 3- or 5-wide, stride-1 convolution, with n = (image, row, column up to
     a multiple of 8) and k = (channel, kernel row, kernel column).
 
     `weight` has rows of g[14] elements that start on 16-byte boundaries,
@@ -320,13 +325,16 @@ def _conv16_kernel[
     comptime WARPS_N = BN // WN
     comptime THREADS = tiles.threads()
     comptime NC = BN // 8
-    comptime KC = _FK // 8
+    comptime BK = tiles.bk
+    comptime KW = BK // _PAIRS
+    comptime ROW = tiles._weight_row()
+    comptime KC = BK // 8
     comptime UA = ceildiv(BM * KC, THREADS)
     comptime UB = ceildiv(_PAIRS * NC, THREADS)
-    comptime SA = BM * _FROW
-    comptime SB = _FK * BN
+    comptime SA = BM * ROW
+    comptime SB = BK * BN
     comptime assert size_of[dtype]() == 2, "16-bit elements"
-    comptime assert tiles.bk == _FK, "tiles of the forward kernel"
+    comptime assert BK == KW * _PAIRS, "whole kernel rows"
     comptime assert WM % 16 == 0 and WN % 16 == 0, "whole m16 and n16 tiles"
 
     var M = Int(m)
@@ -393,7 +401,7 @@ def _conv16_kernel[
                 + Int(c)
             )
             row_b[q] = r
-            mask[q] = _window_mask(c, ws)
+            mask[q] = _window_mask[KW](c, ws)
     # A tile later a unit's pair is _PAIRS further. The steps are the same
     # for every thread, so no thread divides in the tile loop.
     var pair_step = divmod32(Int32(_PAIRS), kh, g[12])
@@ -408,10 +416,10 @@ def _conv16_kernel[
             var u = t + q * THREADS
             if u < BM * KC:
                 var kc = u % KC
-                var size = size_a[q] if _FK * j + 8 * kc < k8 else Int32(0)
+                var size = size_a[q] if BK * j + 8 * kc < k8 else Int32(0)
                 async_copy[16, fill=Scalar[dtype](0)](
-                    wg.unsafe_offset(Int(oa[q]) + _FK * j if size > 0 else 0),
-                    As.unsafe_offset(stage * SA + _swz[_FROW](u // KC, kc)),
+                    wg.unsafe_offset(Int(oa[q]) + BK * j if size > 0 else 0),
+                    As.unsafe_offset(stage * SA + _swz[ROW](u // KC, kc)),
                     src_size=size,
                 )
 
@@ -423,7 +431,7 @@ def _conv16_kernel[
         var out = Array[_Words, UB](fill=_Words(0))
         comptime for q in range(UB):
             if ch[q] < planes and UInt32(row_b[q] + ky[q]) < UInt32(hs):
-                out[q] = _fetch(x, Int(at[q]), lo4, hi4)
+                out[q] = _fetch[KW](x, Int(at[q]), lo4, hi4)
             ch[q] += pair_step[0]
             ky[q] += pair_step[1]
             at[q] += at_step
@@ -440,16 +448,16 @@ def _conv16_kernel[
         comptime for q in range(UB):
             var u = t + q * THREADS
             if u < _PAIRS * NC:
-                var ch = _chunks(_window(raw[q], mask[q]))
-                comptime for d in range(KERNEL_W):
+                var ch = _chunks[KW](_window[KW](raw[q], mask[q]))
+                comptime for d in range(KW):
                     _put(
                         Bs,
-                        stage * SB + _swz[BN](KERNEL_W * (u // NC) + d, u % NC),
+                        stage * SB + _swz[BN](KW * (u // NC) + d, u % NC),
                         ch[d],
                     )
 
     var acc = Array[Array[Float32, 4], MI * NI](fill=Array[Float32, 4](fill=0))
-    var n_tiles = ceildiv(K, _FK)
+    var n_tiles = ceildiv(K, BK)
     issue(0, 0)
     async_copy_commit_group()
     put(fetch(), 0)
@@ -461,18 +469,18 @@ def _conv16_kernel[
         issue(1, 1)
         async_copy_commit_group()
         raw = fetch()
-    var la = _lanes16[_KC, BM, _FROW, _FK // 16, True](lane, wm0)
-    var lb = _lanes16[_KM, BN, _FK, NI // 2, False](lane, wn0)
+    var la = _lanes16[_KC, BM, ROW, BK // 16, True](lane, wm0)
+    var lb = _lanes16[_KM, BN, BK, NI // 2, False](lane, wn0)
     var pa = As
     var pb = Bs
-    var fa = _load16_a[dtype, _KC, MI, BM, _FROW, 0](pa, la)
-    var fb = _load16_b[dtype, _KM, NI, BN, _FK, 0](pb, lb)
+    var fa = _load16_a[dtype, _KC, MI, BM, ROW, 0](pa, la)
+    var fb = _load16_b[dtype, _KM, NI, BN, BK, 0](pb, lb)
     for j in range(n_tiles):
         var nxt = (j + 1) % 2
-        comptime for step in range(_FK // 16):
+        comptime for step in range(BK // 16):
             var na: Array[SIMD[dtype, 8], MI]
             var nb: Array[SIMD[dtype, 4], NI]
-            comptime if step == _FK // 16 - 1:
+            comptime if step == BK // 16 - 1:
                 # Branches keep these stores after the k steps before
                 # them. Without a branch the shifts of `put` are scheduled
                 # next to the loads of `fetch`, and every warp waits for
@@ -490,11 +498,11 @@ def _conv16_kernel[
                         raw = fetch()
                 pa = As.unsafe_offset(nxt * SA)
                 pb = Bs.unsafe_offset(nxt * SB)
-                na = _load16_a[dtype, _KC, MI, BM, _FROW, 0](pa, la)
-                nb = _load16_b[dtype, _KM, NI, BN, _FK, 0](pb, lb)
+                na = _load16_a[dtype, _KC, MI, BM, ROW, 0](pa, la)
+                nb = _load16_b[dtype, _KM, NI, BN, BK, 0](pb, lb)
             else:
-                na = _load16_a[dtype, _KC, MI, BM, _FROW, step + 1](pa, la)
-                nb = _load16_b[dtype, _KM, NI, BN, _FK, step + 1](pb, lb)
+                na = _load16_a[dtype, _KC, MI, BM, ROW, step + 1](pa, la)
+                nb = _load16_b[dtype, _KM, NI, BN, BK, step + 1](pb, lb)
             _mma16_step[dtype, MI, NI](fa, fb, acc)
             fa = na^
             fb = nb^
@@ -965,7 +973,10 @@ def _launch_forward[
     m: Int,
 ) raises:
     var n = Int(g[0]) * Int(g[7]) * Int(g[9])
-    comptime smem = (2 * (tiles.bm * _FROW + _FK * tiles.bn) * size_of[dtype]())
+    comptime row = tiles._weight_row()
+    comptime smem = 2 * (tiles.bm * row + tiles.bk * tiles.bn) * size_of[
+        dtype
+    ]()
     ctx.enqueue_function[_conv16_kernel[dtype, vector, has_bias, tiles]](
         y,
         x,
@@ -1001,9 +1012,10 @@ def forward[
     cols: Int,
     m: Int,
     packed: Bool,
+    kernel_w: Int = KERNEL_W,
 ) raises:
     """Queue y = the forward pass over `x`, [images, channels, height,
-    width], with a 3-wide kernel and stride 1 (`gather_fits`).
+    width], with a 3- or 5-wide kernel and stride 1.
 
     Parameters:
         dtype: The element type, 16 bits.
@@ -1013,7 +1025,7 @@ def forward[
         ctx: The context of the GPU that holds the memory.
         y: The output, [images, m, rows, cols].
         x: The gathered tensor.
-        weight: The weight, [m, channels * kernel_h * 3] row-major; with
+        weight: The weight, [m, channels * kernel_h * kernel_w] row-major; with
             `packed` its rows are a multiple of 8 long, zero from K on, and
             16-byte aligned.
         bias: The bias, [m], with `has_bias`.
@@ -1028,11 +1040,14 @@ def forward[
         cols: Columns of `y`.
         m: Channels of `y`.
         packed: Whether `weight` is in `_pack`'s layout.
+        kernel_w: The kernel width, 3 or 5.
 
     Raises:
-        An error if a launch fails.
+        An error for an unsupported width or if a launch fails.
     """
-    var k = channels * kernel_h * KERNEL_W
+    if kernel_w != KERNEL_W and kernel_w != 5:
+        raise Error("The forward gather needs a kernel width of 3 or 5")
+    var k = channels * kernel_h * kernel_w
     if not packed and (k % 8 != 0 or Int(weight) % 16 != 0):
         var copy = _pack[dtype, False](ctx, weight, m, k, 1)
         forward[has_bias](
@@ -1052,6 +1067,7 @@ def forward[
             cols,
             m,
             True,
+            kernel_w,
         )
         return
     var wt = weight
@@ -1074,7 +1090,9 @@ def forward[
     # end of a block cost more than its tiles, and the wide tile halves
     # the blocks. With few columns its blocks do not fill the GPU.
     var n = images * rows * Int(g[9])
-    if m > 32:
+    if kernel_w == 5:
+        run[FWD_5]()
+    elif m > 32:
         run[FWD_64]()
     elif m > 16:
         if k <= 6 * _FK and ceildiv(n, FWD_32_WIDE.bn) >= 8 * sm_count(ctx):

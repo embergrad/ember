@@ -93,17 +93,50 @@ def sum_all[
     Returns:
         The sum.
     """
+    return _reduce_all[False](src.as_imm(), src.as_imm(), size)
+
+
+def sum_squared_diff[
+    dtype: DType, //
+](
+    src: Pointer[Scalar[dtype], _], target: Pointer[Scalar[dtype], _], size: Int
+) -> Float64:
+    """Sum squared differences of contiguous elements in Float64.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        src: The predictions.
+        target: The targets.
+        size: The number of elements in each array.
+
+    Returns:
+        The sum of the squares of the differences.
+    """
+    return _reduce_all[True](src, target, size)
+
+
+def _reduce_all[
+    dtype: DType, //, squared: Bool
+](
+    src: Pointer[Scalar[dtype], _], target: Pointer[Scalar[dtype], _], size: Int
+) -> Float64:
     if size <= _SUM_BLOCK:
-        return _sum_block(src, size)
+        return _sum_block[squared](src, target, size)
     var blocks = (size + _SUM_BLOCK - 1) // _SUM_BLOCK
     var partial = List[Float64](length=blocks, fill=0)
     var pp = partial.unsafe_ptr()
 
-    def block(b: Int) {imm src, imm pp, imm size}:
+    def block(b: Int) {imm src, imm target, imm pp, imm size}:
         var first = b * _SUM_BLOCK
         pp.unsafe_store(
             b,
-            _sum_block(src.unsafe_offset(first), min(_SUM_BLOCK, size - first)),
+            _sum_block[squared](
+                src.unsafe_offset(first),
+                target.unsafe_offset(first),
+                min(_SUM_BLOCK, size - first),
+            ),
         )
 
     # An element costs a quarter of what one costs in an elementwise loop
@@ -117,28 +150,41 @@ def sum_all[
 
 @always_inline
 def _sum_block[
-    dtype: DType, //
-](src: Pointer[Scalar[dtype], _], size: Int) -> Float64:
+    dtype: DType, //, squared: Bool
+](
+    src: Pointer[Scalar[dtype], _], target: Pointer[Scalar[dtype], _], size: Int
+) -> Float64:
     """The sum of one block: four accumulators, so that four additions run
     at a time, then the last elements one by one."""
     comptime F64 = DType.float64
     comptime w = simd_width_of[F64]()
+
+    @always_inline
+    @__parameter
+    def term[width: Int](i: Int) -> SIMD[F64, width]:
+        var x = src.unsafe_load[width=width](i).cast[F64]()
+        comptime if squared:
+            var d = x - target.unsafe_load[width=width](i).cast[F64]()
+            return d * d
+        else:
+            return x
+
     var a0 = SIMD[F64, w](0)
     var a1 = SIMD[F64, w](0)
     var a2 = SIMD[F64, w](0)
     var a3 = SIMD[F64, w](0)
     var i = 0
     while i + 4 * w <= size:
-        a0 += src.unsafe_load[width=w](i).cast[F64]()
-        a1 += src.unsafe_load[width=w](i + w).cast[F64]()
-        a2 += src.unsafe_load[width=w](i + 2 * w).cast[F64]()
-        a3 += src.unsafe_load[width=w](i + 3 * w).cast[F64]()
+        a0 += term[w](i)
+        a1 += term[w](i + w)
+        a2 += term[w](i + 2 * w)
+        a3 += term[w](i + 3 * w)
         i += 4 * w
     while i + w <= size:
-        a0 += src.unsafe_load[width=w](i).cast[F64]()
+        a0 += term[w](i)
         i += w
     var total = ((a0 + a1) + (a2 + a3)).reduce_add()
     while i < size:
-        total += Float64(src.unsafe_load(i))
+        total += term[1](i)
         i += 1
     return total

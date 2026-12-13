@@ -451,6 +451,11 @@ require the main Python thread, such as installing signal handlers, outside
 serially while the loop owns the worker pool. A nested or concurrent
 `ember.run` calls its function directly.
 
+On the worker, a compiled formula that reads five or more arrays can split
+the loop across cores from 65,536 elements. For example, a normalization
+can read the input, mean, variance, scale and bias in one pass. Calling
+the same formula directly keeps the usual threshold of 262,144 elements.
+
 Measure the whole loop with and without the wrapper. Small models often have
 too little parallel work to benefit. For GPU training, see [capturing the
 step](#capturing-the-step).

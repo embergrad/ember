@@ -1,6 +1,7 @@
 """Mean squared error on the tape."""
 
 from ember.autograd.tape import Tape, Value
+from ember.kernels.cpu.reduce import sum_squared_diff
 from ember.ops.reduce import sum as sum_on_device
 from ember.ops.scale import scale_by
 from ember.tensor import Tensor
@@ -41,9 +42,12 @@ def mse[
             keeps=[prediction, target],
         )
     var total = Float64(0)
-    for k in range(p.size):
-        var d = Float64(p.load(k)) - Float64(t.load(k))
-        total += d * d
+    if p.is_contiguous() and t.is_contiguous():
+        total = sum_squared_diff(p.unsafe_ptr(), t.unsafe_ptr(), p.size)
+    else:
+        for k in range(p.size):
+            var d = Float64(p.load(k)) - Float64(t.load(k))
+            total += d * d
     var loss = Tensor[dtype].scalar(Scalar[dtype](total / Float64(p.size)))
     return tape.record(
         "mse",

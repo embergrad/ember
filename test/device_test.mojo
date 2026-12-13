@@ -924,6 +924,9 @@ def check_gpu_long_sums(mut results: TensorTestResults) raises:
     # Random products in ordered slices against the CPU, [m, n, k]: K off
     # the slices and the tiles, few rows, and C off the tiles.
     var shapes: List[List[Int]] = [
+        [512, 512, 2048],
+        [448, 448, 3072],
+        [513, 511, 2049],
         [128, 784, 4096],
         [120, 300, 4099],
         [250, 250, 3001],
@@ -1003,6 +1006,8 @@ def check_gpu_tf32(mut results: TensorTestResults) raises:
         [816, 816, 512],
         [256, 1000, 64],
         [256, 128, 3136],
+        [64, 128, 3136],
+        [128, 64, 4096],
         [64, 128, 784],
         [7, 9, 20000],
         [33, 65, 129],

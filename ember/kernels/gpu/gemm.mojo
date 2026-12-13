@@ -2175,7 +2175,8 @@ def _choose_async[
        a linear layer with K = 256, 128 x 64 tiles took 21% longer than
        64 x 64. With a long K, 64 x 64 tiles in slices replace both:
        - 64 x 64 fills the GPU and K is at least 4096: ordered slices of
-         512, at most 16.
+         512, at most 16. From 2048 to 4095, eight equal slices when both
+         the output tiles and their K steps are full.
        - Only 32 x 32 fills it and K is at least 1024: with fewer than 16
          tiles of 64 x 64, partial products as in rule 5 (the slices of a
          tile all run at once, and ordered ones would wait for each
@@ -2220,6 +2221,17 @@ def _choose_async[
     elif _fills(TILE_64, m, n, batches, sms):
         if k >= 4096:
             ordered[TILE_64](min(k // 512, 16))
+        elif (
+            C.SLICES
+            and batches == 1
+            and k >= 2048
+            and k % (8 * TILE_64.bk) == 0
+            and m % TILE_64.bm == 0
+            and n % TILE_64.bn == 0
+        ):
+            # Spread the last partial wave across eight shorter sums.
+            # Partial tiles can cost more to revisit than this saves.
+            ordered[TILE_64](8)
         else:
             run[TILE_64](1)
     elif _fills(SMALL, m, n, batches, sms) or k < 192:

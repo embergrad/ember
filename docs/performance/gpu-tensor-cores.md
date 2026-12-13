@@ -120,8 +120,14 @@ include the kernel that adds the partials.
 | 16 x 144 times 144 x 50176 | 185 (209), -12% | 102 (178), -43% |
 | 64 x 65536 times 65536 x 64 | 229 (229), +0.0% | 158 (165), -3.8% |
 
-Two shapes take more than 5% longer than cuBLAS, cold and warm. They are the forward passes of
-256 and 64 x 3136 to 128. The shape 256 x 784 to 128 does too, warm only, by 6%. cuBLAS runs the
+The table predates a change to the 64 x 3136 to 128 forward pass. Its eight
+32 x 32 tiles now split K eight ways to occupy 64 blocks. In two follow-up
+runs on the RTX 5060 Ti, the cold cost fell from 32.8–33.4 to 30.1–31.7
+thousand cycles, including the reduction. With 256 rows the same split took
+over 75 thousand cycles, so the larger product keeps its original tile.
+
+The 256 x 3136 to 128 forward pass took more than 5% longer than cuBLAS
+cold and warm. The shape 256 x 784 to 128 did too, warm only, by 6%. cuBLAS runs the
 same algorithm there (64 x 64 tiles, K split in 4, a separate kernel for the partials), but with
 6 stages instead of 4. Its main kernel takes 41,000 cycles on the 256-row one against Ember's
 46,000.
@@ -239,7 +245,8 @@ The casts cost about 5,000 cycles each, which is most of the time of the small p
 need them.
 
 A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forward and backward
-([Convolutions in bfloat16](#convolutions-in-bfloat16)). Ember widens the other convolutions as
+([Convolutions in bfloat16](#convolutions-in-bfloat16)). The input gradient of a
+1 x 1 convolution can use a batched product. Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the
 TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
 16-bit output gradient directly.
@@ -310,7 +317,15 @@ A bfloat16 convolution with a kernel 3 columns wide and stride 1 runs on the ten
 bfloat16. This applies to the forward pass, the input gradient and the weight gradient. The
 kernels are in `conv_tensor_core.mojo`. They use the instruction, the swizzled tiles and the
 `ldmatrix` reads of the product kernel. The kernel can have each height, and the padding is 0
-to 2. Ember widens a convolution with another kernel width, stride or padding to float32.
+to 2.
+
+For a 1 x 1 kernel with stride 1 and no padding, each image already has the
+layout of a matrix of channels by positions. With more than four input channels
+and up to 65,535 images, Ember computes the input gradient as a batched product
+of the transposed weight and the output gradient. The weight is shared across
+images. The usual product alignment rules decide whether to widen the operands.
+For 64 images of 16 x 16 positions, 32 input and 64 output channels, this cut
+the cold cost from 88.9 to 21.9 thousand cycles on the RTX 5060 Ti.
 
 Before, Ember widened every bfloat16 convolution. The gathers of the float32 kernels copy one
 4-byte element at a time with `cp.async`, which has no 2-byte form and needs an aligned source.

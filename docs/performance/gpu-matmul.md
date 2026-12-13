@@ -81,7 +81,8 @@ The rules:
    covering more than a quarter beyond C. With a long K, 64 x 64 tiles in slices replace
    both:
     - `TILE_64` fills the GPU and K is at least 4096: ordered slices of 512 terms, at most
-      16.
+      16. For full tiles in a single product, K from 2048 to 4095 and divisible
+      by 64 gives eight ordered slices.
     - Only `SMALL` fills it and K is at least 1024. With 16 or more tiles of 64 x 64, ordered
       slices of 256 to 512 terms that give each multiprocessor 3 blocks. If those tiles cover
       more than a quarter beyond C, this applies from K = 4096 only. With fewer tiles, partial
@@ -112,6 +113,14 @@ kernel, `_gemm_kernel`. It stages the next tile in registers (the `STAGED_*` til
 One sum per thread over a long K loses accuracy: every add rounds, and when the terms are
 alike each add rounds the same way. Over K = 4096 equal terms the sum is off by 9 times as
 much as sums of 512 terms added afterwards.
+
+For one matrix product where the 64 × 64 tile fills the GPU and the larger
+tile was ruled out, Ember also uses eight ordered slices from K = 2048 up
+to 4095 when the output tiles and their K steps are full. On the RTX 5060 Ti,
+the cold cost of a 512 × 512 output at K = 2048 fell from 255 to 244 thousand
+cycles. For a 448 × 448 output at K = 3072 it fell from 375 to 265 thousand.
+Forcing eight slices on a 513 × 511 output at K = 2049 raised the cost from
+301 to 332 thousand cycles, so that case keeps one sum.
 
 cuBLAS has no block sums in its kernel either. Its float32 kernels are CUTLASS's SIMT kernels
 (`cutlass_80_simt_sgemm_128x128_8x4`, `128x64_8x5`, `64x64_8x5`, `128x32_8x5` in the profiler).

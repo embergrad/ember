@@ -815,8 +815,32 @@ def check_freeing(mut results: TensorTestResults) raises:
     _ = np
 
 
+def check_mse_blocks(mut results: TensorTestResults) raises:
+    # SIMD tails, a partial second block and a parallel reduction.
+    for n in [37, 65549, 1048589]:
+        var a = Tensor[F32]([n])
+        var b = Tensor[F32]([n])
+        var total = Float64(0)
+        for i in range(n):
+            a.store(i, Float32(i % 23) / 7)
+            b.store(i, Float32(i % 11) / 3)
+            var d = Float64(a.load(i)) - Float64(b.load(i))
+            total += d * d
+        var tape = Tape[F32]()
+        var p = tape.leaf(a^)
+        var t = tape.input(b^)
+        var loss = mse(tape, p, t)
+        results.assert_close(
+            Float64(tape[loss].load(0)),
+            total / Float64(n),
+            String("mse over ", n, " elements"),
+            atol=1e-7,
+        )
+
+
 def autograd_ops_test() raises:
     var results = TensorTestResults()
+    check_mse_blocks(results)
     check_graph_output(results)
     check_param_lifetime(results)
     check_all_ops(results)

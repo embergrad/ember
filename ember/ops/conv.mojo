@@ -34,6 +34,7 @@ from ember.kernels.cpu.conv import (
     max_pool_backward,
 )
 from ember.kernels.cpu.gemm import gemm
+from ember.ops.matmul import _gpu_product
 from ember.ops.precision import allow_tf32
 from ember.tensor._gpu import gpu_context
 import ember.kernels.gpu.conv as gpu_conv
@@ -1162,6 +1163,48 @@ def _conv2d_grads_gpu[
     comptime if dtype.is_half_float() and has_accelerator():
         comptime F32 = DType.float32
         var s16 = _conv_shape(g, dy.layout.shape[1])
+        comptime if dtype == DType.bfloat16:
+            if (
+                input_grad
+                and g.kernel_h == 1
+                and g.kernel_w == 1
+                and g.stride == 1
+                and g.padding == 0
+                and g.channels > 4
+                and 0 < g.batch <= 65535  # One grid plane per image.
+            ):
+                # Each image is already a matrix of channels by positions.
+                # Broadcast the transposed weight across all images.
+                s16.check()
+                var plane = g.height * g.width
+                var oc = dy.layout.shape[1]
+                var dx = Tensor[dtype].uninitialized(
+                    [g.batch, g.channels, g.height, g.width], device
+                )
+                _gpu_product[True, False, False](
+                    dx,
+                    weight,
+                    dy,
+                    g.channels,
+                    plane,
+                    oc,
+                    "conv2d_input_grad",
+                    g.batch,
+                    0,
+                    oc * plane,
+                )
+                if weight_grad or bias_grad:
+                    _ = _conv2d_grads_gpu(
+                        dy,
+                        x,
+                        weight,
+                        g,
+                        input_grad=False,
+                        dw=dw,
+                        db=db,
+                        accumulate=accumulate,
+                    )
+                return dx^
         var wide_dx = input_grad and not gpu_conv.input_grad_keeps_16_bits[
             dtype
         ](s16)

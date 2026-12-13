@@ -13,25 +13,30 @@ def _no_owner() -> UInt:
 comptime _POOL_OWNER = _Global["ember_pool_owner", _no_owner]
 
 
-def _pool_available() -> Bool:
+def _pool_available(require_owner: Bool = False) -> Bool:
     """A Python callback can occupy a worker while waiting on another
     thread. That thread must not enqueue work requiring the occupied worker.
     The binding sets the owner under the GIL before handing off the callback.
+
+    Args:
+        require_owner: Only return true on the worker running the callback.
 
     Returns:
         Whether the current thread can submit work to the runtime.
     """
     try:
         var owner = _POOL_OWNER.get_or_create_ptr()[]
-        return owner == 0 or owner == external_call["pthread_self", UInt]()
+        if owner == 0:
+            return not require_owner
+        return owner == external_call["pthread_self", UInt]()
     except:
         return False
 
 
 @always_inline
-def parallelize[func: def(idx: Int) -> None, //](
-    body: func, count: Int, workers: Int
-):
+def parallelize[
+    func: def(idx: Int) -> None, //
+](body: func, count: Int, workers: Int):
     """Run independent tasks locally when another thread owns the pool.
 
     Parameters:
@@ -50,16 +55,19 @@ def parallelize[func: def(idx: Int) -> None, //](
 
 
 comptime PARALLEL_GRAIN = 1 << 18
-"""The smallest number of elements for one task.
+"""The default number of elements per task.
 
-Below this, the cost to start a task is larger than the work. A loop with
-fewer elements runs on the calling thread.
+Most smaller loops run on the calling thread. Formulas with many input
+arrays can split earlier on the worker that owns the pool.
 """
 
 
 @always_inline
 def parallel_vectorize[
-    func: def[width: Int](idx: Int) -> None, //, simd_width: Int
+    func: def[width: Int](idx: Int) -> None,
+    //,
+    simd_width: Int,
+    wide_formula: Bool = False,
 ](size: Int, closure: func):
     """Like `vectorize`, but split into contiguous chunks on all cores.
 
@@ -70,18 +78,23 @@ def parallel_vectorize[
     Parameters:
         func: The type of the loop body.
         simd_width: The SIMD width of the body.
+        wide_formula: Whether the loop reads at least five input arrays.
 
     Args:
         size: The number of elements.
         closure: The loop body.
     """
     # Small loops, the common case, return before the core count is read.
-    if size <= PARALLEL_GRAIN:
+    var grain = PARALLEL_GRAIN
+    comptime if wide_formula:
+        # Five inputs and an output at 65,536 float32 elements already
+        # exceed a 1 MiB L2. Sharing the work pays only on a runtime worker.
+        if 65536 <= size <= PARALLEL_GRAIN and _pool_available(True):
+            grain = 16384
+    if size <= grain:
         vectorize[simd_width](size, closure)
         return
-    var tasks = min(
-        num_physical_cores(), (size + PARALLEL_GRAIN - 1) // PARALLEL_GRAIN
-    )
+    var tasks = min(num_physical_cores(), (size + grain - 1) // grain)
     if tasks <= 1:
         vectorize[simd_width](size, closure)
         return

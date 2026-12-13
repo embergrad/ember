@@ -42,6 +42,20 @@ def gelu_slope(x):
 gelu = ember.compile(gelu_formula)
 
 
+def test_normalization_on_worker():
+    @ember.compile
+    def normalize(x, mean, variance, gamma, beta, eps):
+        return (x - mean) / np.sqrt(variance + eps) * gamma + beta
+
+    rng = np.random.default_rng(42)
+    for n in (65535, 65536, 131085, 262144, 262145):
+        args = [rng.random(n, dtype=np.float32) for _ in range(5)]
+        expected = normalize(*args, 1e-5)
+        out = args[0]
+        ember.run(normalize, *args, 1e-5, out=out)
+        np.testing.assert_allclose(out, expected, **TOL)
+
+
 @ember.compile
 def huber(p, t, delta=1.0):
     d = p - t

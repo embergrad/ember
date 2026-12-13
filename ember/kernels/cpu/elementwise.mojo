@@ -182,6 +182,13 @@ def binary_inplace_right[
     parallel_vectorize[simd_width_of[dtype]()](size, body)
 
 
+def _array_count(n: Int, scalars: Int) -> Int:
+    var arrays = n
+    for j in range(n):
+        arrays -= (scalars >> j) & 1
+    return arrays
+
+
 @always_inline
 def formula[
     dtype: DType, //, n: Int, scalars: Int, f: ValuesFn[dtype]
@@ -222,7 +229,8 @@ def formula[
                 ).unsafe_load[width=w](i)
         dst.unsafe_store(i, f[w](values))
 
-    parallel_vectorize[simd_width_of[dtype]()](size, body)
+    comptime wide = _array_count(n, scalars) >= 5
+    parallel_vectorize[simd_width_of[dtype](), wide](size, body)
 
 
 comptime MAP_SLOTS = 16

@@ -1425,7 +1425,10 @@ def choose_mma[
     4. 64 x 64 tiles with K split in powers of 2 (at most 32), if chunks of
        at least 192 make the blocks fill the GPU: about 1.8 blocks per
        multiprocessor in all.
-    5. Otherwise 32 x 32 tiles, K split for about 0.9 blocks per
+    5. With at least two full 32 x 32 tiles in each direction and at most
+       a quarter wave, use eight slices if they fill the GPU with about
+       256 to 512 terms each.
+       Otherwise 32 x 32 tiles, K split for about 0.9 blocks per
        multiprocessor with chunks of at least 64; 32 x 64 tiles if the
        chunks would be longer than 1024 (long K, few rows).
 
@@ -1535,9 +1538,19 @@ def choose_mma[
         run[MMA_64](s64)
         return
     var small = 8 * sms // 9
-    var s = _pow2_floor(
-        max(1, min(small // _mma_blocks(MMA_32, m, n, batches), k // 64))
-    )
+    var blocks = _mma_blocks(MMA_32, m, n, batches)
+    if (
+        batches == 1
+        and min(m, n) >= 64
+        and (m | n) % 32 == 0
+        and 4 * blocks <= sms
+        and 8 * blocks >= sms
+        and 2048 <= k <= 4096
+        and k % 64 == 0
+    ):
+        run[MMA_32](8)
+        return
+    var s = _pow2_floor(max(1, min(small // blocks, k // 64)))
     if k // s <= 1024:
         run[MMA_32](s)
     else:

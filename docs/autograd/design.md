@@ -385,6 +385,17 @@ it, and two such gradients for one value add up as numbers.
 `sum(gelu(x))`, forward and backward for 16.8 million elements on the GPU, takes 855 µs
 with it and took 1,295 µs before. PyTorch takes 859 µs.
 
+### Mean squared error on the CPU
+
+For contiguous inputs, `mse` reads predictions and targets together, converts
+both to Float64 and sums their squared differences without a temporary tensor.
+It uses the same four SIMD accumulators and fixed blocks of 65,536 elements
+as `sum`. The final loop adds the blocks in order, so the number of workers
+does not change the result. Strided inputs keep the scalar loop.
+
+On a Ryzen 7 9850X3D, the median time for just the reduction over 16,777,216
+float32 pairs fell from 13.10 ms to 1.22 ms across nine timed rounds.
+
 ### Extension points
 
 | To add             | Write                                                                                          |

@@ -376,6 +376,58 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
         )
 
 
+def check_pointwise_gradients(mut results: TensorTestResults) raises:
+    if gpu_count() == 0:
+        return
+    # Aligned and odd channel/plane strides. Request all three gradients
+    # together so the batched product must coexist with the other passes.
+    var shapes: List[List[Int]] = [[3, 32, 16, 64], [2, 7, 11, 13]]
+    for s in shapes:
+        var x = _values([s[0], s[1], s[2], s[2]], 101)
+        var w = _values([s[3], s[1], 1, 1], 102)
+        var b = _values([s[3]], 103)
+        var dy = _values([s[0], s[3], s[2], s[2]], 104)
+        var tape = Tape[BF16]()
+        var a = tape.leaf(x.cast[BF16]().gpu())
+        var p = tape.leaf(w.cast[BF16]().gpu())
+        var q = tape.leaf(b.cast[BF16]().gpu())
+        var y = ag.conv2d(tape, a, p, q)
+        var d = tape.input(dy.cast[BF16]().gpu())
+        tape.backward(ag.sum(tape, ag.mul(tape, y, d)))
+        var g = conv_geometry(x, w, 1, 0)
+        results.assert_close(
+            Float64(
+                _beyond_sum(
+                    tape.grad(a),
+                    conv2d_input_grad(dy, w, g),
+                    conv2d_input_grad(_absolute(dy), _absolute(w), g),
+                )
+            ),
+            0,
+            "pointwise input gradient",
+        )
+        var dw = Tensor[F32](w.layout.shape)
+        var terms = Tensor[F32](w.layout.shape)
+        conv2d_weight_grad(dw, x, dy, g, accumulate=False)
+        conv2d_weight_grad(
+            terms, _absolute(x), _absolute(dy), g, accumulate=False
+        )
+        results.assert_close(
+            Float64(_beyond_sum(tape.grad(p), dw, terms)),
+            0,
+            "pointwise weight gradient",
+        )
+        results.assert_close(
+            Float64(
+                _beyond_sum(
+                    tape.grad(q), channel_sums(dy), channel_sums(_absolute(dy))
+                )
+            ),
+            0,
+            "pointwise bias gradient",
+        )
+
+
 def check_channel_sums(mut results: TensorTestResults) raises:
     print("\nTest: bfloat16 channel sums")
     # A bfloat16 sum stops growing at 256 times its elements: 200,704
@@ -588,6 +640,7 @@ def bfloat16_test() raises:
     check_channel_sums(results)
     check_conv_sums(results)
     check_gpu_conv_passes(results)
+    check_pointwise_gradients(results)
     check_tape_ops(results)
     check_optimizers(results)
     results.print_summary()

@@ -2,6 +2,29 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.3.1](https://github.com/nico-byte/ember/releases/tag/v0.3.1) - 2026-12-13
+
+- GPU: select smaller TF32 tiles for partial waves and cover unaligned matrix products ([560a6ea](https://github.com/nico-byte/ember/commit/560a6ea13072e287852c517cb2d6fcd49425a638))
+- Python: run CPU training loops on a Mojo worker with ember.run ([99b2c21](https://github.com/nico-byte/ember/commit/99b2c2149b4d71709b2bee3f762b383d5aae70d5))
+- Docs: what a batch copy from the host costs, and batches from a data set on the GPU ([0d2020b](https://github.com/nico-byte/ember/commit/0d2020b0e4cbc0cba3efdf71f93f23758fa94504))
+- GPU: a captured step keeps the memory of the tensors it uses ([efacc91](https://github.com/nico-byte/ember/commit/efacc919e061021b3b62893ab361d700c7a4b72c))
+- Docs: the GPU matmul sweep, the clock of the card, and the float32 limit for rows that are not a multiple of 4 ([59f69ed](https://github.com/nico-byte/ember/commit/59f69ed260f942e6b34c67d9c56c2070676aca62))
+- Benchmark: GFLOP/s sweep of the matrix product on the GPU against PyTorch ([8a090f3](https://github.com/nico-byte/ember/commit/8a090f34d07509122cb63bff443d31cde8d00c50))
+- Docs: bfloat16 convolutions on tensor cores, with the cycles of each pass and of the CNN step ([d72ff72](https://github.com/nico-byte/ember/commit/d72ff726dd4819fe1897ab973c3c12109a6fea28))
+- GPU: bfloat16 convolutions 3 columns wide with stride 1 run on tensor cores ([6b0d249](https://github.com/nico-byte/ember/commit/6b0d249c7d524265c29381cdeac87f9b49afc6b6))
+- Docs: formulas with up to four results, map with several results, and their build cost ([8d5972f](https://github.com/nico-byte/ember/commit/8d5972f4dd0acac12ef1b28fe8fa83e1514c1ced))
+- map: four results for map_, and map returns several results as new tensors ([a53e8fc](https://github.com/nico-byte/ember/commit/a53e8fc9a3fdc23ebc334256310869205c270ca4))
+- Docs: which steps run on a thread of the runtime from Python, with the times of 13 models ([accac9f](https://github.com/nico-byte/ember/commit/accac9f7a4760e9605307ee2f3238c76832542dc))
+- Python: Sequential records its layers in one call, and only a large step leaves the Python thread ([8999ecc](https://github.com/nico-byte/ember/commit/8999ecc04f4853fa53c8fe754a1e2e7eeb2312fa))
+- Docs: the cost of a parallel region from Python and in a built program ([d560511](https://github.com/nico-byte/ember/commit/d560511af94d2cad5045dde03d52664df1170596))
+- Python: the backward pass runs on a thread of the Mojo runtime ([8cf0597](https://github.com/nico-byte/ember/commit/8cf0597d50eddf2e07e03b67de8fc7e148f66d8e))
+- Docs: formulas with several results, and an optimizer as a formula ([0cb28e1](https://github.com/nico-byte/ember/commit/0cb28e106b406976e84451656d5b20b74fd53859))
+- map_: a formula with two or three results writes its tensors in one pass ([f957b17](https://github.com/nico-byte/ember/commit/f957b173501b7159c57d1b5e8113022b542342c7))
+- Docs: hooks come later, as a callback for each node, not "not planned" ([c6586f1](https://github.com/nico-byte/ember/commit/c6586f1d94c19f020e714067500f75f39f7b50bf))
+- Docs: simple English, a history page, GPU pages, three guides, a Python reference ([af81842](https://github.com/nico-byte/ember/commit/af818422be1741ba8e65973f797194ec4d0f0c82))
+- Python: a docstring for every public name, and a test for a model saved to a file ([8d1c8d3](https://github.com/nico-byte/ember/commit/8d1c8d399e7fc78a11bcd66250803b903c422bab))
+- Roadmap: the road to version 1.0 ([ad96d0e](https://github.com/nico-byte/ember/commit/ad96d0ebf7f4276d3b5157532ac84fdc249c15b7))
+
 ## [0.3.0](https://github.com/nico-byte/ember/releases/tag/v0.3.0) - 2026-12-12
 
 - Show GPU training, step capture, compile and out= in the package README ([d566a25](https://github.com/nico-byte/ember/commit/d566a253785d2980a2b5388f704bc38f87bece22))

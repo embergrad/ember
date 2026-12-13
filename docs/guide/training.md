@@ -145,7 +145,8 @@ opt.step()  # an SGD[DType.float32] or Adam[DType.float32]
 ```
 
 Rounded to 8 bits of mantissa, the losses follow float32 to about 1%. Matrix products run on the
-bfloat16 tensor cores. [Mixed-precision
+bfloat16 tensor cores, and so do convolutions with a kernel 3 columns wide and stride 1.
+[Mixed-precision
 training](../performance/gpu-training.md#mixed-precision-training) has the speed.
 
 ## The training loop

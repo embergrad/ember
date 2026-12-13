@@ -63,3 +63,14 @@ The channel count is known only when a program runs. Thus every program with a f
 convolution contained the three kernels, and none compiled, even one that only ran on the CPU.
 Blocks of 8-byte elements have 4 warps (46 to 71 KB again), and `test/training_gpu_test.mojo`
 runs float64 convolutions on both devices: they agree to 1e-15.
+
+## bfloat16
+
+A bfloat16 convolution with a kernel 3 columns wide and stride 1 runs on the tensor cores in
+bfloat16. Its kernels are in `conv_tensor_core.mojo`, not in `conv.mojo`. They gather whole
+windows through registers. [Convolutions in
+bfloat16](gpu-tensor-cores.md#convolutions-in-bfloat16) describes them.
+
+With 1 to 4 input channels, such a convolution also stays in bfloat16. Its forward pass uses the
+register-staged kernel, and its gradients use the direct kernels above where these apply. Ember
+widens the other bfloat16 convolutions to float32 and uses the kernels of this page.

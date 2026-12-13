@@ -243,8 +243,10 @@ kernels as they are now.
    Float32 products can also run on tensor cores in TF32, and bfloat16 products in bfloat16.
    [Tensor cores (TF32)](performance/gpu-tensor-cores.md#tensor-cores-tf32) and
    [Tensor cores (bfloat16)](performance/gpu-tensor-cores.md#tensor-cores-bfloat16) have the
-   numbers. Not written: bfloat16 convolutions on the tensor cores, which need 2-byte gathers
-   staged through registers.
+   numbers. bfloat16 convolutions with a kernel 3 columns wide and stride 1 also run on the
+   tensor cores in bfloat16. Their threads load whole windows into registers and shift the
+   kernel columns out of them ([Convolutions in
+   bfloat16](performance/gpu-tensor-cores.md#convolutions-in-bfloat16)).
 5. **Step capture.** Every operation of a training step runs on the GPU, including the
    loss and the optimizers. `capture` records a step as a CUDA graph to replay. Captured
    steps of the MNIST MLP and CNN run as fast as PyTorch's CUDA graphs or up to a quarter faster.

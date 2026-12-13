@@ -16,7 +16,7 @@ kernels:
 | ---- | -------- |
 | [Elementwise kernels, sums and pooling](gpu-elementwise.md) | The elementwise kernels, `map`, the math functions `tanh`, `sigmoid` and `log`, the sums and max pooling. |
 | [Matrix product](gpu-matmul.md) | The tiled kernel, its pipeline, the tile sizes, split K and ordered slices. |
-| [Tensor cores](gpu-tensor-cores.md) | Products in TF32 and in bfloat16. |
+| [Tensor cores](gpu-tensor-cores.md) | Products in TF32 and in bfloat16, and convolutions in bfloat16. |
 | [Convolution](gpu-conv.md) | Convolutions as matrix products, and direct kernels for few channels. |
 | [Training](gpu-training.md) | The kernels of a training step, step capture and mixed-precision training. |
 | [Speed against PyTorch](gpu-speed.md) | How the kernels were measured, and the tables. |

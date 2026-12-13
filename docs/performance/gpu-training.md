@@ -95,13 +95,32 @@ bfloat16 uses `torch.autocast`, both as CUDA graphs:
 | ----- | ----: | ------------: | -------------: | --------------: | ---------------: |
 | MLP 784-128-10 | 64 | 0.039 | 0.047 | 0.079 | 0.065 |
 | | 256 | 0.051 | 0.052 | 0.077 | 0.066 |
-| CNN of the MNIST experiment | 64 | 0.34 | 0.36 | 0.53 | 0.43 |
-| | 256 | 1.42 | 1.32 | 2.10 | 1.23 |
+| CNN of the MNIST experiment | 64 | 0.34 | 0.22 | 0.53 | 0.43 |
+| | 256 | 1.42 | 0.65 | 2.10 | 1.23 |
 
 The MLP is too small to gain from bfloat16: its step is bound by launches, and the casts add
-some. The CNN at batch 256 gains 7%, and takes 7% longer than PyTorch's bfloat16 step. cuDNN
-runs its convolutions in bfloat16, while Ember widens them and spends about 700,000 cycles a
-step (16%) in about 40 casts.
+some. The CNN step takes 35% less time in bfloat16 at batch 64, and 54% less at batch 256. That
+is 49% and 47% less time than PyTorch's bfloat16 step.
+
+The convolutions of the CNN run in bfloat16 on Ember's own kernels ([Convolutions in
+bfloat16](gpu-tensor-cores.md#convolutions-in-bfloat16)). Before, Ember widened them to
+float32. The step at batch 256 then took 1.32 ms, 7% longer than PyTorch's. About 700,000 cycles
+of it (16%) were about 40 casts.
+
+The next table gives the cycles of all kernels of one bfloat16 step of the CNN, in thousands,
+from `ncu`. The step is not captured. Each number is the difference of two profiles of a
+process, one with 5 steps and one with 3, divided by 2. PyTorch has `cudnn.benchmark` on. Each
+number is the lower of two measurements:
+
+| Batch | Caches | Ember | PyTorch | Ember against PyTorch |
+| ----: | ------ | ----: | ------: | --------------------: |
+| 64 | cold | 1008 | 1809 | -44% |
+| | warm | 784 | 1339 | -41% |
+| 256 | cold | 2469 | 3691 | -33% |
+| | warm | 2074 | 3556 | -42% |
+
+Ember starts 68 kernels a step and PyTorch 73. PyTorch's two measurements differ by up to 20%,
+and Ember's by up to 6%.
 
 A profile of that step also showed the bias gradient of the convolutions, `channel_sums`, at
 475,000 cycles. It added in Float64, which a consumer GPU runs at 1/64 of the float32 rate. Each

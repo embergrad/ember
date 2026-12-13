@@ -1,8 +1,9 @@
 # Tensor cores
 
 Float32 matrix products can run on the tensor cores in TF32, and bfloat16 products run there in
-bfloat16. Both kernels are in `tensor_core.mojo`. The numbers on this page are from the machine
-and the software that the [overview](gpu-kernels.md) names.
+bfloat16. Both kernels are in `tensor_core.mojo`. bfloat16 convolutions have their own kernels
+in `conv_tensor_core.mojo`. The numbers on this page are from the machine and the software that
+the [overview](gpu-kernels.md) names.
 
 ## Tensor cores (TF32)
 
@@ -206,11 +207,11 @@ Before, these shapes ran on the register-staged SIMT kernel, 2 to 7 times slower
 The casts cost about 5,000 cycles each, which is most of the time of the small products that
 need them.
 
-Ember widens convolutions the same way, forward and backward. The gathers of the float32 kernels
-copy 4 bytes at a time with `cp.async`, which has no 2-byte form. Thus a 16-bit gather could
-only be staged in registers. The forward pass with at least 256 inputs per output runs on the
-TF32 tensor cores. The gradients run on the float32 kernels. The bias gradient sums the 16-bit
-output gradient directly.
+A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forward and backward
+([Convolutions in bfloat16](#convolutions-in-bfloat16)). Ember widens the other convolutions as
+it widens these products. Their forward pass with at least 256 inputs per output runs on the
+TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
+16-bit output gradient directly.
 
 **Speed.** Thousands of cycles for one bfloat16 product, PyTorch (cuBLAS in bfloat16) in
 brackets. Negative is faster.
@@ -255,3 +256,151 @@ on 64 x 32 tiles with 4, the fastest of the sweep cold and within 2% of it warm.
 of 64 x 65536 times 65536 x 64 varied from 65,000 to 105,000 cycles between runs, and cuBLAS's
 from 98,000 to 128,000. On 1024 x 1024 x 1024 Ember issues 3.6 million instructions against
 cuBLAS's 3.2 million, with the same number of `ldmatrix` and `mma`.
+
+## Convolutions in bfloat16
+
+A bfloat16 convolution with a kernel 3 columns wide and stride 1 runs on the tensor cores in
+bfloat16. This applies to the forward pass, the input gradient and the weight gradient. The
+kernels are in `conv_tensor_core.mojo`. They use the instruction, the swizzled tiles and the
+`ldmatrix` reads of the product kernel. The kernel can have each height, and the padding is 0
+to 2. Ember widens a convolution with another kernel width, stride or padding to float32.
+
+Before, Ember widened every bfloat16 convolution. The gathers of the float32 kernels copy one
+4-byte element at a time with `cp.async`, which has no 2-byte form and needs an aligned source.
+A 16-bit gather can only go through registers. The register-staged kernel did that, element by
+element, and was slower than the casts and the float32 kernels together (see [Dead
+ends](gpu-dead-ends.md)).
+
+**Windows.** The new kernels do not gather single elements. With stride 1, the windows of 8
+neighbouring positions overlap. For one channel and one kernel row, they cover 10 neighbouring
+elements of one row of the image. The three kernel columns read these elements from offsets 0, 1
+and 2.
+
+A thread loads the 6 aligned 4-byte words that hold the 10 elements (`_fetch`). It shifts three
+chunks of 8 elements out of them with funnel shifts (`shf.r.clamp`), and stores each chunk with
+one 16-byte store. Thus 24 elements of a tile cost 6 loads and 3 stores. The thread aligns the
+words to the address, not to the row, so rows of each length and offset work.
+
+A mask sets the elements outside the row to 0. These elements are the padding or belong to the
+next row. A thread does not read a word that holds no byte of the tensor.
+
+**Positions.** The kernels count the positions of a row up to a multiple of 8. Then 8
+neighbouring columns of the product always lie in one row of one image. The forward kernel
+computes the columns past the row and does not store them. A row of 14 positions (the second
+layer of the MNIST model) counts as 16.
+
+**Forward pass.** A tile is 48 deep: 16 pairs of (channel, kernel row) times the 3 kernel
+columns, which is 3 steps of `m16n8k16`. A thread copies the weight in 16-byte chunks with
+`cp.async`. Some weights have rows that are not a multiple of 8 long, or not aligned. For
+them a small kernel first writes a copy with padded rows (`_pack_kernel`).
+
+**Input gradient.** The input gradient of a stride-1 convolution is a forward pass. Its input
+is the output gradient, its weight is the transposed weight with the kernel reversed, and its
+padding is `kernel - 1 - padding`. `_pack_kernel` writes that weight, and the forward kernel
+does the rest.
+
+**Weight gradient.** K is the positions of the batch, so both tiles have rows along K. For the
+output gradient, 8 positions of one channel are 16 neighbouring bytes. If a row has a multiple
+of 8 positions, one `cp.async` copies them. If not, the thread loads them as a window and masks
+the positions past the row.
+
+The windows of the input fill the other tile. The three chunks of a window go to the three rows
+of the kernel columns. K is split so that two blocks run on each multiprocessor. The chunks
+write partial sums in float32, and `_add_partials` adds them in a fixed order.
+
+**Two stages.** The tiles have two stages, not a ring of four. A thread holds the words of the
+next tile in registers while the tensor cores multiply the current one. It stores them to the
+other stage before the last step of the current tile, and one barrier follows. The loads of a
+tile start one tile before its stores.
+
+**What the first version lost.** The first version took 463,000 cycles for the forward pass of
+the third SD19 layer, with the tensor pipe busy 61% of the time. cuDNN's kernel for that pass
+takes 347,000 at 81%, with the same number of `mma` and `ldmatrix` instructions. Three changes
+brought the time to 321,000 cycles at 87%:
+
+- 61% of the instructions ran once per block, not once per tile. The block found its tile with
+  64-bit divisions, and the store of each pair of results divided again to find its image and
+  row. A two-dimensional grid gives the tile directly. One division now serves the 8 columns of
+  an n8 tile. That saved 16%.
+- The compiler put the shifts that use the loaded words directly after the loads. Each warp then
+  waited for global memory before its `mma` instructions: 22% of the stall samples were on the
+  first shift. A branch around the stores keeps them after the `mma` instructions. That saved 9%.
+- Each thread divided to find the channel and the kernel row of each tile. Now it steps them
+  from tile to tile. The loads of a tile also start a full tile earlier. That saved another 9%.
+
+The same changes, and masks made of two shifts per word, brought the weight gradient of that
+layer from 427,000 to 364,000 cycles. Tiles 64 deep instead of 32 brought it to 337,000: a
+block has half the barriers, and the loads have twice the time.
+
+**Tiles.** A sweep over the layers below and five more shapes chose the tiles. All forward
+tiles are 48 deep, and all weight-gradient tiles are 64 deep.
+
+| Rows (M) | Forward and input gradient | Weight gradient |
+| -------- | -------------------------- | --------------- |
+| more than 32 | 64 x 64, 4 warps of 32 x 32 | 64 x 96, 4 warps of 32 x 48 |
+| 17 to 32 | 32 x 64, 4 warps of 16 x 32 | 32 x 144, 6 warps of 16 x 48 |
+| up to 16 | 16 x 128, 4 warps of 16 x 32 | (as above) |
+
+Two rules change a tile. The first is for a forward pass with 17 to 32 rows and K of 288 or
+less. It uses 32 x 128 tiles with warps of 32 x 32, if they give 8 blocks or more per
+multiprocessor. The start and the end of a block then cost more than its tiles, and the wide
+tile halves the blocks. It took 5 to 14% less time on three such shapes.
+
+The second is for a weight gradient with more than 32 rows whose output gradient goes through
+registers. It uses 8 warps of 16 x 48, which share the windows. That took 2 to 8% less time on
+the second MNIST layer.
+
+Other tiles were slower. 64 x 128 forward tiles with 8 warps took 31 to 49% longer than 64 x 64.
+For the weight gradient, the split that gives two blocks per multiprocessor was the fastest or
+within 1% of it on all 9 shapes. One block per multiprocessor took 20 to 90% longer.
+
+**Few channels.** With 1 to 4 input channels, K of the forward pass is 9 to 36 and too short for
+tiles 48 deep. These layers also stay in bfloat16. The forward pass runs on the register-staged
+kernel. The input gradient runs on its [direct
+kernel](gpu-conv.md#few-channels-direct-kernels), and so does the weight gradient of a 3 x 3
+kernel with 1 to 3 channels. The direct kernels read 16-bit elements and add in float32.
+
+**Speed.** Thousands of cycles for one pass in bfloat16, PyTorch (cuDNN with `torch.autocast`)
+in brackets. Negative is faster. All convolutions are 3 x 3 with padding 1.
+
+| Convolution | Pass | Cold | Warm |
+| ----------- | ---- | ---: | ---: |
+| MNIST 1: 64 x 1 x 28 x 28 to 32 channels | forward | 48.5 (103), -53% | 46.2 (106), -57% |
+|  | input gradient | 50.6 (149), -66% | 49.4 (128), -61% |
+|  | weight gradient | 97.9 (218), -55% | 75.4 (209), -64% |
+| MNIST 2: 64 x 32 x 14 x 14 to 64 | forward | 49.2 (117), -58% | 48.1 (109), -56% |
+|  | input gradient | 55.8 (87.6), -36% | 53.6 (70.0), -23% |
+|  | weight gradient | 70.3 (118), -40% | 59.4 (122), -51% |
+| SD19 1: 128 x 1 x 128 x 128 to 16 | forward | 1527 (2119), -28% | 1526 (2140), -29% |
+|  | input gradient | 729 (4613), -84% | 735 (4699), -84% |
+|  | weight gradient | 2225 (3349), -34% | 2247 (3389), -34% |
+| SD19 2: 128 x 16 x 64 x 64 to 32 | forward | 460 (1460), -69% | 462 (1562), -70% |
+|  | input gradient | 563 (1556), -64% | 591 (1356), -56% |
+|  | weight gradient | 400 (1391), -71% | 394 (1445), -73% |
+| SD19 3: 128 x 32 x 32 x 32 to 64 | forward | 321 (798), -60% | 323 (842), -62% |
+|  | input gradient | 340 (562), -40% | 335 (572), -41% |
+|  | weight gradient | 336 (649), -48% | 327 (719), -55% |
+| MNIST 1: 256 x 1 x 28 x 28 to 32 | forward | 167 (367), -54% | 168 (323), -48% |
+|  | input gradient | 170 (502), -66% | 164 (488), -66% |
+|  | weight gradient | 326 (527), -38% | 232 (543), -57% |
+| MNIST 2: 256 x 32 x 14 x 14 to 64 | forward | 147 (332), -56% | 146 (287), -49% |
+|  | input gradient | 160 (245), -35% | 155 (200), -22% |
+|  | weight gradient | 172 (327), -47% | 156 (284), -45% |
+
+cuDNN's times include its layout conversions and, in the forward pass, its separate bias kernel.
+Its kernels read channels-last tensors, and PyTorch's tensors are channels-first by default.
+With channels-last tensors (`torch.channels_last`) cuDNN converts nothing. The table compares
+Ember, which reads channels-first tensors, with that. It covers the four layers above that have
+16 or 32 input channels:
+
+| Pass | Cold | Warm |
+| ---- | ---- | ---- |
+| forward | 27 to 45% faster | 26 to 49% faster |
+| input gradient | 11% faster to 27% slower | 10% faster to 20% slower |
+| weight gradient | 42% faster to 3% slower | 36% faster to 47% slower |
+
+The input gradient of the second MNIST layer is 16% (batch 256) and 27% (batch 64) slower cold.
+That of the third SD19 layer is 1 to 5% slower. In these passes M is 32, so each gathered
+element serves half as many rows as in the forward pass. The weight gradient of the second MNIST
+layer at batch 64 is 47% slower warm. There cuDNN took 44,000 cycles in one run and 69,100 in
+the other, against Ember's 64,700.

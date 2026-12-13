@@ -106,6 +106,9 @@ A product of bfloat16 tensors runs on the tensor cores without a setting. The co
 that the rows of both operands have a length that is a multiple of 8. Ember widens other
 bfloat16 products to float32 and runs them in TF32, which holds each bfloat16 value exactly.
 
+A bfloat16 convolution with a kernel 3 columns wide and stride 1 also runs on the tensor cores
+in bfloat16, forward and backward. Ember widens the other bfloat16 convolutions.
+
 A 4096 x 4096 x 4096 product in bfloat16 takes 63 % less time than in float32.
 [Tensor cores (bfloat16)](../performance/gpu-tensor-cores.md#tensor-cores-bfloat16) has the
 numbers. To train in bfloat16, see [Training a network](training.md#in-bfloat16).

@@ -2401,10 +2401,9 @@ def conv2d_weight_grad[
 
 
 def _direct_warps[dtype: DType]() -> Int:
-    """Warps per block of `_weight_grad_direct_kernel`. A warp stages
-    32 * 33 + 102 channels + 288 channels elements in shared memory: with
-    8 warps and 3 channels that is 71 KB of 4-byte elements, but 142 KB of
-    8-byte ones, and a block has 99 KB. 8-byte elements get 4 warps."""
+    """Each warp stages 32 * 33 + 102 * channels values. Eight warps
+    with three channels need 43,584 bytes in float32. Halve the warp
+    count for float64 to stay within the 48 KiB static limit."""
     return 8 if size_of[get_accum_type[dtype]()]() <= 4 else 4
 
 
@@ -2498,9 +2497,10 @@ def _weight_grad_direct_kernel[
     # from row l (bank l + position, no conflicts). And the 34 input columns
     # under them, for the 3 kernel rows of each input channel.
     comptime XS = 34
-    var stage = stack_allocation[
+    var stages = stack_allocation[
         WARPS * 32 * 33, Scalar[AT], address_space=AddressSpace.SHARED
-    ]().unsafe_offset(warp * 32 * 33)
+    ]()
+    var stage = stages.unsafe_offset(warp * 32 * 33)
     var xs = stack_allocation[
         WARPS * channels * 3 * XS,
         Scalar[AT],
@@ -2562,11 +2562,12 @@ def _weight_grad_direct_kernel[
                         acc[j] = d.fma(win[j], acc[j])
             ox0 += 32
         r += WARPS
-    var sh = stack_allocation[
-        WARPS * J * 32, Scalar[AT], address_space=AddressSpace.SHARED
-    ]()
+    # Reuse each warp's staging area after its last read. Different warps
+    # can finish at different times, so keep their original 32 x 33 stride.
+    comptime assert J <= 33
+    syncwarp()
     comptime for j in range(J):
-        sh.unsafe_store((warp * J + j) * 32 + lane, acc[j])
+        stage.unsafe_store(j * 32 + lane, acc[j])
     barrier()
     var t = Int(thread_idx.x)
     while t < J * 32:
@@ -2574,7 +2575,7 @@ def _weight_grad_direct_kernel[
         var l = t % 32
         var s = Scalar[AT](0)
         comptime for wp in range(WARPS):
-            s += sh.unsafe_load((wp * J + j) * 32 + l)
+            s += stages.unsafe_load((wp * 33 + j) * 32 + l)
         var oc = Int(block_idx.y) * 32 + l
         if oc < out_channels:
             parts.unsafe_store(

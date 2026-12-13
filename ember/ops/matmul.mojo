@@ -387,6 +387,31 @@ def _dot_sum[
     in bfloat16."""
     comptime AT = get_accum_type[dtype]()
     comptime w = simd_width_of[dtype]()
+    # Limit the number of additions per SIMD lane on narrow-vector CPUs.
+    # Combine block sums in float64 before rounding to the result type.
+    comptime block = 4 * w * 256
+    comptime if AT == DType.float32:
+        if k > block:
+            var total = Float64(0)
+            for start in range(0, k, block):
+                total += Float64(
+                    _dot_block[dtype, AT](
+                        ap.unsafe_offset(start),
+                        bp.unsafe_offset(start),
+                        min(block, k - start),
+                    )
+                )
+            return total.cast[dtype]()
+    return _dot_block[dtype, AT](ap, bp, k).cast[dtype]()
+
+
+@always_inline
+def _dot_block[
+    dtype: DType, AT: DType
+](
+    ap: Pointer[Scalar[dtype], _], bp: Pointer[Scalar[dtype], _], k: Int
+) -> Scalar[AT]:
+    comptime w = simd_width_of[dtype]()
     var acc0 = SIMD[AT, w](0)
     var acc1 = SIMD[AT, w](0)
     var acc2 = SIMD[AT, w](0)
@@ -412,7 +437,7 @@ def _dot_sum[
     var total = ((acc0 + acc1) + (acc2 + acc3)).reduce_add()
     for i in range(main, k):
         total += ap.unsafe_load(i).cast[AT]() * bp.unsafe_load(i).cast[AT]()
-    return total.cast[dtype]()
+    return total
 
 
 def _matvec[

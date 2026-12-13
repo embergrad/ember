@@ -65,6 +65,9 @@ GROUPS = {
     "conv5_rows": [
         "conv 64 32 14 64 5 1 2 0",
         "conv 16 64 28 128 5 1 2 1",
+        # A wider tile underfills the grid on small input gradients.
+        "conv 64 32 14 64 5 1 2 1",
+        "conv 8 9 11 17 5 1 2 0",
         "conv 16 32 16 64 5 1 1 0",
     ],
     "wgrad_blocks_per_sm": [
@@ -75,6 +78,8 @@ GROUPS = {
     "wgrad_min_tiles": [
         "conv 8 16 14 32 3 1 1 2",
         "conv 8 16 16 32 5 1 2 2",
+        # Extra splits for small batches can slow a larger reduction.
+        "conv 64 32 14 64 3 1 1 2",
         "conv 8 16 15 32 5 1 2 2",
     ],
 }

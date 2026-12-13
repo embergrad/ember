@@ -6,6 +6,7 @@ steps run one by one. Without a GPU they are skipped.
 """
 
 import gc
+import multiprocessing
 
 import numpy as np
 import pytest
@@ -255,6 +256,47 @@ def test_replay_matches_eager(optimizer, dtype):
         graph.replay()
         replayed.append(out.item())
     np.testing.assert_allclose(replayed, eager, rtol=1e-6, atol=1e-7)
+
+
+def _replay_long_k_mlp():
+    # SD19's first layer selects ordered split-K on the RTX 5060 Ti.
+    # The following operations let the graph reuse the lock buffer.
+    ember.set_float32_matmul_precision("highest")
+    model = ember.Sequential(
+        ember.Linear(16384, 1024, device="gpu"),
+        ember.ReLU(inplace=True),
+        ember.Linear(1024, 10, device="gpu"),
+    )
+    tape = ember.Tape()
+    x = ember.Tensor.zeros((128, 16384), device="gpu")
+    y = ember.Tensor.zeros((128,), dtype="int32", device="gpu")
+    out = ember.Tensor.zeros((), device="gpu")
+
+    def step():
+        loss = ember.cross_entropy(model(tape.input(x)), y)
+        out.copy_from(loss)
+        tape.reset()
+
+    graph = ember.capture(step)
+    for _ in range(5):
+        x.copy_from(RNG.standard_normal(x.shape, dtype=np.float32))
+        step()
+        expected = out.item()
+        graph.replay()
+        assert out.item() == pytest.approx(expected, rel=1e-6)
+
+
+def test_replay_long_k_mlp():
+    # A stale lock hangs the GPU on replay two. Bound the wait and isolate
+    # the CUDA context so the rest of the test suite can continue.
+    process = multiprocessing.get_context("spawn").Process(target=_replay_long_k_mlp)
+    process.start()
+    process.join(timeout=60)
+    if process.is_alive():
+        process.kill()
+        process.join()
+        pytest.fail("FP32 split-K graph replay timed out")
+    assert process.exitcode == 0
 
 
 @pytest.mark.parametrize("optimizer", ["sgd", "adam"])

@@ -47,12 +47,13 @@ from max.gpu import (
     global_idx,
     thread_idx,
 )
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, FuncAttribute
 from max.gpu.memory import (
     AddressSpace,
     async_copy,
     async_copy_commit_group,
     async_copy_wait_group,
+    external_memory,
 )
 
 from ember.kernels.gpu.elementwise import GpuPointer
@@ -724,6 +725,24 @@ struct Tiles(ImplicitlyCopyable):
         return (self.bm // self.tm) * (self.bn // self.tn)
 
 
+def _dynamic_bytes[dtype: DType, tiles: Tiles, pipelined: Bool]() -> Int:
+    # Static allocations above 48 KiB fail at assembly on SM80. Keep the
+    # same tile layout and opt in to a larger dynamic allocation only then.
+    comptime rows = (
+        tiles.stages + 1
+    ) * tiles.bk if pipelined else 2 * tiles.bk + 1
+    comptime total = rows * (tiles.bm + tiles.bn + 2 * _PAD) * size_of[dtype]()
+    return total if total > 48 * 1024 else 0
+
+
+@always_inline
+def _shared_attribute[smem: Int]() -> Optional[FuncAttribute]:
+    comptime if smem > 0:
+        return FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(UInt32(smem))
+    else:
+        return None
+
+
 comptime LARGE = Tiles(128, 128, 8, 8, 16, 2, 8, 4)
 """For products with many tiles, in the `cp.async` kernel: 128 threads,
 8 x 16 results each, like cuBLAS's 128 x 128 SIMT kernel."""
@@ -1007,12 +1026,20 @@ def _gemm_kernel[
     comptime assert U == 0 or BK % U == 0, "bk: a multiple of the unroll"
     # One row more than the two buffers: the loop prefetches the row after
     # the last, which it never uses.
-    var As = stack_allocation[
-        2 * SA + RA, Scalar[dtype], address_space=AddressSpace.SHARED
-    ]()
-    var Bs = stack_allocation[
-        2 * SB + RB, Scalar[dtype], address_space=AddressSpace.SHARED
-    ]()
+    var As: _Shared[dtype]
+    var Bs: _Shared[dtype]
+    comptime if _dynamic_bytes[dtype, tiles, False]() > 0:
+        As = external_memory[
+            Scalar[dtype], address_space=AddressSpace.SHARED, alignment=16
+        ]()
+        Bs = As.unsafe_offset(2 * SA + RA)
+    else:
+        As = stack_allocation[
+            2 * SA + RA, Scalar[dtype], address_space=AddressSpace.SHARED
+        ]()
+        Bs = stack_allocation[
+            2 * SB + RB, Scalar[dtype], address_space=AddressSpace.SHARED
+        ]()
     var t = Int(thread_idx.x)
     var tx = t % TX
     var ty = t // TX
@@ -1471,12 +1498,20 @@ def _gemm_async_kernel[
     var M = Int(m)
     var N = Int(n)
     # The S stages, then the last tile when K is not a multiple of BK.
-    var As = stack_allocation[
-        (S + 1) * SA, Scalar[dtype], address_space=AddressSpace.SHARED
-    ]()
-    var Bs = stack_allocation[
-        (S + 1) * SB, Scalar[dtype], address_space=AddressSpace.SHARED
-    ]()
+    var As: _Shared[dtype]
+    var Bs: _Shared[dtype]
+    comptime if _dynamic_bytes[dtype, tiles, True]() > 0:
+        As = external_memory[
+            Scalar[dtype], address_space=AddressSpace.SHARED, alignment=16
+        ]()
+        Bs = As.unsafe_offset((S + 1) * SA)
+    else:
+        As = stack_allocation[
+            (S + 1) * SA, Scalar[dtype], address_space=AddressSpace.SHARED
+        ]()
+        Bs = stack_allocation[
+            (S + 1) * SB, Scalar[dtype], address_space=AddressSpace.SHARED
+        ]()
     var ag = a.unsafe_address_space_cast[AddressSpace.GLOBAL]()
     var bg = b.unsafe_address_space_cast[AddressSpace.GLOBAL]()
     var t = Int(thread_idx.x)
@@ -1799,6 +1834,7 @@ def _launch[
     splits: Int,
     ordered: Bool = False,
 ) raises:
+    comptime smem = _dynamic_bytes[dtype, tiles, False]()
     var grid = ceildiv(m, tiles.bm) * ceildiv(n, tiles.bn)
     # The cp.async pipeline for 4-byte elements of AFFINE operands; the
     # others (convolutions) stage the next tile in registers, which costs
@@ -1827,6 +1863,8 @@ def _launch[
                 Int64(k),
                 grid_dim=(grid, 1, batches),
                 block_dim=tiles.threads(),
+                shared_mem_bytes=smem,
+                func_attribute=_shared_attribute[smem](),
             )
             return
         # Split-K: partial products of each K chunk, then their sum.
@@ -1854,6 +1892,8 @@ def _launch[
             Int64(chunk),
             grid_dim=(grid, 1, batches * splits),
             block_dim=tiles.threads(),
+            shared_mem_bytes=smem,
+            func_attribute=_shared_attribute[smem](),
         )
         _add_partials[C, accumulate](
             ctx,
@@ -1865,6 +1905,12 @@ def _launch[
             batches,
             splits,
         )
+
+
+def _zero_slice_locks(locks: GpuPointer[DType.int32], count: Int64):
+    var i = Int(global_idx.x)
+    if i < Int(count):
+        locks.unsafe_store(i, Int32(0))
 
 
 def _launch_async[
@@ -1889,6 +1935,7 @@ def _launch_async[
     splits: Int,
     ordered: Bool,
 ) raises:
+    comptime smem = _dynamic_bytes[dtype, tiles, True]()
     var grid = ceildiv(m, tiles.bm) * ceildiv(n, tiles.bn)
     if splits == 1:
         ctx.enqueue_function[
@@ -1908,6 +1955,8 @@ def _launch_async[
             GpuPointer[DType.int32](unsafe_from_address=Int(c)),
             grid_dim=(grid, 1, batches),
             block_dim=tiles.threads(),
+            shared_mem_bytes=smem,
+            func_attribute=_shared_attribute[smem](),
         )
         return
     var chunk = ceildiv(ceildiv(k, splits), tiles.bk) * tiles.bk
@@ -1916,7 +1965,14 @@ def _launch_async[
             # Split-K, ordered: the slices add their sums to C themselves,
             # in their order, each tile behind a lock that starts at 0.
             var locks = ctx.enqueue_create_buffer[DType.int32](batches * grid)
-            locks.enqueue_fill(0)
+            # Record an explicit reset on every graph replay. Later graph
+            # allocations can reuse this storage between products.
+            ctx.enqueue_function[_zero_slice_locks](
+                locks.unsafe_ptr(),
+                Int64(batches * grid),
+                grid_dim=ceildiv(batches * grid, 128),
+                block_dim=128,
+            )
             ctx.enqueue_function[
                 _gemm_async_kernel[dtype, A, B, C, tiles, accumulate, True],
             ](
@@ -1934,6 +1990,8 @@ def _launch_async[
                 locks.unsafe_ptr(),
                 grid_dim=(grid, 1, batches * splits),
                 block_dim=tiles.threads(),
+                shared_mem_bytes=smem,
+                func_attribute=_shared_attribute[smem](),
             )
             return
     # Split-K: partial products of each K chunk, then their sum.
@@ -1959,6 +2017,8 @@ def _launch_async[
         GpuPointer[DType.int32](unsafe_from_address=Int(p)),
         grid_dim=(grid, 1, batches * splits),
         block_dim=tiles.threads(),
+        shared_mem_bytes=smem,
+        func_attribute=_shared_attribute[smem](),
     )
     _add_partials[C, accumulate](
         ctx,

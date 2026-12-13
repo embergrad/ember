@@ -20,6 +20,15 @@ def item(name="Example", sms=36, rows=32):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_a100_scope(self):
+        items = p.profiles()
+        device = {"name": "NVIDIA A100-SXM4-80GB", "sm": 80, "sms": 108}
+        selected = p.resolve(items, device)
+        self.assertEqual(selected["stride2_forward"], 1)
+        self.assertEqual(selected["pointwise_wgrad"], 1)
+        for other in (dict(device, sms=14), dict(device, name="NVIDIA A100-PCIE-40GB")):
+            self.assertIs(p.resolve(items, other), p.DEFAULTS)
+
     def test_precedence_and_fallback(self):
         exact = item()
         family = item("*", 36, 64)

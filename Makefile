@@ -1,9 +1,9 @@
 # Ember Makefile
 
 MOJO := uv run mojo
-SOURCES := ember test experiments docs/snippets main.mojo benchmark_matmul.mojo
+SOURCES := ember test experiments docs/snippets main.mojo benchmark_matmul.mojo benchmark_matmul_gpu.mojo
 
-.PHONY: help test test-python wheel release changelog hooks list-tests run bench mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
+.PHONY: help test test-python wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
 
 help:
 	@echo "Ember Build System"
@@ -18,6 +18,7 @@ help:
 	@echo "  list-tests  - List available test files"
 	@echo "  run        - Run main.mojo (matmul timings + Linear demo)"
 	@echo "  bench       - Run the GFLOP/s benchmark and plot it"
+	@echo "  bench-gpu   - Run the GFLOP/s benchmark on the GPU and plot it"
 	@echo "  mnist-data  - Download MNIST into data/mnist/"
 	@echo "  mnist       - Train the MNIST MLP example"
 	@echo "  sd19-data   - Download NIST SD19 (~1 GB) and sample 128x128 digits"
@@ -62,6 +63,9 @@ run:
 
 bench:
 	@$(MOJO) run -I . benchmark_matmul.mojo
+
+bench-gpu:
+	@$(MOJO) run -I . benchmark_matmul_gpu.mojo
 
 mnist-data:
 	@uv run python experiments/mnist/download.py

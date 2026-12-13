@@ -70,6 +70,7 @@ uv sync
 make test         # compare matmul, layers and gradients against torch
 make run          # matmul timings vs numpy/torch, plus a Linear demo
 make bench        # GFLOP/s sweep, written to benchmark_results.svg
+make bench-gpu    # the same sweep on the GPU, written to benchmark_gpu_results.svg
 make mnist-data && make mnist
 make sd19-data && make sd19
 make test-python  # build the ember-mojo wheel and test it in a clean environment

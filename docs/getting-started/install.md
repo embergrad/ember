@@ -63,6 +63,7 @@ The Python guide has the
 | `make test-python` | Build the wheel and test it in a new environment.              |
 | `make run`        | Time a 1024 x 1024 matmul against NumPy and PyTorch.            |
 | `make bench`      | Run the GFLOP/s sweep and write `benchmark_results.svg`.        |
+| `make bench-gpu`  | Run the sweep on the GPU and write `benchmark_gpu_results.svg`. |
 | `make mnist-data` | Download MNIST (about 11 MB) into `data/mnist/`.                |
 | `make mnist`      | Train the MNIST network.                                        |
 | `make sd19-data`  | Download NIST SD19 (about 1 GB) and sample 128 x 128 digits.    |

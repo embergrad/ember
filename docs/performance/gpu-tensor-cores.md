@@ -248,8 +248,8 @@ A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forwa
 ([Convolutions in bfloat16](#convolutions-in-bfloat16)). The input gradient of a
 1 x 1 convolution or a 3 x 3 convolution with stride 2 can use a batched product.
 For 5 x 5 kernels with stride 1 and padding from 0 to 2, the
-[forward pass](#5-x-5-forward-pass) and [weight gradient](#5-x-5-weight-gradients)
-also stay in bfloat16.
+[forward pass](#5-x-5-forward-pass), [input gradient](#5-x-5-input-gradients)
+and [weight gradient](#5-x-5-weight-gradients) also stay in bfloat16.
 Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the
 TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
@@ -407,6 +407,48 @@ between runs, especially for single-channel inputs.
 | 16 x 64 x 28 x 28 to 128 | 423.0 | 446.5 | 422.2 | 392.0 |
 | 32 x 1 x 28 x 28 to 32 | 44.5 | 161.5 | 42.0 | 70.4 |
 
+### 5 x 5 input gradients
+
+With more than four input channels, Ember packs the weights with input
+and output channels exchanged and the 25 spatial positions in reverse
+order. Each packed row ends on a multiple of eight elements. The forward
+kernel then convolves the output gradient with these weights, accumulating
+in float32 and writing the result in bfloat16. With one to four input
+channels, the [direct kernel](gpu-conv.md#few-channels-direct-kernels)
+already computes the input gradient from bfloat16 operands.
+
+Forward padding of 0, 1 or 2 becomes 4, 3 or 2 respectively. Each word
+of a window holds two bfloat16 values, so the first two words can both
+contain left padding. The gather masks both words to keep values from
+the previous row out of the sum. The launch counts positions using the
+original image dimensions, even when the output gradient is a single pixel.
+
+On the RTX 5060 Ti, the following input-gradient times include packing
+the weights and allocating the result. The baseline is commit `1d08efd`.
+Each entry is the median of 16 batches of 100 calls after warmup, divided
+by 100, in microseconds. The builds ran in both orders.
+
+| Input (NCHW) | Output channels | Padding | Baseline | Tensor cores |
+| --- | ---: | ---: | ---: | ---: |
+| 64 x 32 x 14 x 14 | 64 | 0 | 214.4 | 64.0 |
+| 64 x 32 x 14 x 14 | 64 | 1 | 226.3 | 50.0 |
+| 64 x 32 x 14 x 14 | 64 | 2 | 229.4 | 57.5 |
+| 64 x 32 x 16 x 16 | 64 | 2 | 275.9 | 59.4 |
+| 16 x 64 x 28 x 28 | 128 | 2 | 858.2 | 171.8 |
+| 8 x 9 x 11 x 11 | 17 | 2 | 64.2 | 16.5 |
+| 8 x 16 x 32 x 32 | 32 | 2 | 79.3 | 30.0 |
+| 16 x 128 x 7 x 7 | 256 | 2 | 275.3 | 64.9 |
+
+Using the same NCHW cuDNN comparison as the forward pass, these are
+thousands of GPU cycles per call with padding 2. On the first shape
+cuDNN selected different algorithms for the cold and warm runs.
+
+| Input to output channels | Ember cold | cuDNN cold | Ember warm | cuDNN warm |
+| --- | ---: | ---: | ---: | ---: |
+| 64 x 32 x 14 x 14 to 64 | 135.1 | 383.2 | 137.6 | 129.1 |
+| 16 x 64 x 28 x 28 to 128 | 436.0 | 396.5 | 441.1 | 401.7 |
+| 8 x 16 x 32 x 32 to 32 | 49.7 | 97.9 | 48.5 | 106.3 |
+
 ### 5 x 5 weight gradients
 
 With stride 1 and padding from 0 to 2, the five horizontal offsets for
@@ -415,7 +457,6 @@ up to seven aligned 32-bit words, masks the borders and forms five groups
 of eight bfloat16 values. Each 64 x 80 tile covers 64 output channels and
 16 groups of five weights. When several blocks contribute to one tile,
 Ember sums their partial results in float32 and rounds once to bfloat16.
-The 5 x 5 input gradient still widens its operands.
 
 On an RTX 5060 Ti, the following times in microseconds cover just the
 weight gradient with padding 2. Each entry is the median of 16 timed

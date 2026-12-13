@@ -1,8 +1,7 @@
 """2D convolution of bfloat16 tensors on tensor cores.
 
-All three passes of 3-wide convolutions, plus the 5x5 forward pass and
-weight gradient, use stride-1 gathers with
-`mma.sync.m16n8k16` on swizzled 16-bit tiles as in `tensor_core.mojo`. The
+All three passes of 3-wide and 5 x 5 convolutions use stride-1 gathers
+with `mma.sync.m16n8k16` on swizzled 16-bit tiles as in `tensor_core.mojo`. The
 gathered operand does not come through `cp.async`, which has no 2-byte copy
 and needs aligned sources. Each thread loads it into registers and stores it
 in shared memory 16 bytes at a time, while the tensor cores work on the tile
@@ -28,7 +27,7 @@ It is 48 deep for three columns and 80 deep for five.
 | input gradient | weight, transposed and flipped (`_pack_kernel`) | output gradient, gathered |
 | weight gradient | output gradient, rows of positions | input, gathered, one row per (channel, kernel row, kernel column) |
 
-The input gradient of a 3-wide stride-1 convolution is the forward pass of the
+The input gradient of a stride-1 convolution is the forward pass of the
 output gradient with the transposed, flipped weight and padding
 `kernel - 1 - padding`, so it runs on the forward kernel.
 
@@ -246,9 +245,13 @@ def _tail_mask[words: Int](n: Int32) -> _Words:
 
 @always_inline
 def _window_mask[kw: Int = KERNEL_W](col: Int32, width: Int32) -> _Words:
-    """Mask the 8 + kw - 1 elements starting at col (at least -2)."""
+    """Mask the 8 + kw - 1 elements starting at col (at least 1 - kw)."""
     var m = _tail_mask[4 + kw // 2](width - col)
-    m[0] &= _shl(UInt32(0xFFFFFFFF), UInt32(16 * max(-col, 0)))
+    # Flipping a 5-wide kernel can put four elements before the row.
+    comptime for j in range(kw // 2):
+        m[j] &= _shl(
+            UInt32(0xFFFFFFFF), UInt32(16 * max(-col - Int32(2 * j), 0))
+        )
     return m
 
 
@@ -937,6 +940,7 @@ def gather_fits(
     padding: Int,
     rows: Int,
     cols: Int,
+    kernel_h: Int = 0,
 ) -> Bool:
     """Whether the kernels of this module compute a convolution's products
     with `rows` x `cols` positions per image.
@@ -948,15 +952,16 @@ def gather_fits(
         padding: The zero border on each side.
         rows: Rows of positions per image.
         cols: Positions per row.
+        kernel_h: Pass the height to enable square 5 x 5 kernels.
 
     Returns:
-        True for kernels 3 wide with stride 1 and padding up to 2, if the
-        positions, counted up to a multiple of 8 per row, fit in 31 bits.
+        True for 3-wide or 5 x 5 kernels with stride 1 and padding up to 2
+        if the positions rounded up to 8 per row fit in 31 bits.
     """
     return (
-        kernel_w == KERNEL_W
+        (kernel_w == KERNEL_W or (kernel_w == 5 and kernel_h == 5))
         and stride == 1
-        and padding <= KERNEL_W - 1
+        and 0 <= padding <= 2
         and images * rows * (ceildiv(cols, 8) * 8) < (1 << 31) - 1024
     )
 
@@ -1119,8 +1124,9 @@ def input_grad[
     out_h: Int,
     out_w: Int,
     out_channels: Int,
+    kernel_w: Int = KERNEL_W,
 ) raises:
-    """Queue dx = the input gradient of a 3-wide, stride-1 convolution: the
+    """Queue dx = the input gradient of a 3- or 5-wide stride-1 convolution: the
     forward pass over `dy` with the transposed, flipped weight and padding
     `kernel - 1 - padding`.
 
@@ -1131,7 +1137,7 @@ def input_grad[
         ctx: The context of the GPU that holds the memory.
         dx: The input gradient, [images, channels, height, width].
         dy: The output gradient, [images, out_channels, out_h, out_w].
-        weight: The weight, [out_channels, channels, kernel_h, 3].
+        weight: The weight, [out_channels, channels, kernel_h, kernel_w].
         images: The batch.
         channels: Input channels.
         height: Input height.
@@ -1142,11 +1148,14 @@ def input_grad[
         out_h: Output height.
         out_w: Output width.
         out_channels: Output channels.
+        kernel_w: The kernel width, 3 or 5.
 
     Raises:
-        An error if a launch fails.
+        An error for an unsupported width or if a launch fails.
     """
-    var taps = kernel_h * KERNEL_W
+    if kernel_w != KERNEL_W and kernel_w != 5:
+        raise Error("The input gradient gather needs a kernel width of 3 or 5")
+    var taps = kernel_h * kernel_w
     var packed = _pack[dtype, True](
         ctx, weight, channels, out_channels * taps, taps
     )
@@ -1163,11 +1172,12 @@ def input_grad[
         out_w,
         kernel_h,
         kernel_h - 1 - padding,
-        KERNEL_W - 1 - padding,
+        kernel_w - 1 - padding,
         height,
         width,
         channels,
         True,
+        kernel_w,
     )
 
 

@@ -1766,9 +1766,8 @@ def _aligned[dtype: DType](*ptrs: GpuPointer[dtype]) -> Bool:
 
 
 def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
-    """Whether `conv2d` computes this convolution of 16-bit elements at
-    its best without a cast to float32: bfloat16, 3 wide, stride 1 (on
-    tensor cores from 5 input channels on, `conv_tensor_core.mojo`).
+    """Whether `conv2d` computes this stride-1 convolution
+    directly in bfloat16 for 3-wide or 5 x 5 kernels.
 
     Parameters:
         dtype: The element type.
@@ -1782,14 +1781,8 @@ def forward_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
     """
     comptime if dtype != DType.bfloat16:
         return False
-    if s.kernel_h == 5 and s.kernel_w == 5:
-        return (
-            s.stride == 1
-            and 0 <= s.padding <= 2
-            and s.batch * s.out_h * (ceildiv(s.out_w, 8) * 8) < (1 << 31) - 1024
-        )
     return conv16.gather_fits(
-        s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w
+        s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w, s.kernel_h
     )
 
 
@@ -1836,7 +1829,7 @@ def _stride2_patches(s: ConvShape) -> Bool:
 
 def _input_grad_gathers(s: ConvShape) -> Bool:
     return s.padding <= s.kernel_h - 1 and conv16.gather_fits(
-        s.batch, s.kernel_w, s.stride, s.padding, s.height, s.width
+        s.batch, s.kernel_w, s.stride, s.padding, s.height, s.width, s.kernel_h
     )
 
 
@@ -2057,6 +2050,7 @@ def conv2d_input_grad[
                 s.out_h,
                 s.out_w,
                 s.out_channels,
+                kernel_w=s.kernel_w,
             )
             return
     if plane % 4 == 0 and _aligned(dx):

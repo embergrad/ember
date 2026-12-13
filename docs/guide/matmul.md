@@ -30,8 +30,7 @@ a missing dimension repeats. For example, [8, 1, 64, 32] @ [5, 32, 16] gives
 ## When to use `matmul_nt`
 
 A layer stores its weight `W` as [out, in], and calculates `x @ W.T`. With `matmul`, you
-must first make `W.T()`. That is a full single-threaded copy of `W`. For the first SD19 layer
-(1024 x 16384), the copy takes about 20 ms. The product itself takes 3.5 ms.
+must first make `W.T()`. That is a full single-threaded copy of `W`.
 
 `matmul_nt` reads `W` in its stored order while it packs the blocks for the kernel. The
 result is the same, bit for bit. `nn.Linear` uses `matmul_nt` for its forward pass.

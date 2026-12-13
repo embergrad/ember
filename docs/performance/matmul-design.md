@@ -1,5 +1,8 @@
 # How the matmul works
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 The 2D kernel follows the BLIS design [^blis] [^goto]. It started from
 [YichengDWu/matmul.mojo](https://github.com/YichengDWu/matmul.mojo). Batched and 1D products
 call the same 2D kernel for each matrix.

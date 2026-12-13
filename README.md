@@ -5,8 +5,9 @@ Build models in Mojo or Python, pass in NumPy arrays, and train with automatic
 differentiation. Ember implements its own SIMD kernels for CPUs and CUDA kernels
 for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
 
-[GPU benchmarks](https://nico-byte.github.io/ember/performance/gpu-kernels/) ·
-[Contribute a GPU profile](docs/performance/gpu-tuning.md)
+[GPU benchmarks](https://nico-byte.github.io/ember/performance/results/) ·
+[Contribute a GPU profile](docs/performance/gpu-tuning.md) |
+[GPU rental playbook](docs/performance/gpu-playbook.md)
 
 **Documentation: [nico-byte.github.io/ember](https://nico-byte.github.io/ember/)**
 
@@ -41,7 +42,7 @@ The first import compiles Ember for your CPU (a few seconds). See
 ## GPU tuning
 
 Ember selects a kernel using the operation, tensor shape and GPU. The RTX 5060 Ti
-has a measured profile. Other devices use the existing general heuristics.
+and A100-SXM4-80GB have measured profiles. Other devices use the existing general heuristics.
 Training never runs a tuning sweep. See the [developer guide](docs/performance/gpu-tuning.md)
 for measurements, supported settings and instructions for testing another card.
 
@@ -95,20 +96,9 @@ make docs-serve   # this documentation at http://127.0.0.1:8000
 
 ## Performance
 
-Mean GFLOP/s for square float32 matmuls on a Ryzen 7 9850X3D (Zen 5, 8 cores, AVX-512):
-
-| Sizes     | Ember | NumPy (OpenBLAS) | NumPy (BLIS) | PyTorch (MKL) |
-| --------- | ----: | ---------------: | -----------: | ------------: |
-| 200-1000  |   590 |              400 |          417 |           533 |
-| 1000-2400 |  1348 |             1029 |         1060 |           771 |
-| 2400-4000 |  1585 |             1375 |         1179 |           973 |
-
-A 16384-1024-10 MLP on 128 x 128 NIST SD19 digits trains at 4.1 s per epoch in 1.4 GB with
-Ember. PyTorch takes 13.4 s and 1.7 GB. A CNN on the same digits trains at 40 s against 132 s.
-[`experiments/`](experiments) has all four models with their results. See [Benchmarks](https://nico-byte.github.io/ember/performance/benchmarks/)
-for the method and a comparison with zentorch, and
-[How the matmul works](https://nico-byte.github.io/ember/performance/matmul-design/)
-for the kernel.
+See the [versioned benchmark results](https://nico-byte.github.io/ember/performance/results/) for training throughput, accuracy and memory by GPU, model and precision.
+Each report identifies the Ember and PyTorch builds and includes eager, CUDA graph
+and compiled PyTorch baselines. To reproduce a run, see [experiments](experiments).
 
 The GEMM kernel is adapted from [YichengDWu/matmul.mojo](https://github.com/YichengDWu/matmul.mojo).
 

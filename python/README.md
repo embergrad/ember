@@ -20,8 +20,8 @@ w = np.random.rand(1024, 2048).astype(np.float32)
 y = ember.matmul_nt(a, w)  # a @ w.T, with no copy of w.T
 ```
 
-On NVIDIA GPUs, Ember chooses kernels automatically. The RTX 5060 Ti has a
-tuned profile for matrix products and BF16 convolutions. Other GPUs use the
+On NVIDIA GPUs, Ember chooses kernels automatically. The RTX 5060 Ti and
+A100-SXM4-80GB have profiles for BF16 convolutions. Other GPUs use the
 general heuristics. See [GPU profiles and benchmarks](https://github.com/nico-byte/ember/blob/master/docs/performance/gpu-tuning.md)
 to measure a device from a source checkout.
 
@@ -57,9 +57,7 @@ Optimizers: `SGD`, `Adam`. The gradients come from a tape: `tape.input(array)` a
 `tape.backward(loss)` calculates the gradients, `tape.reset()` starts the next step. The
 backward pass frees each intermediate value as soon as it is not needed.
 
-A small CNN on MNIST trains at 3.3 to 3.5 s per epoch from Python. The same model written
-in Mojo takes 3.1 to 3.4 s. The [guide](https://nico-byte.github.io/ember/getting-started/python/)
-explains the difference and lists the whole API.
+See the [Python guide](https://nico-byte.github.io/ember/getting-started/python/) for the full API.
 
 ## Training on a GPU
 
@@ -113,8 +111,6 @@ for images, labels in batches:
     print(loss_out.item())
 ```
 
-On an RTX 5060 Ti, a step of an MLP (784-128-10, batch 64) takes 0.21 to 0.29 ms eager
-and 0.07 to 0.09 ms captured. PyTorch takes 0.57 ms eager and 0.09 ms with a CUDA graph.
 
 - `ember.Tape("bfloat16")` computes the step in bfloat16 on tensor cores, as
   `torch.autocast` does. The weights and the optimizer stay float32.
@@ -136,15 +132,13 @@ y = gelu(array)                 # on an array: a new float32 array, or out=
 h = gelu(tape.input(x))         # on a Value: one operation on the tape, CPU or GPU
 ```
 
-For 1,048,576 elements on the CPU this GELU takes 0.10 ms, against 37 ms for the same
-function in NumPy. The first call of a formula compiles it, about 5 seconds. A cache
-keeps the result for later runs.
+The first call compiles the formula. Later runs reuse the cached result.
 
 ## How it works
 
 The package contains the Mojo source of Ember. The first `import ember` compiles it for the CPU
 of your machine, for example with AVX-512 on a recent x86 CPU or NEON on Apple silicon. It also
-compiles for the GPU if Mojo finds one. This takes about 10 seconds. Later imports use the
+compiles for the GPU if Mojo finds one. Later imports use the
 compiled file from a cache.
 
 The functions read the NumPy arrays in place and write the result into a new array, or into
@@ -157,8 +151,8 @@ result dtype.
   platforms of the Mojo compiler.
 - Python 3.10 to 3.14.
 - The `mojo` and `max` packages, about 1 GB. pip installs them as dependencies.
-- For the GPU: a GPU that Mojo supports, with its driver. The only tested GPU is an NVIDIA RTX
-  5060 Ti (Linux under WSL 2).
+- For the GPU: a GPU that Mojo supports, with its driver. We have tested an NVIDIA RTX 5060 Ti
+  (Linux under WSL 2) and an A100-SXM4-80GB (Linux).
 
 ## Matrix products
 
@@ -171,17 +165,10 @@ Both accept float32 and float64 arrays. The result is float64 if an operand is f
 `out=` writes the result into an array you give, which saves the page faults of a new
 array for a large result.
 
-## Speed
+## Performance
 
-Mean GFLOP/s for square float32 matrices on a Ryzen 7 9850X3D (8 cores, AVX-512):
-
-| Sizes     | Ember | NumPy (OpenBLAS) | PyTorch (MKL) |
-| --------- | ----: | ---------------: | ------------: |
-| 200-1000  |   590 |              400 |           533 |
-| 1000-2400 |  1348 |             1029 |           771 |
-| 2400-4000 |  1585 |             1375 |           973 |
-
-The [documentation](https://nico-byte.github.io/ember/) gives the method and more results.
+See the [versioned benchmark results](https://nico-byte.github.io/ember/performance/results/) for training speed and accuracy by model,
+GPU, precision and execution mode.
 
 ## License
 

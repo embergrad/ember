@@ -12,9 +12,9 @@ your program imports it from the repository root with `-I .`.
 - **[uv](https://docs.astral.sh/uv/)** to install Mojo and the Python packages.
 - **Python packages:** NumPy for `ember.interop.from_numpy`, and PyTorch for the tests and for the
   comparison scripts. `uv sync` installs all of them.
-- **For the GPU:** a GPU that Mojo supports, with its driver. The only tested GPU is an
-  NVIDIA RTX 5060 Ti (Linux under WSL 2). Ember compiles its GPU code only when Mojo finds
-  a GPU, so it also builds on a machine without one.
+- **For the GPU:** a GPU that Mojo supports, with its driver. We have tested the
+  NVIDIA RTX 5060 Ti (Linux under WSL 2) and A100-SXM4-80GB (Linux). Ember compiles
+  its GPU code only when Mojo finds a GPU, so it also builds on CPU-only machines.
 
 To use Ember from Python you do not need the repository: `pip install ember-mojo` is
 sufficient. See [Use Ember from Python](python.md).
@@ -41,17 +41,16 @@ uv run mojo run -I /path/to/ember my_program.mojo
 
 ### A program made with `mojo build`
 
-In a program made with `mojo build`, `main` is not a thread of the Mojo runtime. Each
-parallel region then costs 12 to 26 µs and not 2 to 5 µs. The MNIST CNN takes 3.6 to 3.8 s
-per epoch and not 3.1 to 3.2 s. Run the training loop inside one `parallelize` call to get the
-speed of `mojo run`:
+In a program made with `mojo build`, `main` runs outside the Mojo runtime's
+worker pool. To reduce the overhead of repeated parallel regions, run the
+training loop inside one `parallelize` call.
 
 ```mojo
 --8<-- "docs/snippets/built.mojo:main"
 ```
 
-The Python guide has the
-[measurements](python.md#the-cost-of-a-parallel-region).
+The Python benchmark archive has the
+[measurements](../performance/results/python.md#the-cost-of-a-parallel-region).
 
 ## Make targets
 

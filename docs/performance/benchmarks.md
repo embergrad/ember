@@ -1,5 +1,8 @@
 # Benchmarks
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 This page has two sweeps of the matrix product, one on the CPU and one on the GPU. Each
 multiplies square float32 matrices of 50 sizes from 200 to 3973.
 

@@ -110,9 +110,9 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
 
 ### 0.10: hardware and what surrounds training
 
-- The RTX 5060 Ti is the first [measured device profile](performance/gpu-tuning.md).
-  Validate a second NVIDIA generation and data center GPUs, including memory limits,
-  numerical accuracy and training throughput. Evaluate AMD and Apple silicon separately
+- The [measured profiles](performance/gpu-tuning.md) cover the RTX 5060 Ti and
+  A100-SXM4-80GB. Measure end-to-end training throughput and test additional
+  data center GPUs. Evaluate AMD and Apple silicon separately
   where the backend or instruction set needs different kernels.
 - A file format for the state of a model and of an optimizer.
 - A batch iterator over arrays: shuffled, with or without the last partial batch, copied
@@ -185,7 +185,7 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   12 to 26 µs and not 2 to 5 µs. From Python, the backward pass and the layers of a
   `Sequential` do not have this cost in a large step. A model with its own `forward`, the
   optimizer and the loss have it. See
-  [the cost of a parallel region](getting-started/python.md#the-cost-of-a-parallel-region).
+  [the cost of a parallel region](performance/results/python.md#the-cost-of-a-parallel-region).
 - In a captured step, the scalars of a formula keep the values of the capture. An optimizer
   that a user writes as a formula cannot change a scalar from step to step there.
 - A formula of `ember.compile` has one output, does not broadcast and contains no

@@ -1,0 +1,36 @@
+# Benchmark results
+
+Choose a GPU and a software pair to see training throughput, accuracy and
+memory. Each report covers one machine. GPU profiles describe kernel
+selection and have a separate [measurement history](results/profiles.md).
+
+## GPU training
+
+Versioned training reports are added after the release wheel passes the full suite.
+
+### Reading a comparison
+
+Start with the model and precision you intend to use. The primary metric is
+**images per second** at the same batch size and accuracy threshold.
+The comparison selects each framework's fastest qualifying mode independently.
+Ember runs eager and CUDA graphs. PyTorch also runs `torch.compile` in
+default, reduce-overhead and max-autotune modes. For short runs check first-step
+and compile time in the individual mode results. For a fixed deployment mode
+use the paired comparisons.
+
+Treat each report as a snapshot. Changes in software, input sizes, host
+transfers, clocks and run order can change the ranking. Reproduce close
+results in both orders. The [GPU playbook](gpu-playbook.md) defines the
+training protocol and how to add a report.
+
+## Historical measurements
+
+These tests used different workloads and timing methods. Where the original
+records lack a build ID, the measurements remain historical.
+
+| Question | Evidence |
+| --- | --- |
+| How did CPU training compare? | [Ryzen 7 9850X3D, Ember 0.2.1 and PyTorch 2.15](results/cpu.md) |
+| What did Python overhead cost? | [Python calls, formulas and runtime threads](results/python.md) |
+| How fast were individual operations? | [CPU matrix products](benchmarks.md), [GPU kernels](gpu-speed.md) and [fused formulas](../experiments/fused.md) |
+| What changed with a device profile? | [RTX 5060 Ti and A100 BF16 kernels](results/profiles.md) |

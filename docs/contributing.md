@@ -170,3 +170,11 @@ A push to `master` builds the site and publishes it on GitHub Pages. The workflo
 `.github/workflows/docs.yml`.
 
 [^ste]: ASD-STE100, *Simplified Technical English*, ASD. <https://www.asd-ste100.org/>
+
+## Reporting performance
+
+Link to [benchmark results](performance/results.md) from READMEs and guides.
+Keep numeric comparisons in dated reports with device, software builds,
+workload, precision, timing method and accuracy. Follow the
+[publication steps](performance/gpu-playbook.md#publishing-results) for GPU
+training. Keep kernel timings separate and label development patches explicitly.

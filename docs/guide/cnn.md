@@ -128,7 +128,7 @@ After `set_float32_matmul_precision("high")`, the forward pass of a convolution 
 ## The complete example
 
 [`experiments/mnist/train_cnn.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train_cnn.mojo)
-trains this model on MNIST. It gets 98.7 % test accuracy after three epochs:
+trains this model on MNIST.
 
 ```sh
 make mnist-data
@@ -138,8 +138,7 @@ uv run mojo run -I . experiments/mnist/train_cnn.mojo
 `-D PROFILE=1` prints the memory of one step.
 [`experiments/sd19/train_cnn.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/sd19/train_cnn.mojo)
 trains a CNN with three convolutions on 128 x 128 images. The
-[experiments table](https://github.com/nico-byte/ember/blob/master/experiments/README.md#results)
-gives the times and the memory against PyTorch.
+[benchmark results](../performance/results.md) compare throughput and memory with PyTorch.
 
 ## Limits
 

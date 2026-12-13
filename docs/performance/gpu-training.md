@@ -1,5 +1,8 @@
 # Training on the GPU
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 A training step runs on the GPU when its layers are created there, e.g.
 `Linear[F32](784, 128, device=Device.gpu())`. Ember draws the weights on the CPU, from the same
 random numbers as for a layer on the CPU, and copies them. The tape allocates each gradient on

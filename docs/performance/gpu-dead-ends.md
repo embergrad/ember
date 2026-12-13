@@ -1,5 +1,8 @@
 # What was tried and not used on the GPU
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 Each row is an idea that was tested and its result. The numbers are from the machine and the
 software that the [overview](gpu-kernels.md) names.
 

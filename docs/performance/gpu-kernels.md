@@ -1,7 +1,8 @@
 # How the GPU kernels work
 
 See [GPU tuning and profiles](gpu-tuning.md) for kernel selection, measured
-changes on the RTX 5060 Ti and instructions for testing a new device.
+profile changes and instructions for testing a new device.
+See [benchmark results](results.md) for versioned training comparisons.
 
 Ember's GPU kernels are its own Mojo code. They use the low-level GPU API that ships with Mojo
 (`max.gpu`: launches, thread indices, block primitives). They do not use Modular's kernel
@@ -9,7 +10,7 @@ libraries (`max.algorithm`, `linalg`, `nn`), so you can read and tune every kern
 includes the matrix product and the convolution. The [history](../history.md#the-gpu-backend)
 gives the plan of the work.
 
-All numbers on the GPU pages are from an NVIDIA RTX 5060 Ti (Blackwell, sm_120, 16 GB, 448 GB/s)
+The historical kernel studies linked below used an NVIDIA RTX 5060 Ti (Blackwell, sm_120, 16 GB, 448 GB/s)
 under WSL 2. The software is Mojo 1.2 and PyTorch 2.15 (CUDA 13.2).
 
 This page describes how an operation becomes a kernel launch. The other pages describe the

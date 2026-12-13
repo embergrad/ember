@@ -1,5 +1,8 @@
 # MNIST
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](../performance/results.md) for comparisons by GPU and build.
+
 [`experiments/mnist/train.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train.mojo)
 trains a 784-128-10 multilayer perceptron (Linear, ReLU, Linear) on MNIST with SGD.
 

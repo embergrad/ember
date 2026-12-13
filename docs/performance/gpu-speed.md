@@ -1,5 +1,8 @@
 # GPU speed against PyTorch
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 This page gives the method of the comparisons and the tables for single operations. The
 numbers are from the machine and the software that the [overview](gpu-kernels.md) names.
 [Training on the GPU](gpu-training.md) has the times of complete training steps.

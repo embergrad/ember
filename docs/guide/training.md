@@ -124,9 +124,8 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the
   model, the optimizer and the tape are gone.
 
-On the MNIST MLP, a captured step takes 0.06 to 0.09 ms, against 0.17 ms eager. PyTorch with
-a CUDA graph takes 0.08 to 0.12 ms. [Step capture](../performance/gpu-training.md#step-capture)
-has the numbers and how it works.
+See [step capture](../performance/gpu-training.md#step-capture) for implementation details
+and [training results](../performance/results.md) for throughput and accuracy.
 
 ### In bfloat16
 

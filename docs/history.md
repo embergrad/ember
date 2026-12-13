@@ -157,7 +157,7 @@ Two planned steps turned out differently:
   runs its layers and its backward pass on a thread of the runtime. The first version did
   this for every step, and small models became slower: the 784-128-10 MLP took 240 µs per
   step and not 161 µs. See
-  [the cost of a parallel region](getting-started/python.md#the-cost-of-a-parallel-region).
+  [the cost of a parallel region](performance/results/python.md#the-cost-of-a-parallel-region).
 
 ## The GPU backend
 

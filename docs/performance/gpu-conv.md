@@ -1,5 +1,8 @@
 # Convolution on the GPU
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 The numbers on this page are from the machine and the software that the
 [overview](gpu-kernels.md) names.
 
@@ -53,16 +56,11 @@ also copies the 3 x 34 input values under them. Each lane then slides its 3 x 3 
 32 positions. Each block (one per multiprocessor) writes its sums, and a second kernel adds the
 blocks' sums, one warp per weight, in a fixed order.
 
-A warp's staging area is 1,056 elements of output gradient, 102 of input per channel and 288 of
-sums per channel. A block has 8 warps: 11,568 elements with 1 channel, 17,808 with 3. In 4-byte
-elements that is 46 to 71 KB of the 99 KB of shared memory a block may use. In float64 it is 93,
-118 and 142 KB for 1, 2 and 3 channels. The assembler refuses a kernel that declares more than
-the limit.
-
-The channel count is known only when a program runs. Thus every program with a float64
-convolution contained the three kernels, and none compiled, even one that only ran on the CPU.
-Blocks of 8-byte elements have 4 warps (46 to 71 KB again), and `test/training_gpu_test.mojo`
-runs float64 convolutions on both devices: they agree to 1e-15.
+Each warp stages 1,056 output gradient elements and 102 input elements per
+channel. Once every lane has finished reading, the warp reuses its output
+gradient storage for up to 864 partial sums. The block synchronizes before
+reading other warps' sums. Eight warps in float32 or four in float64 need
+at most 43,584 bytes, below the A100's 48 KiB static allocation limit.
 
 ## bfloat16
 
@@ -81,6 +79,6 @@ stay in bfloat16. The [forward pass](gpu-tensor-cores.md#5-x-5-forward-pass)
 and [weight gradient](gpu-tensor-cores.md#5-x-5-weight-gradients) use tensor
 cores. The [input gradient](gpu-tensor-cores.md#5-x-5-input-gradients) uses
 the direct kernel for up to four input channels and tensor cores above that.
-On the RTX 5060 Ti, the [GPU profile](gpu-tuning.md) also enables BF16 forward
+The [RTX 5060 Ti and A100-SXM4-80GB profiles](gpu-tuning.md) enable BF16 forward
 and weight gradients for unpadded 1 x 1 kernels at stride 1 and 3 x 3 kernels at
 stride 2 with padding 0 or 1. The remaining passes widen bfloat16 inputs to float32.

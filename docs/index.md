@@ -5,7 +5,7 @@ Build models in Mojo or Python, pass in NumPy arrays, and train with automatic
 differentiation. Ember implements its own SIMD kernels for CPUs and CUDA kernels
 for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
 
-Explore the [GPU kernel benchmarks](performance/gpu-kernels.md) or
+Explore the [benchmark results](performance/results.md) or
 [measure a GPU and contribute a profile](performance/gpu-tuning.md).
 
 ```mojo
@@ -37,19 +37,11 @@ The [autograd design](autograd/design.md) describes how the tape works, and the
 [How the GPU kernels work](performance/gpu-kernels.md) describes the kernels, and
 [Use Ember from Python](getting-started/python.md) the Python package.
 
-## Headline numbers
+## Performance
 
-Mean GFLOP/s for square float32 matrices on a Ryzen 7 9850X3D (8 cores, AVX-512):
-
-| Sizes     | Ember | NumPy (OpenBLAS) | PyTorch (MKL) |
-| --------- | ----: | ---------------: | ------------: |
-| 200-1000  |   590 |              400 |           533 |
-| 1000-2400 |  1348 |             1029 |           771 |
-| 2400-4000 |  1585 |             1375 |           973 |
-
-The [benchmarks page](performance/benchmarks.md) gives the method, more libraries and the
-full curve. A 16384-1024-10 network on [NIST SD19 digits](experiments/sd19.md) trains in
-4.1 s per epoch in 1.4 GB with Ember. PyTorch takes 13.4 s and 1.7 GB.
+Compare [training results by device and software version](performance/results.md).
+Each report includes the execution modes, accuracy and underlying measurements.
+The [GPU playbook](performance/gpu-playbook.md) explains how to reproduce a run.
 
 ## Where to go next
 

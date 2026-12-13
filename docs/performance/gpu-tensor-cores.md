@@ -1,5 +1,8 @@
 # Tensor cores
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 Float32 matrix products can run on the tensor cores in TF32, and bfloat16 products run there in
 bfloat16. Both kernels are in `tensor_core.mojo`. bfloat16 convolutions have their own kernels
 in `conv_tensor_core.mojo`. The numbers on this page are from the machine and the software that
@@ -250,7 +253,7 @@ A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forwa
 For 5 x 5 kernels with stride 1 and padding from 0 to 2, the
 [forward pass](#5-x-5-forward-pass), [input gradient](#5-x-5-input-gradients)
 and [weight gradient](#5-x-5-weight-gradients) also stay in bfloat16.
-The [RTX 5060 Ti profile](gpu-tuning.md) also keeps the forward and weight
+The [RTX 5060 Ti and A100-SXM4-80GB profiles](gpu-tuning.md) keep the forward and weight
 gradient passes of the pointwise and stride 2 cases below in bfloat16.
 Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the

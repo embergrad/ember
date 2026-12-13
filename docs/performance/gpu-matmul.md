@@ -1,5 +1,8 @@
 # Matrix product on the GPU
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](results.md) for comparisons by GPU and build.
+
 `gemm[A, B, C]` computes C = A B (or C += A B) for a batch of products. `A` and `B` are operand
 types. They say where element (row, k) of each matrix is. Thus one kernel serves plain matrices,
 transposed ones and the gathers of a convolution. `C` says how to write a result. For plain
@@ -152,10 +155,23 @@ correct on a GPU:
   comes before the store to the lock.
 
 Without both, 8 slices lost updates within 40 rounds of one product. With either one the test
-passed. Ember keeps both. In a [captured step](gpu-training.md#step-capture) the buffer of the locks belongs to
-the graph, and each replay fills it again. The output writer of a convolution adds the bias in
+passed. Ember keeps both. The output writer of a convolution adds the bias in
 its store, which every slice would repeat, so convolutions keep partial products
 (`Output.SLICES`).
+
+#### Resetting locks during graph replay
+
+The [SD19 MLP](results.md) exposed a stall in Ember 0.3.7 on the second
+FP32 replay. The first layer multiplies a batch of 128 by a transposed
+1024 × 16384 weight matrix. A later operation can reuse the storage for
+the locks. A stale value can leave the next product waiting indefinitely.
+
+On Mojo 1.2.0, a minimal [captured step](gpu-training.md#step-capture)
+allocated its own buffer, called `enqueue_fill(0)`, copied the value out
+and wrote 77. Replay one returned zero. Later replays returned 77.
+The same test with a non-owning buffer view returned zero every time.
+Ember now records an explicit `_zero_slice_locks` kernel before each
+ordered product so the reset runs on every replay.
 
 The largest error of a product, relative to its largest element, for equal elements and for
 random ones in [0, 1):

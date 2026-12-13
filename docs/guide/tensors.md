@@ -73,9 +73,7 @@ into one kernel on a GPU. It reads each input once and writes the result once.
 --8<-- "docs/snippets/quickstart.mojo:map"
 ```
 
-For 16.8 million float32 elements, GELU takes 0.36 ms with `map` on an RTX 5060 Ti and
-3.76 ms as operators. [The GPU kernels page](../performance/gpu-elementwise.md#map) has the
-other sizes, the CPU and PyTorch.
+See the [kernel measurements](../performance/gpu-elementwise.md#map) for the effect of fusion.
 
 - The formula takes and returns SIMD vectors of the element type, of any width `w`. The
   CPU loop calls it with the SIMD width of the machine, and with width 1 for the last

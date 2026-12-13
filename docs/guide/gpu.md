@@ -91,8 +91,7 @@ as the same setting does in PyTorch. The setting applies to the whole process. `
 the default, computes in float32 again.
 
 TF32 rounds each input to 10 bits of mantissa and adds the products in float32. In the example
-above, the two results were 509.58154 and 509.57947. A 4096 x 4096 x 4096 product takes 25 %
-less time than in float32. The forward pass of a convolution with at least 256 inputs per
+above, the two results were 509.58154 and 509.57947. The forward pass of a convolution with at least 256 inputs per
 output uses TF32 too. [Tensor cores](../performance/gpu-tensor-cores.md#tensor-cores-tf32) has
 the numbers.
 
@@ -106,10 +105,9 @@ A product of bfloat16 tensors runs on the tensor cores without a setting. The co
 that the rows of both operands have a length that is a multiple of 8. Ember widens other
 bfloat16 products to float32 and runs them in TF32, which holds each bfloat16 value exactly.
 
-A bfloat16 convolution with a kernel 3 columns wide and stride 1 also runs on the tensor cores
-in bfloat16, forward and backward. Ember widens the other bfloat16 convolutions.
+BF16 convolution support depends on the shape, pass and device.
+See [GPU profiles](../performance/gpu-tuning.md) for dispatch rules.
 
-A 4096 x 4096 x 4096 product in bfloat16 takes 63 % less time than in float32.
 [Tensor cores (bfloat16)](../performance/gpu-tensor-cores.md#tensor-cores-bfloat16) has the
 numbers. To train in bfloat16, see [Training a network](training.md#in-bfloat16).
 
@@ -126,11 +124,8 @@ a small result to the host before you read the timer:
 --8<-- "docs/snippets/gpu.mojo:timing"
 ```
 
-On the test machine, the call of this 2048 x 2048 x 2048 product returned after 30 to 39 µs
-in three runs. The result was ready after 1.2 to 1.8 ms.
-
-Each launch costs the CPU about 6 µs. For small tensors the launches take longer than the
-kernels. [Step capture](training.md#capturing-the-step) records all launches of a training
+For small tensors CPU launch overhead can dominate.
+[Step capture](training.md#capturing-the-step) records all launches of a training
 step once and replays them with one call.
 
 ## Training
@@ -146,5 +141,6 @@ same steps.
 
 ## Limits
 
-The [known limits](../roadmap.md#known-limits) list what does not run on the GPU. The only
-tested GPU is an NVIDIA RTX 5060 Ti (Linux under WSL 2).
+The [known limits](../roadmap.md#known-limits) list what does not run on the GPU. The
+[GPU profiles](../performance/gpu-tuning.md) cover the NVIDIA RTX 5060 Ti
+(Linux under WSL 2) and A100-SXM4-80GB (Linux).

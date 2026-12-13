@@ -1,5 +1,8 @@
 # Fused formulas
 
+> **Historical measurements.** Timings on this page apply to the experiments described here.
+> See [versioned training results](../performance/results.md) for comparisons by GPU and build.
+
 [`experiments/fused/fused.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/fused/fused.mojo)
 times formulas that a model or a training loop computes for every element: activations, loss
 terms, a normalization and an optimizer step. Each is written twice. As tensor operators it

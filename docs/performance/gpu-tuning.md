@@ -10,7 +10,8 @@ When Ember creates a device context, it records the GPU name, compute capability
 multiprocessor count and shared memory limit. The compiled selector checks for
 an exact name, compute capability and multiprocessor count first. A shared
 profile can match compute capability and multiprocessor count, or just compute
-capability. Only the exact RTX 5060 Ti entry ships today. Unmatched devices keep
+capability. The RTX 5060 Ti and A100-SXM4-80GB entries require exact matches.
+Unmatched devices keep
 the general v0.3.6 rules. Shape, alignment and memory checks still apply.
 
 | Operation | What the profile can change |
@@ -27,28 +28,13 @@ The source of truth for legal choices is
 A profile chooses among compiled implementations. Exploiting an instruction or
 memory layout that Ember does not implement requires kernel work and new tests.
 
-## RTX 5060 Ti results
-
-Thousands of GPU cycles per call for a batch of 64 images, 32 input channels,
-14×14 pixels and 64 output channels. The forward pass includes bias. The 1×1
-case has stride 1 and no padding. The 3×3 case has stride 2 and padding 1.
-
-| BF16 operation | v0.3.6 | Device profile | Speedup |
-| --- | ---: | ---: | ---: |
-| 1×1 forward | 78.5 | 22.4 | 3.51× |
-| 1×1 weight gradient | 139.4 | 44.7 | 3.11× |
-| 3×3 stride-2 forward | 101.4 | 26.5 | 3.82× |
-| 3×3 stride-2 weight gradient | 97.8 | 43.6 | 2.24× |
-
-Measured under WSL 2 with Mojo 1.2.0, driver 621.40, compute capability 12.0
-and 36 multiprocessors. Nsight Compute flushed caches before each kernel.
-We ran each build first once and averaged the two measurements. For each run,
-we summed `sm__cycles_elapsed.max` across kernels and divided by three calls.
-These microbenchmarks exclude CPU launch overhead. Training speed also depends
-on transfers, other kernels and the model. The [tensor core benchmarks](gpu-tensor-cores.md)
-cover additional shapes and comparisons.
+See [historical profile measurements](results/profiles.md) for the RTX 5060 Ti
+and A100 microbenchmarks. [Training results](results.md) cover whole models.
 
 ## Measure another GPU
+
+For a rental, follow the [GPU rental playbook](gpu-playbook.md) to measure
+training before tuning and repeat it before teardown.
 
 Start with a clean checkout on Linux or WSL with the NVIDIA driver installed.
 Use the same revision and an otherwise idle GPU for the comparison. On a

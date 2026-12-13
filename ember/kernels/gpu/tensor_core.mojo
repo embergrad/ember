@@ -1387,17 +1387,18 @@ def choose_mma[
     The rules come from a sweep of 6 tiles and 1 to 64 splits over 26
     shapes (the 24 of `_choose_async` and the 4096 squares with A or B
     transposed), measured in cycles with the kernel that adds the partial
-    products; the picks are 0.4% slower than the best of the sweep on
-    average. 16-bit types skip rule 1 and follow rule 2 (a second sweep,
-    of 7 tiles and 1 to 32 splits over the 20 of those shapes whose sizes
-    are multiples of 8), then their own rules, below. In order:
+    products. A second sweep of aligned TF32 products compares the cost
+    of a partial wave in rule 1. The 16-bit types skip rule 1 and follow
+    rule 2, then their own rules below, based on a sweep of 7 tiles and
+    1 to 32 splits over the 20 shapes whose sizes are multiples of 8.
 
     Tiles taller than the product are skipped: 128 x 128 needs more than 64
     rows, 64-row tiles more than 32.
 
-    1. 128 x 128 tiles, if every multiprocessor gets a block and K is at
-       least 512 (not for 16-bit types: in a sweep of the same shapes in
-       bfloat16 they were never the fastest).
+    1. For TF32 with K at least 512, use 128 x 128 tiles if every
+       multiprocessor gets a block. For dimensions divisible by four,
+       prefer 64 x 64 if they save over 1/8 of the area after rounding
+       the large grid up to whole waves. Smaller blocks can share an SM.
     2. 64 x 64, 32 x 64 or 64 x 32 tiles, the first that gives every
        multiprocessor 1.5 blocks: with short K, more blocks hide the
        latency of the few tiles each one copies.
@@ -1466,8 +1467,18 @@ def choose_mma[
 
     comptime half = size_of[dtype]() == 2
     comptime if not half:
-        if m > 64 and _mma_blocks(MMA_LARGE, m, n, batches) >= sms and k >= 512:
-            run[MMA_LARGE](1)
+        var large = _mma_blocks(MMA_LARGE, m, n, batches)
+        if m > 64 and large >= sms and k >= 512:
+            # One large block occupies a multiprocessor for a whole wave.
+            # Compare the padded area of all waves to the smaller grid.
+            var slots = ceildiv(large, sms) * sms
+            if (
+                (m | n | k) % 4 == 0
+                and 2 * _mma_blocks(MMA_64, m, n, batches) < 7 * slots
+            ):
+                run[MMA_64](1)
+            else:
+                run[MMA_LARGE](1)
             return
     var fill = 3 * sms // 2
     if m > 32 and _mma_blocks(MMA_64, m, n, batches) >= fill:

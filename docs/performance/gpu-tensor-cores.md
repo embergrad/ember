@@ -56,12 +56,36 @@ It splits K like the SIMT kernel: the chunks write partial products and `_add_pa
 them in a fixed order.
 
 Its rules come from a sweep of 6 tiles and 1 to 64 splits over the 24 shapes below and the 4096
-squares with A or B transposed. The sweep timed both kernels of a split. The picks are 0.4%
-slower than the best of the sweep on average. 128 x 128 tiles need K of at least 512 and a block
+squares with A or B transposed. The sweep timed both kernels of a split. The original picks
+were 0.4% slower than the best of the sweep on average. 128 x 128 tiles need K of at least 512 and a block
 for every multiprocessor. With short K, smaller tiles that give 1.5 blocks per multiprocessor
 hide the latency of the few tiles each block copies. Below K = 256 nothing is split, as the
 second kernel costs more than it saves. Split shapes use 64 x 64 tiles when the chunks are at
 least 192 long, else 32 x 32.
+
+A 128 x 128 block occupies one multiprocessor on the RTX 5060 Ti. At 816 x 816,
+49 blocks take two waves on 36 multiprocessors. Only 13 run in the second wave.
+Two smaller blocks can run together on a multiprocessor. When M, N and K are
+multiples of four, Ember switches to 64 x 64 tiles if their total area is below
+7/8 of the area of the large grid rounded up to whole waves. The calculation
+uses the device's multiprocessor count and includes all batches. The threshold
+was tuned on this card.
+
+Two sweeps of square TF32 products compared the new rule to the previous
+one, reversing the order of the builds and sizes in the second sweep.
+Each size had 10 timed rows per build, alternating with PyTorch. The table
+shows the reduction in mean Ember time per product. The clock check
+reported no low-clock rows.
+
+| Side | First sweep | Reverse sweep |
+| ---: | ---: | ---: |
+| 816 | 32.9% | 32.6% |
+| 896 | 22.6% | 23.1% |
+| 900 | 4.9% | 4.7% |
+| 1024 (same tile) | 0.1% | 0.2% |
+| 1124 | 11.4% | 11.7% |
+| 1152 | 21.6% | 21.8% |
+| 1344 | 16.9% | 17.0% |
 
 **Speed.** Thousands of cycles for one product with TF32 on, PyTorch (cuBLAS with
 `torch.set_float32_matmul_precision("high")`) in brackets. Negative is faster. Split products

@@ -779,6 +779,8 @@ def check_gpu_matmul(mut results: TensorTestResults) raises:
         [5, 7, 3],
         [33, 65, 129],
         [130, 140, 150],
+        # Large tiles with unaligned rows in both input layouts and C.
+        [893, 895, 513],
         [16, 3000, 9],
         [7, 9, 20000],
     ]
@@ -983,6 +985,9 @@ def check_gpu_tf32(mut results: TensorTestResults) raises:
     # sizes off the tiles, and odd K, which copies element by element.
     var shapes: List[List[Int]] = [
         [300, 260, 600],
+        # A full wave and a partial second wave on a 36-SM GPU.
+        [768, 768, 512],
+        [816, 816, 512],
         [256, 1000, 64],
         [256, 128, 3136],
         [64, 128, 784],

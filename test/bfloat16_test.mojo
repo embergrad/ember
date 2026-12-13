@@ -257,13 +257,15 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
     if gpu_count() == 0:
         return
     # [batch, channels, height, width, filters, kernel height, padding],
-    # all with 3 kernel columns and stride 1. The first rows are the layers
-    # of the CNNs in the benchmarks. Then: positions per row that are not a
+    # optionally followed by kernel width (default 3). All use stride 1.
+    # The first rows are the CNN layers in the benchmarks. Other cases
+    # cover positions per row that are not a
     # multiple of 8, channel counts that are not, each padding, kernels
     # that are not square, more filters than one tile, an input of one
     # element, and few channels (the direct gradient kernels). The last
-    # three take the wide forward tile and rows that a tile of the weight
-    # gradient does not cover whole.
+    # three 3-wide cases take the wide forward tile and rows that a tile of the weight
+    # gradient does not cover whole. The 5 x 5 cases exercise aligned
+    # loads, masked tails, padding on both edges and split reductions.
     var shapes: List[List[Int]] = [
         [64, 32, 14, 14, 64, 3, 1],
         [8, 16, 64, 64, 32, 3, 1],
@@ -286,17 +288,25 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
         [9, 16, 64, 64, 32, 3, 1],
         [3, 20, 10, 72, 40, 3, 1],
         [2, 8, 12, 40, 24, 3, 0],
+        [64, 32, 14, 14, 64, 5, 2, 5],
+        [4, 16, 16, 16, 32, 5, 2, 5],
+        [3, 9, 11, 13, 17, 5, 1, 5],
+        [2, 7, 9, 12, 65, 5, 0, 5],
+        [1, 3, 5, 5, 6, 5, 0, 5],
+        [1, 1, 1, 1, 1, 5, 2, 5],
+        [2, 8, 7, 15, 16, 5, 2, 5],
     ]
     var gpu = Device.gpu()
     var seed = 100
     for s in shapes:
         var pad = s[6]
+        var kw = s[7] if len(s) > 7 else 3
         var x = _values([s[0], s[1], s[2], s[3]], seed)
-        var w = _values([s[4], s[1], s[5], 3], seed + 1)
+        var w = _values([s[4], s[1], s[5], kw], seed + 1)
         var b = _values([s[4]], seed + 2)
         var g = conv_geometry(x, w, 1, pad)
         var dy = _values([s[0], s[4], g.out_h(), g.out_w()], seed + 3)
-        var dw0 = _values([s[4], s[1], s[5], 3], seed + 4)
+        var dw0 = _values(w.layout.shape, seed + 4)
         seed += 5
         var ax = _absolute(x)
         var aw = _absolute(w)
@@ -316,7 +326,9 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
             s[4],
             " filters of ",
             s[5],
-            "x3, padding ",
+            "x",
+            kw,
+            ", padding ",
             pad,
         )
         results.assert_close(
@@ -352,11 +364,11 @@ def check_gpu_conv_passes(mut results: TensorTestResults) raises:
             0,
             "input gradient, " + name,
         )
-        var got = Tensor[BF16].uninitialized([s[4], s[1], s[5], 3], gpu)
+        var got = Tensor[BF16].uninitialized(w.layout.shape, gpu)
         conv2d_weight_grad(got, gx, gd, g, accumulate=False)
-        var want = Tensor[F32]([s[4], s[1], s[5], 3])
+        var want = Tensor[F32](w.layout.shape)
         conv2d_weight_grad(want, x, dy, g, accumulate=False)
-        var terms = Tensor[F32]([s[4], s[1], s[5], 3])
+        var terms = Tensor[F32](w.layout.shape)
         conv2d_weight_grad(terms, ax, ad, g, accumulate=False)
         results.assert_close(
             Float64(_beyond_sum(got, want, terms)),
@@ -395,6 +407,8 @@ def check_batched_conv_gradients(mut results: TensorTestResults) raises:
         [4, 17, 15, 17, 33, 3, 2, 0],
         [1, 8, 8, 10, 16, 3, 2, 0],
         [2, 8, 1, 1, 16, 3, 2, 1],
+        # The 5x5 weight gradient stays in BF16 while dx widens.
+        [3, 9, 13, 15, 17, 5, 1, 2],
     ]
     for s in shapes:
         var x = _values([s[0], s[1], s[2], s[3]], 101)

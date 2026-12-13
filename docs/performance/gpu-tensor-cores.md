@@ -247,6 +247,8 @@ need them.
 A convolution with a kernel 3 columns wide and stride 1 stays in bfloat16, forward and backward
 ([Convolutions in bfloat16](#convolutions-in-bfloat16)). The input gradient of a
 1 x 1 convolution or a 3 x 3 convolution with stride 2 can use a batched product.
+The [5 x 5 weight gradient](#5-x-5-weight-gradients) also stays in bfloat16
+with stride 1 and padding from 0 to 2.
 Ember widens the remaining passes as
 it widens these products. Their forward pass with at least 256 inputs per output runs on the
 TF32 tensor cores, and their gradients run on the float32 kernels. The bias gradient sums the
@@ -362,6 +364,29 @@ including allocation and kernel launches. Each timed block made 200 calls
 and synchronized the GPU at the end. These are medians over 16 blocks per
 build, running the builds in both orders. The forward pass and weight
 gradient use the same kernels as in v0.3.3.
+
+### 5 x 5 weight gradients
+
+With stride 1 and padding from 0 to 2, the five horizontal offsets for
+eight neighbouring outputs cover twelve input elements. A thread loads
+up to seven aligned 32-bit words, masks the borders and forms five groups
+of eight bfloat16 values. Each 64 x 80 tile covers 64 output channels and
+16 groups of five weights. When several blocks contribute to one tile,
+Ember sums their partial results in float32 and rounds once to bfloat16.
+The forward pass and input gradient still widen their operands.
+
+On an RTX 5060 Ti, the following times in microseconds cover just the
+weight gradient with padding 2. Each entry is the median of 16 timed
+batches of 100 calls, divided by 100. The two builds ran in alternating
+order after warmup.
+
+| Input (NCHW) | Output channels | Write | v0.3.4 | Tensor cores |
+| --- | ---: | --- | ---: | ---: |
+| 64 x 32 x 14 x 14 | 64 | overwrite | 259.8 | 76.0 |
+| 64 x 32 x 14 x 14 | 64 | accumulate | 246.3 | 76.1 |
+| 64 x 32 x 16 x 16 | 64 | overwrite | 322.0 | 67.8 |
+| 16 x 64 x 28 x 28 | 128 | overwrite | 797.3 | 262.0 |
+| 8 x 9 x 11 x 11 | 17 | overwrite | 60.0 | 23.4 |
 
 ### Stride 1 gathers
 

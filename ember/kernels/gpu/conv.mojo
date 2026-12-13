@@ -1849,6 +1849,12 @@ def weight_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
     """
     comptime if dtype != DType.bfloat16:
         return False
+    if s.kernel_h == 5 and s.kernel_w == 5:
+        return (
+            s.stride == 1
+            and 0 <= s.padding <= 2
+            and s.batch * s.out_h * (ceildiv(s.out_w, 8) * 8) < (1 << 31) - 1024
+        )
     return conv16.gather_fits(
         s.batch, s.kernel_w, s.stride, s.padding, s.out_h, s.out_w
     )
@@ -2347,6 +2353,7 @@ def conv2d_weight_grad[
                 s.out_h,
                 s.out_w,
                 s.out_channels,
+                kernel_w=s.kernel_w,
             )
             return
     # Few columns: the register kernel.

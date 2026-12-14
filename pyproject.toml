@@ -1,6 +1,6 @@
 [project]
 name = "ember-mojo"
-version = "0.3.8"
+version = "0.3.9"
 description = "A tensor and neural network library in Mojo with NumPy support, automatic differentiation and custom CPU and NVIDIA GPU kernels."
 readme = "python/README.md"
 license = "Apache-2.0"

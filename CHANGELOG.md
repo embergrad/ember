@@ -2,6 +2,13 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.3.9](https://github.com/nico-byte/ember/releases/tag/v0.3.9) - 2026-12-14
+
+- Run GPU training cases in registry order with support for filtered runs ([daa296e](https://github.com/nico-byte/ember/commit/daa296eb970a4536563862811288ba6915bfd6ef))
+- Introduce GPU benchmark suite 1.0 with stable case IDs and coverage checks ([f685334](https://github.com/nico-byte/ember/commit/f68533436add107adf0e77942c8abe9bf160ab9c))
+- Verify GPU benchmark submissions and separate patched builds from release results ([895d729](https://github.com/nico-byte/ember/commit/895d729d699f37b0c0a264d9b121bd869433b3c2))
+- Report all 84 RTX 5060 Ti training cases with Ember 0.3.8 and PyTorch 2.15.0 ([38b744a](https://github.com/nico-byte/ember/commit/38b744a0f751821fcecfcca197599ddc107fb873))
+
 ## [0.3.8](https://github.com/nico-byte/ember/releases/tag/v0.3.8) - 2026-12-14
 
 - Add versioned GPU training comparisons with PyTorch 2.15 and a benchmarking playbook ([dbda164](https://github.com/nico-byte/ember/commit/dbda164b4ce81d750e281ad92048bd8268de6473))

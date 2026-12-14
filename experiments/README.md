@@ -1,5 +1,8 @@
 # Experiments
 
+If the published wheel fails on a new GPU, follow the
+[kernel fix and benchmark submission workflow](../docs/performance/gpu-contributions.md).
+
 Use the [GPU rental playbook](../docs/performance/gpu-playbook.md) for paired
 MNIST and SD19 training runs, fused benchmarks and results collection.
 The GPU runner is [train_gpu.py](train_gpu.py), with [a Bash driver](run_gpu_training.sh) for the full matrix.

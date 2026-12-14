@@ -11,6 +11,7 @@ import statistics
 from datetime import datetime
 from pathlib import Path
 
+import gpu_submission
 from train_gpu import COMPILE_MODES, MODELS
 
 TORCH = ("eager", "graph", *COMPILE_MODES)
@@ -43,6 +44,15 @@ def summarize(folder, workload, backend, mode, epochs):
             and 0 < r["images_per_second"] < math.inf
         ):
             raise ValueError(f"{name}: invalid training metrics")
+        batch = MODELS[r["dataset"], r["model"]][1]
+        if not (
+            r["batch"] == batch
+            and r["steps"] == 60000 // batch
+            and 0 < r["seconds"] < math.inf
+            and math.isclose(r["images_per_second"], batch * r["steps"] / r["seconds"])
+            and math.isclose(r["ms_per_step"], 1000 * r["seconds"] / r["steps"])
+        ):
+            raise ValueError(f"{name}: inconsistent timing or reference workload")
     stderr = folder / f"{name}.stderr"
     warning = "Not enough SMs to use max_autotune_gemm mode"
     last = rows[-1]
@@ -57,7 +67,7 @@ def summarize(folder, workload, backend, mode, epochs):
         raise ValueError(f"{name}: no steady epochs, run more epochs")
     with (folder / f"{name}.memory.csv").open() as f:
         samples = [int(row[2]) for row in csv.reader(f) if row[1].strip() == "0"]
-    if not samples:
+    if not samples or min(samples) < 0:
         raise ValueError(f"{name}: missing GPU 0 memory samples")
     return {
         "workload": workload,
@@ -123,11 +133,37 @@ def publish(folder, root, meta, summary, comparisons, epochs, build, failures):
     """Create a dated report and rank only complete workloads."""
     date = datetime.fromisoformat(meta["started_utc"]).date()
     title = f"{meta['gpu']} / Ember {meta['ember']} / PyTorch {meta['torch']}"
+    evidence = meta["build"]
+    kind = evidence["kind"]
+    commit = evidence["source_commit"]
+    label = {
+        "official": "Official release",
+        "development": "Development build",
+        "community": "Community patch",
+    }[kind]
+    if kind != "official":
+        title += f" / {label} {commit[:12]}"
+    if failures:
+        title += " / Incomplete"
     slug = re.sub(r"[^a-z0-9.]+", "-", title.lower()).strip("-")
     target = root / f"{date}-{slug}"
     lines = [
         f"# {title}",
         "",
+        (
+            f"**{label}** based on v{meta['base_version']} at `{commit}`. "
+            f"{meta['gpu_tests']['passed']} GPU tests passed. "
+            f"The GPU used the {evidence['profile']} profile."
+        ),
+        "",
+        *(
+            [
+                f"Community submission for [PR #{meta['pull_request']}](https://github.com/nico-byte/ember/pull/{meta['pull_request']}).",
+                "",
+            ]
+            if kind == "community"
+            else []
+        ),
         f"Started {date} UTC. {build}",
         "",
         (
@@ -262,6 +298,11 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Validate a complete raw submission without writing files",
+    )
+    parser.add_argument(
         "--max-accuracy-drop",
         type=float,
         default=1.0,
@@ -282,20 +323,26 @@ def main():
         "--build", help="Describe the measured Ember artifact and any patches"
     )
     args = parser.parse_args()
-    if args.publish and (
-        not args.build
-        or args.dataset
-        or args.model
-        or args.precision
-        or args.max_accuracy_drop != 1
+    if (args.publish or args.verify) and (
+        args.dataset or args.model or args.precision or args.max_accuracy_drop != 1
     ):
         parser.error(
-            "Publishing requires --build, all workloads and the standard accuracy threshold"
+            "Submissions require all workloads and the standard accuracy threshold"
         )
     path = args.folder / "metadata.json"
     meta = json.loads(path.read_text()) if path.exists() else None
-    if args.publish and (not meta or not meta["torch"].startswith("2.15.")):
-        parser.error("Publication requires a benchmark manifest and PyTorch 2.15.x")
+    if args.publish or args.verify:
+        if not meta or not meta["torch"].startswith("2.15.") or args.epochs < 3:
+            parser.error(
+                "Submissions require a manifest, PyTorch 2.15.x and at least three epochs"
+            )
+        if args.verify and (args.publish or args.failures):
+            parser.error("Verify a complete unfiltered run separately")
+        kind = gpu_submission.validate(
+            args.folder, meta, allow_failures=bool(args.failures)
+        )
+        if args.publish:
+            gpu_submission.check_destination(args.publish, kind, bool(args.failures))
     if args.epochs < 2 or not 0 <= args.max_accuracy_drop <= 100:
         parser.error("Use at least two epochs and an accuracy threshold from 0 to 100")
     summary = []
@@ -367,6 +414,11 @@ def main():
         parser.error(
             "Check failed case names and include at least one complete workload"
         )
+    if args.verify:
+        print(
+            f"Verified {kind} submission with {len(summary)} cases and {len(comparisons)} comparisons"
+        )
+        return
     for filename, records in [
         ("summary.csv", summary),
         ("comparisons.csv", comparisons),
@@ -385,7 +437,7 @@ def main():
             summary,
             comparisons,
             args.epochs,
-            args.build,
+            args.build or "",
             failures,
         )
 

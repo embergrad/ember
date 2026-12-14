@@ -131,6 +131,9 @@ products take M, K, N and a transpose-right flag, as in
 
 ### Pull request checklist
 
+If the release fails to compile, hangs or returns incorrect results, start
+with the [kernel fix workflow](gpu-contributions.md).
+
 - Include the profile JSON and generated `ember/kernels/gpu/_profiles.mojo`.
 - Attach the reports with hardware details, revision, test results, before/after
   timings and any regressions. Keep raw reports out of the profiles directory.

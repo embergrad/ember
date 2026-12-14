@@ -80,6 +80,7 @@ nav:
       - Testing: guide/testing.md
   - Experiments:
       - GPU rental playbook: performance/gpu-playbook.md
+      - Submitting GPU results with a kernel fix: performance/gpu-contributions.md
       - MNIST: experiments/mnist.md
       - NIST SD19 digits: experiments/sd19.md
       - Fused formulas: experiments/fused.md

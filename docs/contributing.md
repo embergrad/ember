@@ -173,6 +173,9 @@ A push to `master` builds the site and publishes it on GitHub Pages. The workflo
 
 ## Reporting performance
 
+If a new GPU needs a kernel patch, follow
+[submitting GPU results with a kernel fix](performance/gpu-contributions.md).
+
 Link to [benchmark results](performance/results.md) from READMEs and guides.
 Keep numeric comparisons in dated reports with device, software builds,
 workload, precision, timing method and accuracy. Follow the

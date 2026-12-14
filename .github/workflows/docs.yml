@@ -59,6 +59,8 @@ jobs:
           uv run --no-sync python docs/gen_python_api.py python/ember docs/reference/python.md --check
           uv run --no-sync python scripts/gen_map_outputs.py --check
           uv run --no-sync python experiments/tuning/profiles.py --check
+          uv run --no-sync python experiments/gpu_submission.py --check-site
+          uv run --no-sync python -m unittest discover -s experiments -p test_gpu_submission.py
           uv run --no-sync python -m unittest discover -s experiments/tuning
 
       - name: Compile and run the code snippets

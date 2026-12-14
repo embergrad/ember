@@ -9,7 +9,13 @@ mkdir "$out"
 git rev-parse HEAD > "$out/revision.txt"
 git diff HEAD --stat > "$out/changes.txt"
 nvidia-smi > "$out/gpu.txt"
-python experiments/benchmark_metadata.py > "$out/metadata.json"
+if [[ -n ${EMBER_BENCH_WHEEL:-} && " $* " != *" --smoke "* ]]; then
+    python experiments/benchmark_metadata.py "$out" > "$out/metadata.json"
+    python -m pytest -q test/python/test_gpu.py --junitxml="$out/gpu-tests.xml" | tee "$out/gpu-tests.log"
+    python experiments/gpu_submission.py "$out"
+else
+    python experiments/benchmark_metadata.py > "$out/metadata.json"
+fi
 runner=(python -u experiments/train_gpu.py)
 if [[ -n ${CASE_TIMEOUT:-} ]]; then
     runner=(timeout -k 10 "$CASE_TIMEOUT" "${runner[@]}")
@@ -53,4 +59,7 @@ for dataset in ${DATASETS:-mnist sd19}; do
         done
     done
 done
+if [[ -f "$out/gpu-tests.xml" ]]; then
+    python experiments/gpu_submission.py "$out" --finish
+fi
 test ! -s "$out/failed.txt"

@@ -3,7 +3,8 @@
 Use this checklist for every new NVIDIA GPU. A complete run includes the
 four real training workloads, the fused formulas, and a kernel comparison.
 If time is limited, run the training baseline before starting a long sweep.
-Label incomplete runs and save what finished.
+Label incomplete runs and save what finished. If a release fails on your
+GPU, follow [submitting a kernel fix](gpu-contributions.md) before tuning.
 
 ## 1. Choose the host and record the hardware
 
@@ -78,22 +79,30 @@ fi
 ## 3. Run real training before tuning
 
 The original individual MNIST and SD19 trainers default to CPU. Use the
-paired GPU runner below. It runs the Python bindings from a wheel built
-from this checkout. Rebuild and reinstall the wheel after changing profiles
-or kernels. Use `python` from the activated environment after installation.
+paired GPU runner below. Start with the published wheel. Use `python` from
+the activated environment after installation. Keep the current benchmark
+tools in the checkout even when measuring an older release.
 
 ```bash
 make mnist-data
 make sd19-data
 sha256sum data/{mnist,sd19}/*.npy > build/results/datasets.sha256
 
+export EMBER_BENCH_BASE=0.3.8
+use_wheel() {
+    export EMBER_BENCH_WHEEL="$1"
+    uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --reinstall "$1"
+}
 install_ember_wheel() {
     local wheel_dir
     wheel_dir=$(mktemp -d build/wheel.XXXXXX)
     uv build --wheel --out-dir "$wheel_dir"
-    uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --reinstall "$wheel_dir"/*.whl
+    use_wheel "$wheel_dir"/*.whl
 }
-install_ember_wheel
+mkdir -p build/release
+curl -fL "https://github.com/nico-byte/ember/releases/download/v$EMBER_BENCH_BASE/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl" \
+    -o "build/release/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl"
+use_wheel "build/release/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl"
 PRECISIONS=bf16 MODES="eager graph" bash experiments/run_gpu_training.sh build/results/smoke --smoke
 bash experiments/run_gpu_training.sh build/results/baseline --epochs 3
 ```
@@ -173,11 +182,15 @@ Inspect the raw report. Repeat with a new filename to confirm any wins.
 If nothing changes, retain the baseline and skip the candidate run.
 Otherwise copy the reviewed settings to the matching file under
 `experiments/tuning/profiles/`. Replace an existing entry for that device.
-Record exactly which JSON was used, including any manual changes.
+Record exactly which JSON was used, including any manual changes. Commit
+the profile and generated selector together after checking them and before
+building the candidate wheel. Keep the portability fix in a separate commit.
 
 ```bash
 python experiments/tuning/profiles.py
 python experiments/tuning/profiles.py --check
+git add experiments/tuning/profiles/ ember/kernels/gpu/_profiles.mojo
+git commit -m "Add measured GPU profile"
 cp -r experiments/tuning/profiles build/results/candidate-profiles
 mojo build -I . experiments/tuning/bench.mojo -o build/candidate
 python experiments/tuning/compare.py build/baseline build/candidate --rounds 3 \
@@ -253,20 +266,26 @@ suite. Python 3.10 retains a separate development dependency for compatibility.
 The runner checks PyTorch 2.15.x and writes the actual installed versions,
 CUDA build, GPU, driver, start time, checkout and source hashes to `metadata.json`.
 Use a fresh directory per build and keep the environment fixed throughout.
-A wheel built from modified sources may report the same version as a release.
-Record its exact commit and patch or release wheel SHA-256 separately.
+With `EMBER_BENCH_WHEEL` set, the runner collects the wheel digest,
+resolved profile, patch, dataset hashes, GPU test results and measurement
+checksums. Without it, runs remain available for local diagnostics only.
+See [build classification and review](gpu-contributions.md).
 
 After accounting for all 84 cases, generate a new report from the repository root.
-Set `BUILD_DESCRIPTION` to the measured artifact and its provenance.
+The optional `--build` adds context about the host or timing conditions.
+The validator determines the build class independently.
 
 ```bash
+python experiments/summarize_gpu_training.py build/results/baseline --verify
 python experiments/summarize_gpu_training.py build/results/baseline --epochs 3 \
-    --publish docs/performance/results --build "${BUILD_DESCRIPTION:?Identify the measured build}"
+    --publish docs/performance/results
 ```
 
 If a case repeatedly fails, record its full case name and reason in a JSON
 object such as `{"sd19-mlp-fp32-ember-graph": "Timed out before epoch one."}`.
-Pass `--failures failures.json` explicitly. The report lists each failure,
+Use `KEEP_GOING=1` for the run and pass `--failures failures.json` with
+`--publish build/diagnostics` to keep incomplete reports outside the site.
+The report lists each failure,
 retains successful measurements and excludes the entire affected workload
 and precision from rankings. Undeclared missing cases stop publication.
 

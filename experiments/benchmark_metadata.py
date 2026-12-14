@@ -10,17 +10,22 @@ from importlib.metadata import version
 from pathlib import Path
 
 
-def fingerprint(folder):
+def source_hash(files):
     digest = hashlib.sha256()
-    sources = sorted(
-        p
-        for p in folder.rglob("*")
-        if p.suffix in {".mojo", ".py"} and "__mojocache__" not in p.parts
-    )
-    for path in sources:
-        digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for path, data in sorted(files.items(), key=lambda item: Path(item[0]).parts):
+        digest.update(path.encode() + b"\0")
+        digest.update(hashlib.sha256(data).digest())
     return digest.hexdigest()
+
+
+def fingerprint(folder):
+    return source_hash(
+        {
+            p.relative_to(folder).as_posix(): p.read_bytes()
+            for p in folder.rglob("*")
+            if p.suffix in {".mojo", ".py"} and "__mojocache__" not in p.parts
+        }
+    )
 
 
 def metadata():
@@ -64,5 +69,10 @@ def metadata():
 
 
 if __name__ == "__main__":
-    json.dump(metadata(), sys.stdout, indent=2)
+    record = metadata()
+    if len(sys.argv) > 1:
+        from gpu_submission import collect
+
+        collect(Path(sys.argv[1]), record)
+    json.dump(record, sys.stdout, indent=2)
     print()

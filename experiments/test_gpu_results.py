@@ -20,6 +20,13 @@ class ReportTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.root = self.folder / "reports"
         self.meta = {
+            "base_version": "0.3.7",
+            "build": {
+                "kind": "development",
+                "source_commit": "a" * 40,
+                "profile": "general",
+            },
+            "gpu_tests": {"passed": 29},
             "started_utc": "2026-12-13T21:00:00+00:00",
             "gpu": "Test GPU",
             "ember": "0.3.7",
@@ -46,6 +53,9 @@ class ReportTest(unittest.TestCase):
         compiled = mode in results.COMPILE_MODES
         with (self.folder / f"{name}.jsonl").open("w") as file:
             for epoch in range(1, 4):
+                batch = results.MODELS[dataset, model][1]
+                steps = 60000 // batch
+                rate = 1000 if mode == "graph" or epoch == 1 else 100 * epoch
                 row = {
                     "dataset": dataset,
                     "model": model,
@@ -53,8 +63,8 @@ class ReportTest(unittest.TestCase):
                     "backend": backend,
                     "mode": mode,
                     "version": self.meta[backend],
-                    "batch": 64,
-                    "steps": 10,
+                    "batch": batch,
+                    "steps": steps,
                     "epoch": epoch,
                     "epochs": 3,
                     "smoke": False,
@@ -63,13 +73,11 @@ class ReportTest(unittest.TestCase):
                     "compile_seconds": 1 if compiled else None,
                     "first_step_seconds": 1,
                     "setup_seconds": 1,
-                    "seconds": 2,
+                    "seconds": steps * batch / rate,
                     "loss": 1,
                     "accuracy_pct": 96 if mode == "graph" else 98,
-                    "images_per_second": 1000
-                    if mode == "graph" or epoch == 1
-                    else 100 * epoch,
-                    "ms_per_step": 2,
+                    "images_per_second": rate,
+                    "ms_per_step": 1000 * batch / rate,
                 }
                 print(json.dumps(row), file=file)
 
@@ -83,10 +91,21 @@ class ReportTest(unittest.TestCase):
             "Test",
         ]
         with (
+            patch.object(
+                results.gpu_submission, "validate", return_value="development"
+            ),
             patch.object(sys, "argv", argv + list(extra)),
             redirect_stdout(io.StringIO()),
         ):
             results.main()
+
+    def test_inflated_rate(self):
+        path = self.folder / "mnist-mlp-fp32-ember-eager.jsonl"
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        rows[1]["images_per_second"] *= 2
+        path.write_text("\n".join(map(json.dumps, rows)))
+        with self.assertRaisesRegex(ValueError, "inconsistent timing"):
+            self.publish()
 
     def test_explicit_failure_excludes_entire_workload(self):
         case = "mnist-mlp-fp32-ember-graph"

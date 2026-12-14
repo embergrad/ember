@@ -28,6 +28,12 @@ transfers, clocks and run order can change the ranking. Reproduce close
 results in both orders. The [GPU playbook](gpu-playbook.md) defines the
 training protocol and how to add a report.
 
+## Development builds
+
+Reviewed [GPU contributions](gpu-contributions.md) can appear here while
+a release rerun is pending. Each entry must identify the measured commit,
+base version and any required patch.
+
 ## Historical measurements
 
 These tests used different workloads and timing methods. Where the original

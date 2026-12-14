@@ -16,5 +16,11 @@
     "compatible_runners": [
       "da564a7e00c362b27aab1943d84b89d136a63d9a9a0e3e884a425327399d06a7"
     ]
+  },
+  "0.4.0": {
+    "commit": "786db6689d1019948e2b9b9e8e94282855d12c53",
+    "wheel": "01b098c7749d8fe2672e94ac3ba0c5c3a95ac5d4cb97d42d8bd2aee54f656cd0",
+    "source": "6e8d58b61604167920e6f93658b122b4b4901e289e3bedc1c3b01244dcae9767",
+    "runner": "da564a7e00c362b27aab1943d84b89d136a63d9a9a0e3e884a425327399d06a7"
   }
 }

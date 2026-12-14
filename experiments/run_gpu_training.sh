@@ -4,6 +4,7 @@ set -euo pipefail
 
 out=${1:?Usage: bash experiments/run_gpu_training.sh NEW_RESULTS_DIRECTORY [--smoke]}
 shift
+plan=$(python experiments/benchmark_suite.py)
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 git rev-parse HEAD > "$out/revision.txt"
@@ -41,24 +42,13 @@ run_case() (
     test -s "$out/$name.memory.csv"
 )
 
-for dataset in ${DATASETS:-mnist sd19}; do
-    for model in ${MODELS:-mlp cnn}; do
-        for precision in ${PRECISIONS:-fp32 tf32 bf16}; do
-            for mode in ${MODES:-eager graph compile reduce-overhead max-autotune}; do
-                for backend in ${BACKENDS:-ember torch}; do
-                    if [[ $backend == ember && $mode != eager && $mode != graph ]]; then
-                        continue
-                    fi
-                    run_case "$backend" "$mode" "$@" || {
-                        status=$?
-                        echo "$dataset-$model-$precision-$backend-$mode $status" >> "$out/failed.txt"
-                        if [[ ${KEEP_GOING:-0} != 1 ]]; then exit "$status"; fi
-                    }
-                done
-            done
-        done
-    done
-done
+while read -r dataset model precision backend mode; do
+    run_case "$backend" "$mode" "$@" </dev/null || {
+        status=$?
+        echo "$dataset-$model-$precision-$backend-$mode $status" >> "$out/failed.txt"
+        if [[ ${KEEP_GOING:-0} != 1 ]]; then exit "$status"; fi
+    }
+done <<< "$plan"
 if [[ -f "$out/gpu-tests.xml" ]]; then
     python experiments/gpu_submission.py "$out" --finish
 fi

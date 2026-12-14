@@ -1,0 +1,28 @@
+formula,reads,device,elements,operators_us,map_us,speedup,largest_error_1e-7
+GELU (tanh form),1 tensor,gpu:0,65536,61.2,6.9,8.8,3.7
+SiLU,1 tensor,gpu:0,65536,13.6,6.8,2.0,1.3
+Mish,1 tensor,gpu:0,65536,,6.9,,1.4
+Squareplus,"1 tensor, 1 scalar",gpu:0,65536,32.8,6.1,5.4,2.2
+Huber loss terms,"2 tensors, 1 scalar",gpu:0,65536,,6.1,,1.0
+Focal loss terms,"2 tensors, 1 scalar",gpu:0,65536,,8.8,,3.2
+Normalization,"5 tensors, 1 scalar",gpu:0,65536,38.2,8.1,4.7,2.7
+"AdamW step, in place","4 tensors, 5 scalars",gpu:0,65536,190.6,7.5,25.3,0.3
+GELU with gradient,1 tensor,gpu:0,65536,,32.2,,17.6
+GELU (tanh form),1 tensor,gpu:0,1048576,84.5,7.7,10.9,4.6
+SiLU,1 tensor,gpu:0,1048576,17.6,9.3,1.9,1.4
+Mish,1 tensor,gpu:0,1048576,,12.6,,1.1
+Squareplus,"1 tensor, 1 scalar",gpu:0,1048576,47.3,9.3,5.1,2.3
+Huber loss terms,"2 tensors, 1 scalar",gpu:0,1048576,,11.7,,1.0
+Focal loss terms,"2 tensors, 1 scalar",gpu:0,1048576,,14.0,,3.6
+Normalization,"5 tensors, 1 scalar",gpu:0,1048576,52.6,14.3,3.7,2.2
+"AdamW step, in place","4 tensors, 5 scalars",gpu:0,1048576,118.0,19.2,6.1,0.3
+GELU with gradient,1 tensor,gpu:0,1048576,,58.6,,17.5
+GELU (tanh form),1 tensor,gpu:0,16777216,4358.5,397.5,11.0,3.3
+SiLU,1 tensor,gpu:0,16777216,948.8,414.5,2.3,1.2
+Mish,1 tensor,gpu:0,16777216,,416.8,,1.2
+Squareplus,"1 tensor, 1 scalar",gpu:0,16777216,2263.4,414.2,5.5,2.1
+Huber loss terms,"2 tensors, 1 scalar",gpu:0,16777216,,602.0,,1.0
+Focal loss terms,"2 tensors, 1 scalar",gpu:0,16777216,,601.6,,3.4
+Normalization,"5 tensors, 1 scalar",gpu:0,16777216,3221.0,1155.8,2.8,2.8
+"AdamW step, in place","4 tensors, 5 scalars",gpu:0,16777216,6168.0,1438.2,4.3,0.3
+GELU with gradient,1 tensor,gpu:0,16777216,,972.0,,23.6

@@ -1,0 +1,28 @@
+formula,reads,device,elements,operators_us,builtin_us,compiled_us,largest_error_1e-7
+GELU (tanh form),1 tensor,cuda,65536,56.0,6.1,15.1,1.0
+SiLU,1 tensor,cuda,65536,12.1,6.5,12.6,1.4
+Mish,1 tensor,cuda,65536,48.3,6.8,14.2,1.5
+Squareplus,"1 tensor, 1 scalar",cuda,65536,29.7,,14.1,1.6
+Huber loss terms,"2 tensors, 1 scalar",cuda,65536,48.0,6.5,14.8,1.0
+Focal loss terms,"2 tensors, 1 scalar",cuda,65536,304.6,,13.7,3.0
+Normalization,"5 tensors, 1 scalar",cuda,65536,37.4,,13.7,3.2
+AdamW step,"4 tensors, 5 scalars",cuda,65536,85.0,45.6,14.5,0.7
+GELU with gradient,1 tensor,cuda,65536,389.2,236.6,,3.2
+GELU (tanh form),1 tensor,cuda,1048576,79.4,8.0,13.9,1.0
+SiLU,1 tensor,cuda,1048576,18.1,12.0,13.2,1.4
+Mish,1 tensor,cuda,1048576,63.5,9.6,12.4,1.3
+Squareplus,"1 tensor, 1 scalar",cuda,1048576,55.5,,13.0,1.6
+Huber loss terms,"2 tensors, 1 scalar",cuda,1048576,76.5,11.1,13.1,1.0
+Focal loss terms,"2 tensors, 1 scalar",cuda,1048576,265.1,,13.2,3.6
+Normalization,"5 tensors, 1 scalar",cuda,1048576,55.4,,14.2,2.7
+AdamW step,"4 tensors, 5 scalars",cuda,1048576,128.3,80.4,17.4,0.7
+GELU with gradient,1 tensor,cuda,1048576,407.3,218.0,,3.2
+GELU (tanh form),1 tensor,cuda,16777216,3884.0,359.2,365.5,1.0
+SiLU,1 tensor,cuda,16777216,895.8,365.6,363.9,1.3
+Mish,1 tensor,cuda,16777216,3055.0,364.3,363.7,1.4
+Squareplus,"1 tensor, 1 scalar",cuda,16777216,1992.6,,365.1,1.7
+Huber loss terms,"2 tensors, 1 scalar",cuda,16777216,3287.5,528.2,527.7,1.0
+Focal loss terms,"2 tensors, 1 scalar",cuda,16777216,9701.2,,529.8,2.9
+Normalization,"5 tensors, 1 scalar",cuda,16777216,2852.8,,1021.2,2.8
+AdamW step,"4 tensors, 5 scalars",cuda,16777216,5564.2,3215.4,1270.3,0.7
+GELU with gradient,1 tensor,cuda,16777216,10659.7,857.5,,3.1

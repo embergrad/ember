@@ -1,0 +1,59 @@
+{
+  "schema": 2,
+  "suite_version": "1.0",
+  "started_utc": "2026-12-14T17:28:22+00:00",
+  "ember": "0.4.1",
+  "ember_source_sha256": "d3f8aa1679f9004fab456eb7e5d0a9b6d08575126c72fdd8d89559e5c1131c29",
+  "torch": "2.15.0+cu132",
+  "cuda": "13.2",
+  "cudnn": 92600,
+  "mojo": "1.2.0",
+  "numpy": "2.3.4",
+  "python": "3.12.13",
+  "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "sm": "12.0",
+  "sms": 36,
+  "driver": "621.40",
+  "runner_sha256": "da564a7e00c362b27aab1943d84b89d136a63d9a9a0e3e884a425327399d06a7",
+  "checkout": "8c5d42d1212987ce17dfc109f3619baaca85a5dd",
+  "base_version": "0.4.1",
+  "pull_request": null,
+  "ember_wheel_sha256": "10364adb60caae1c028d8825810a06f04c1e04cfc92b67b9756eef2b4b096469",
+  "build": {
+    "kind": "official",
+    "source_commit": "5f4607c88d9270df78315391cec659502f6ae6c3",
+    "base_commit": "5f4607c88d9270df78315391cec659502f6ae6c3",
+    "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "profile": "matched",
+    "settings": {
+      "pointwise_forward": 1,
+      "pointwise_wgrad": 1,
+      "stride2_forward": 1,
+      "stride2_wgrad": 1,
+      "fp32_ordered_min_k": 2048,
+      "tf32_wave_eighths": 7,
+      "tf32_projection_splits": 8,
+      "bf16_fill_percent": 150,
+      "conv3_wide_blocks": 8,
+      "conv5_rows": 32,
+      "wgrad_blocks_per_sm": 2,
+      "wgrad_min_tiles": 8
+    }
+  },
+  "datasets_sha256": {
+    "data/mnist/test_images.npy": "4acfa5c2911a2f95015eda9a9b825fbd6bec0f6a6f66942979b1473d33943a11",
+    "data/mnist/test_labels.npy": "ff7e84b144c037e7215dfa787d6773550c5db83029d9a4e7bae6e90f605f081d",
+    "data/mnist/train_images.npy": "c5b45806d970e809a5f376f9b8461b7ca3b3e0a321282d72d06d00ab6c6c418f",
+    "data/mnist/train_labels.npy": "5dd4d822cab3e20099239bc9d433d587ae3ce00e084d191079dd30b38380b336",
+    "data/sd19/stats.npy": "46acee65f6548439ff3d017bc7eb45a4a5414c596bead29be5e8ca652c09a32f",
+    "data/sd19/test_images.npy": "ee66ec10a5df947b8cc375d9d0ff681a81e09da0745e68ce7824f48af57bd987",
+    "data/sd19/test_labels.npy": "5099a80c4d51b76e51a48433233934f5f8379c4ff49c001b46fb1fe2a615fed1",
+    "data/sd19/train_images.npy": "ea04fd42c8fcf1663397782e757064fbc64ff075caf541bfa19d3d8bf88c1396",
+    "data/sd19/train_labels.npy": "9f142c02e9dd21ba28488346d0013b8cefff28482e5f7f2417621e06b8275166"
+  },
+  "gpu_tests": {
+    "passed": 38,
+    "sha256": "7f6e798c7dc75b411f481fd55cec9bd5470e4c7a4788daf29c4511a0e826f770"
+  }
+}

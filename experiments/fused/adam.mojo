@@ -57,7 +57,7 @@ def adam_step[
 # --8<-- [end:formula]
 
 
-def _uniform(n: Int, low: Float32, high: Float32) -> Tensor[F32]:
+def _uniform(n: Int, low: Float32, high: Float32) raises -> Tensor[F32]:
     var t = Tensor[F32]([n])
     t.rand()
     return t * (high - low) + low

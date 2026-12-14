@@ -56,7 +56,7 @@ struct ReLU[dtype_: DType](Copyable, Module, Writable):
             return relu_(tape, x)
         return relu(tape, x)
 
-    def forward(self, input: Tensor[Self.dtype]) -> Tensor[Self.dtype]:
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
         """Apply the layer without a tape.
 
         Args:
@@ -64,6 +64,9 @@ struct ReLU[dtype_: DType](Copyable, Module, Writable):
 
         Returns:
             A new tensor.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return relu_eager(input)
 
@@ -113,7 +116,7 @@ struct Sigmoid[dtype_: DType](Copyable, Defaultable, Module, Writable):
         """
         return sigmoid(tape, x)
 
-    def forward(self, input: Tensor[Self.dtype]) -> Tensor[Self.dtype]:
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
         """Apply the layer without a tape.
 
         Args:
@@ -121,6 +124,9 @@ struct Sigmoid[dtype_: DType](Copyable, Defaultable, Module, Writable):
 
         Returns:
             A new tensor.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return sigmoid_eager(input)
 
@@ -170,7 +176,7 @@ struct Tanh[dtype_: DType](Copyable, Defaultable, Module, Writable):
         """
         return tanh(tape, x)
 
-    def forward(self, input: Tensor[Self.dtype]) -> Tensor[Self.dtype]:
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
         """Apply the layer without a tape.
 
         Args:
@@ -178,6 +184,9 @@ struct Tanh[dtype_: DType](Copyable, Defaultable, Module, Writable):
 
         Returns:
             A new tensor.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return tanh_eager(input)
 

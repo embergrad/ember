@@ -91,6 +91,21 @@ def test_tensor_is_not_an_array():
         ember.relu(ember.Tensor(rand(2), device="gpu"))
 
 
+def test_mixed_device_arithmetic_recovers():
+    tape = ember.Tape()
+    data = rand(2, 3)
+    host = tape.input(data)
+    gpu = tape.input(ember.Tensor(data, device="gpu"))
+    bias = tape.input(rand(3))
+    with pytest.raises(Exception, match="device"):
+        _ = host + gpu
+    with pytest.raises(Exception, match="device"):
+        _ = gpu * host
+    with pytest.raises(Exception, match="device"):
+        _ = gpu + bias
+    np.testing.assert_array_equal((gpu + gpu).numpy(), data + data)
+
+
 # --------------------------------------------------------------------------- #
 # Training steps: GPU against CPU
 # --------------------------------------------------------------------------- #

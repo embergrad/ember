@@ -138,7 +138,7 @@ def _gelu_ref(x: Float64) -> Float64:
     return 0.5 * x * (1 + math.tanh(0.7978845608 * (x + 0.044715 * x * x * x)))
 
 
-def _signed[dtype: DType](n: Int) -> Tensor[dtype]:
+def _signed[dtype: DType](n: Int) raises -> Tensor[dtype]:
     """Values between -4 and 4."""
     var t = Tensor[dtype]([n])
     t.rand()
@@ -581,7 +581,7 @@ def _split[d: DType, w: Int](a: SIMD[d, w]) -> Tuple[SIMD[d, w], SIMD[d, w]]:
     return (a * 2, a + 1)
 
 
-def _positive[dtype: DType](n: Int) -> Tensor[dtype]:
+def _positive[dtype: DType](n: Int) raises -> Tensor[dtype]:
     """Values between 0 and 0.01, as second moments."""
     var t = Tensor[dtype]([n])
     t.rand()

@@ -43,10 +43,12 @@ def gather_rows[
         shift: The value added after scaling.
 
     Raises:
-        An error if a tensor is not 2D and contiguous, the column counts
-        differ, there are more rows than `dst` holds, or a row is out of
-        range.
+        An error if either tensor is on a GPU, has the wrong rank or is
+        non-contiguous, the column counts differ, there are more rows than
+        `dst` holds, or a row is out of range.
     """
+    if dst.device().is_gpu() or src.device().is_gpu():
+        raise Error("gather_rows: both tensors must be on the CPU")
     if dst.rank() != 2 or src.rank() != 2:
         raise Error("gather_rows: dst and src must be 2D")
     var cols = src.layout.shape[1]

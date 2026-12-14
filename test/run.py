@@ -223,6 +223,18 @@ def main() raises:
 
             # Parse the results for this test function
             parsed_result = parse_test_output(result.stdout or "")
+            if result.returncode:
+                parsed_result["success"] = False
+                print(result.stdout, result.stderr, file=sys.stderr)
+            elif (
+                test_info["function"] == "training_gpu_test"
+                and "No GPU: skipping the GPU training tests" in result.stdout
+                and "Test function completed!" in result.stdout
+                and not parsed_result["total"]
+                and not parsed_result["failed"]
+            ):
+                print("Skipped GPU training tests (no GPU)")
+                continue
             test_results_by_function[test_info["name"]] = parsed_result
 
             if not parsed_result["success"]:

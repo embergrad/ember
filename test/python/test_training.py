@@ -26,6 +26,19 @@ def rand(*shape):
     return RNG.standard_normal(shape).astype(np.float32)
 
 
+def test_invalid_binary_shapes_leave_tape_usable():
+    tape = ember.Tape()
+    x = tape.leaf(np.ones((2, 3), dtype=np.float32))
+    wrong = tape.leaf(np.ones((3, 2), dtype=np.float32))
+    with pytest.raises(Exception, match="shapes"):
+        _ = x + wrong
+    with pytest.raises(Exception, match="shapes"):
+        _ = x * wrong
+    bias = tape.leaf(np.ones(3, dtype=np.float32))
+    (x + bias).sum().backward()
+    np.testing.assert_array_equal(bias.grad, np.full(3, 2))
+
+
 def softmax(z):
     e = np.exp(z - z.max(axis=1, keepdims=True))
     return e / e.sum(axis=1, keepdims=True)

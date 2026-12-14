@@ -1,0 +1,19 @@
+name: Core correctness
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --no-install-project --python 3.12
+      - run: .venv/bin/python test/check_operations.py
+      - run: cd test && uv run --no-sync python run.py

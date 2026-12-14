@@ -883,13 +883,32 @@ struct Tensor[dtype: DType](Copyable):
     # Elementwise arithmetic
     # ===------------------------------------------------------------------=== #
 
-    # Each elementwise operation runs on the device of its tensors: the CPU
-    # loop, or a GPU kernel with the same formula. These are not `raises`,
-    # so a GPU error, or tensors on two devices, stop the process.
+    # Validate once on the host before allocation, a write or a kernel launch.
+    @always_inline
+    def _check_elementwise(self) raises:
+        if not self.is_contiguous():
+            raise Error("elementwise operation requires contiguous tensors")
 
     @always_inline
-    def _map[f: UnaryFn[Self.dtype]](self) -> Self:
+    def _check_binary(self, rhs: Self) raises:
+        if self.layout.shape != rhs.layout.shape:
+            raise Error(
+                "elementwise shapes differ: ", self.layout, " and ", rhs.layout
+            )
+        if self.device() != rhs.device():
+            raise Error(
+                "elementwise devices differ: ",
+                self.device(),
+                " and ",
+                rhs.device(),
+            )
+        self._check_elementwise()
+        rhs._check_elementwise()
+
+    @always_inline
+    def _map[f: UnaryFn[Self.dtype]](self) raises -> Self:
         """f(x) for each element, into a new tensor on the same device."""
+        self._check_elementwise()
         if not self._on_gpu():
             var result = Self.uninitialized(self.layout.shape)
             unary[f](result._data, self._data, self.size)
@@ -897,17 +916,19 @@ struct Tensor[dtype: DType](Copyable):
         return self._map_gpu[f]()
 
     @always_inline
-    def _map_inplace[f: UnaryFn[Self.dtype]](mut self):
+    def _map_inplace[f: UnaryFn[Self.dtype]](mut self) raises:
         """x = f(x) for each element, on the tensor's device."""
+        self._check_elementwise()
         if not self._on_gpu():
             unary_inplace[f](self._data, self.size)
             return
         self._map_inplace_gpu[f]()
 
     @always_inline
-    def _zip[f: BinaryFn[Self.dtype]](self, rhs: Self) -> Self:
+    def _zip[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
         """f(a, b) for each pair of elements, into a new tensor."""
-        if not self._on_gpu() and not rhs._on_gpu():
+        self._check_binary(rhs)
+        if not self._on_gpu():
             var result = Self.uninitialized(self.layout.shape)
             binary[f](result._data, self._data, rhs._data, self.size)
             return result^
@@ -916,8 +937,9 @@ struct Tensor[dtype: DType](Copyable):
     @always_inline
     def _zip_scalar[
         f: BinaryFn[Self.dtype]
-    ](self, rhs: Scalar[Self.dtype]) -> Self:
+    ](self, rhs: Scalar[Self.dtype]) raises -> Self:
         """f(a, rhs) for each element, into a new tensor."""
+        self._check_elementwise()
         if not self._on_gpu():
             var result = Self.uninitialized(self.layout.shape)
             binary_scalar[f](result._data, self._data, rhs, self.size)
@@ -925,132 +947,107 @@ struct Tensor[dtype: DType](Copyable):
         return self._zip_scalar_gpu[f](rhs)
 
     @always_inline
-    def _zip_inplace[f: BinaryFn[Self.dtype]](mut self, rhs: Self):
+    def _zip_inplace[f: BinaryFn[Self.dtype]](mut self, rhs: Self) raises:
         """self = f(self, rhs) for each pair of elements, in place."""
-        if not self._on_gpu() and not rhs._on_gpu():
+        self._check_binary(rhs)
+        if not self._on_gpu():
             binary_inplace[f](self._data, rhs._data, self.size)
             return
         self._zip_inplace_gpu[f](rhs)
 
     @no_inline
-    def _zip_inplace_gpu[f: BinaryFn[Self.dtype]](mut self, rhs: Self):
+    def _zip_inplace_gpu[f: BinaryFn[Self.dtype]](mut self, rhs: Self) raises:
         var device = self.device()
-        if rhs.device() != device:
-            abort(
-                String(
-                    "elementwise operation on tensors on ",
-                    device,
-                    " and ",
-                    rhs.device(),
-                    ": move one with .to() first",
-                )
-            )
         comptime if not has_accelerator():
-            abort(_NO_GPU)
+            raise Error(_NO_GPU)
         else:
-            try:
-                var ptr = self._gpu_ptr()
-                gpu_elementwise.binary[f](
-                    gpu_context(device), ptr, ptr, rhs._gpu_ptr(), self.size
-                )
-            except e:
-                abort(String("GPU elementwise operation failed: ", e))
+            var ptr = self._gpu_ptr()
+            gpu_elementwise.binary[f](
+                gpu_context(device), ptr, ptr, rhs._gpu_ptr(), self.size
+            )
 
-    def add_(mut self, other: Self):
+    def add_(mut self, other: Self) raises:
         """Add `other` to this tensor in place, on their device.
 
         Args:
-            other: A contiguous tensor with as many elements, on the same
-                device.
+            other: A contiguous tensor with the same shape and device.
+
+        Raises:
+            An error for incompatible shapes, layouts, devices, partial overlap
+            or a failed launch.
         """
+        if self.device() == other.device() and self._data != other._data:
+            if (
+                abs(Int(self._data) - Int(other._data))
+                < self.size * size_of[Self.dtype]()
+            ):
+                raise Error("add_: operands partially overlap")
         self._zip_inplace[add[Self.dtype, ...]](other)
 
     @no_inline
-    def _map_gpu[f: UnaryFn[Self.dtype]](self) -> Self:
+    def _map_gpu[f: UnaryFn[Self.dtype]](self) raises -> Self:
         comptime if not has_accelerator():
-            abort(_NO_GPU)
+            raise Error(_NO_GPU)
         else:
-            try:
-                var device = self.device()
-                var result = Self._allocate_on(
-                    TensorLayout(self.layout.shape), device
-                )
-                gpu_elementwise.unary[f](
-                    gpu_context(device),
-                    result._gpu_ptr(),
-                    self._gpu_ptr(),
-                    self.size,
-                )
-                return result^
-            except e:
-                abort(String("GPU elementwise operation failed: ", e))
-
-    @no_inline
-    def _map_inplace_gpu[f: UnaryFn[Self.dtype]](mut self):
-        comptime if not has_accelerator():
-            abort(_NO_GPU)
-        else:
-            try:
-                var ptr = self._gpu_ptr()
-                gpu_elementwise.unary[f](
-                    gpu_context(self.device()), ptr, ptr, self.size
-                )
-            except e:
-                abort(String("GPU elementwise operation failed: ", e))
-
-    @no_inline
-    def _zip_gpu[f: BinaryFn[Self.dtype]](self, rhs: Self) -> Self:
-        var device = self.device()
-        if rhs.device() != device:
-            abort(
-                String(
-                    "elementwise operation on tensors on ",
-                    device,
-                    " and ",
-                    rhs.device(),
-                    ": move one with .to() first",
-                )
+            var device = self.device()
+            var result = Self._allocate_on(
+                TensorLayout(self.layout.shape), device
             )
+            gpu_elementwise.unary[f](
+                gpu_context(device),
+                result._gpu_ptr(),
+                self._gpu_ptr(),
+                self.size,
+            )
+            return result^
+
+    @no_inline
+    def _map_inplace_gpu[f: UnaryFn[Self.dtype]](mut self) raises:
         comptime if not has_accelerator():
-            abort(_NO_GPU)
+            raise Error(_NO_GPU)
         else:
-            try:
-                var result = Self._allocate_on(
-                    TensorLayout(self.layout.shape), device
-                )
-                gpu_elementwise.binary[f](
-                    gpu_context(device),
-                    result._gpu_ptr(),
-                    self._gpu_ptr(),
-                    rhs._gpu_ptr(),
-                    self.size,
-                )
-                return result^
-            except e:
-                abort(String("GPU elementwise operation failed: ", e))
+            var ptr = self._gpu_ptr()
+            gpu_elementwise.unary[f](
+                gpu_context(self.device()), ptr, ptr, self.size
+            )
+
+    @no_inline
+    def _zip_gpu[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
+        var device = self.device()
+        comptime if not has_accelerator():
+            raise Error(_NO_GPU)
+        else:
+            var result = Self._allocate_on(
+                TensorLayout(self.layout.shape), device
+            )
+            gpu_elementwise.binary[f](
+                gpu_context(device),
+                result._gpu_ptr(),
+                self._gpu_ptr(),
+                rhs._gpu_ptr(),
+                self.size,
+            )
+            return result^
 
     @no_inline
     def _zip_scalar_gpu[
         f: BinaryFn[Self.dtype]
-    ](self, rhs: Scalar[Self.dtype]) -> Self:
+    ](self, rhs: Scalar[Self.dtype]) raises -> Self:
         comptime if not has_accelerator():
-            abort(_NO_GPU)
+            raise Error(_NO_GPU)
         else:
-            try:
-                var device = self.device()
-                var result = Self._allocate_on(
-                    TensorLayout(self.layout.shape), device
-                )
-                gpu_elementwise.binary_scalar[f](
-                    gpu_context(device),
-                    result._gpu_ptr(),
-                    self._gpu_ptr(),
-                    rhs,
-                    self.size,
-                )
-                return result^
-            except e:
-                abort(String("GPU elementwise operation failed: ", e))
+            var device = self.device()
+            var result = Self._allocate_on(
+                TensorLayout(self.layout.shape), device
+            )
+            gpu_elementwise.binary_scalar[f](
+                gpu_context(device),
+                result._gpu_ptr(),
+                self._gpu_ptr(),
+                rhs,
+                self.size,
+            )
+            return result^
 
     @always_inline
     def _gpu_ptr(self) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
@@ -1059,76 +1056,91 @@ struct Tensor[dtype: DType](Copyable):
         return self._data.unsafe_origin_cast[MutAnyOrigin]()
 
     @always_inline
-    def _binary[f: BinaryFn[Self.dtype]](self, rhs: Self) -> Self:
+    def _binary[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
         return self._zip[f](rhs)
 
     @always_inline
     def _binary_scalar[
         f: BinaryFn[Self.dtype]
-    ](self, rhs: Scalar[Self.dtype]) -> Self:
+    ](self, rhs: Scalar[Self.dtype]) raises -> Self:
         return self._zip_scalar[f](rhs)
 
-    def __add__(self, rhs: Self) -> Self:
-        """Add elementwise. Both tensors must have the same number of
-        elements; there is no broadcasting.
+    def __add__(self, rhs: Self) raises -> Self:
+        """Add elementwise. Both tensors must have the same shape
+        and device and be contiguous.
 
         Args:
             rhs: The right operand.
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for incompatible shapes, layouts, devices or a failed launch.
         """
         return self._binary[add[Self.dtype, ...]](rhs)
 
-    def __sub__(self, rhs: Self) -> Self:
-        """Subtract elementwise. Both tensors must have the same number of
-        elements; there is no broadcasting.
+    def __sub__(self, rhs: Self) raises -> Self:
+        """Subtract elementwise. Both tensors must have the same shape
+        and device and be contiguous.
 
         Args:
             rhs: The right operand.
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for incompatible shapes, layouts, devices or a failed launch.
         """
         return self._binary[sub[Self.dtype, ...]](rhs)
 
-    def __mul__(self, rhs: Self) -> Self:
-        """Multiply elementwise. Both tensors must have the same number of
-        elements; there is no broadcasting.
+    def __mul__(self, rhs: Self) raises -> Self:
+        """Multiply elementwise. Both tensors must have the same shape
+        and device and be contiguous.
 
         Args:
             rhs: The right operand.
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for incompatible shapes, layouts, devices or a failed launch.
         """
         return self._binary[mul[Self.dtype, ...]](rhs)
 
-    def __truediv__(self, rhs: Self) -> Self:
-        """Divide elementwise. Both tensors must have the same number of
-        elements; there is no broadcasting.
+    def __truediv__(self, rhs: Self) raises -> Self:
+        """Divide elementwise. Both tensors must have the same shape
+        and device and be contiguous.
 
         Args:
             rhs: The right operand.
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for incompatible shapes, layouts, devices or a failed launch.
         """
         return self._binary[div[Self.dtype, ...]](rhs)
 
-    def __pow__(self, rhs: Self) -> Self:
-        """Raise to the power of elementwise. Both tensors must have the same number of
-        elements; there is no broadcasting.
+    def __pow__(self, rhs: Self) raises -> Self:
+        """Raise to the power of elementwise. Both tensors must have the same shape
+        and device and be contiguous.
 
         Args:
             rhs: The right operand.
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for incompatible shapes, layouts, devices or a failed launch.
         """
         return self._binary[pow[Self.dtype, ...]](rhs)
 
-    def __add__(self, rhs: Scalar[Self.dtype]) -> Self:
+    def __add__(self, rhs: Scalar[Self.dtype]) raises -> Self:
         """Add each element and one scalar.
 
         Args:
@@ -1136,10 +1148,13 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return self._binary_scalar[add[Self.dtype, ...]](rhs)
 
-    def __sub__(self, rhs: Scalar[Self.dtype]) -> Self:
+    def __sub__(self, rhs: Scalar[Self.dtype]) raises -> Self:
         """Subtract each element and one scalar.
 
         Args:
@@ -1147,10 +1162,13 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return self._binary_scalar[sub[Self.dtype, ...]](rhs)
 
-    def __mul__(self, rhs: Scalar[Self.dtype]) -> Self:
+    def __mul__(self, rhs: Scalar[Self.dtype]) raises -> Self:
         """Multiply each element and one scalar.
 
         Args:
@@ -1158,10 +1176,13 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return self._binary_scalar[mul[Self.dtype, ...]](rhs)
 
-    def __truediv__(self, rhs: Scalar[Self.dtype]) -> Self:
+    def __truediv__(self, rhs: Scalar[Self.dtype]) raises -> Self:
         """Divide each element and one scalar.
 
         Args:
@@ -1169,10 +1190,13 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         return self._binary_scalar[div[Self.dtype, ...]](rhs)
 
-    def __pow__(self, rhs: Scalar[Self.dtype]) -> Self:
+    def __pow__(self, rhs: Scalar[Self.dtype]) raises -> Self:
         """Raise each element to the power of one scalar.
 
         The exponents 0.5 and 2 run a square root and a product, as in
@@ -1185,6 +1209,9 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         comptime if Self.dtype.is_floating_point():
             if rhs == 0.5:
@@ -1193,11 +1220,14 @@ struct Tensor[dtype: DType](Copyable):
                 return self._binary_scalar[square[Self.dtype, ...]](rhs)
         return self._binary_scalar[pow[Self.dtype, ...]](rhs)
 
-    def sqrt(self) -> Self:
+    def sqrt(self) raises -> Self:
         """The square root of each element.
 
         Returns:
             A new tensor with the shape of `self`.
+
+        Raises:
+            An error for a non-contiguous input or a failed device operation.
         """
         comptime assert Self.dtype.is_floating_point(), "needs a float type"
         return self._binary_scalar[root[Self.dtype, ...]](Scalar[Self.dtype](0))

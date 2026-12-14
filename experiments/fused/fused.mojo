@@ -133,7 +133,7 @@ def adamw_step[
 # --- The cases. ------------------------------------------------------------
 
 
-def _uniform(n: Int, low: Float32, high: Float32) -> Tensor[F32]:
+def _uniform(n: Int, low: Float32, high: Float32) raises -> Tensor[F32]:
     """n random elements between low and high, on the CPU."""
     var t = Tensor[F32]([n])
     t.rand()

@@ -8,68 +8,94 @@ it showed: autograd, convolutions, CPU scaling and the GPU backend.
 
 Version 1.0 promises three things:
 
-- Five reference models train on the CPU and on the GPU within 5 % of PyTorch's time,
-  with less memory. They are the MLP and the CNN of the experiments, which do today, a
-  ResNet-style network, an LSTM and a small transformer language model.
-- No silent errors. A wrong shape, device or type raises an error. No operation reads
-  past a buffer or stops the process.
-- A stable API in Mojo and in Python, with semantic versioning from then on.
+- Five reference models train on CPU and GPU within 5 % of PyTorch`s time, with less
+  memory. The targets are the MLP, CNN, ResNet-style network, LSTM and small transformer.
+  Check the [measured results](performance/results.md) for each device and version.
+- Invalid shapes, devices and types produce recoverable errors before a write or launch.
+- Mojo and Python have stable public APIs with semantic versioning.
 
-The lists come from a comparison with the public API of PyTorch 2.9. It has 162 layer
-classes, 15 optimizers, 15 learning-rate schedules and about 600 tensor methods. Ember has
-11, 2, 0 and about 30. Version 1.0 needs about 45, 5, 6 and 60 of them. Every new operation
-runs on the CPU and the GPU, has a gradient test and gets a Python binding.
+| Version | Milestone |
+| ------- | --------- |
+| 0.4.0 | Safety and error handling |
+| 0.4.1 | Storage, strides and views |
+| 0.4.2 | Autograd reliability |
+| 0.4.3 | Reductions and broadcasting |
+| 0.4.4 | Mathematical primitives |
+| 0.5.0 | Stable training core |
+| 0.6 | Optimizers, losses and schedules |
+| 0.7 | Convolutional layers and ResNet |
+| 0.8 | Recurrent layers and LSTM |
+| 0.9 | Transformer language model |
+| 0.10 | Hardware coverage and performance |
+| 1.0 | Public API freeze |
 
-| Version | Theme | Trains |
-| ------- | ----- | ------ |
-| 0.4 | A safe core | |
-| 0.5 | Shapes and axes | |
-| 0.6 | Optimizers and losses | |
-| 0.7 | Layers for convolutional networks | A ResNet-style network |
-| 0.8 | Recurrent layers | An LSTM |
-| 0.9 | The transformer | A small language model |
-| 0.10 | Hardware and what surrounds training | All five, on more hardware |
-| 1.0 | The API is frozen | |
+### 0.4.0 — Safety and error handling
 
-### 0.4: a safe core
+1. Maintain the [operation inventory](operations.csv), including device, dtype, gradient, Python and
+   broadcasting support. Track validation separately from availability.
+2. Run native Mojo and Python correctness tests on pull requests. Include invalid
+   inputs, numerical gradients and comparisons with PyTorch 2.15 as coverage grows.
+3. Check elementwise operations first, then indexing, slicing, copies, reductions,
+   matrix products, layers, losses and optimizers. Validate shape, layout, device,
+   dtype, bounds and in-place restrictions before writes. Define scalar and empty
+   behavior. Reject unsupported cases explicitly until implemented.
+4. Propagate recoverable errors through Mojo and Python. Test that a failed call
+   leaves destinations unchanged and a subsequent valid call succeeds.
 
-- Elementwise operations check shapes and broadcast. Today `a + b` with two sizes reads
-  past the smaller tensor.
-- Every operation that a device does not support raises an error. Today some stop the
-  process.
-- `copy()`, `reshape()` and the elementwise operations work on strided views.
-- A value on the tape has `-`, `/`, negation, powers and operations with a number. Today
-  it has `+` and `*`.
-- The elementwise functions as methods: `exp`, `log`, `sqrt`, `abs`, `clamp`, `where` and
-  the comparisons. Each is a `map` formula.
-- Creation functions: `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like`.
+Keep checks at dispatch boundaries. Before release, run GPU correctness tests and
+compare affected paths on the RTX 5060 Ti against 0.3.9 with repeated warm timings.
+Investigate reproducible slowdowns. Run the full versioned suite for published results.
 
-### 0.5: shapes and axes
+The inventory covers exported operations in `ember.ops` and `ember.autograd` and
+public tensor operations, excluding metadata and unsafe pointer access. Device
+columns describe Mojo support across those interfaces. The dtype column gives the
+common test baseline. A validation suite names the negative tests for that operation.
+`pending` means the safety review is still open. Run `python test/check_operations.py`
+when adding an operation.
 
-Normalization layers, recurrent layers and attention all need these.
+### 0.4.1 — Storage, strides and views
 
-- With a gradient: indexing and slicing, `cat`, `stack`, `split`, `transpose` and
-  `permute`, `squeeze` and `unsqueeze`, `expand`.
-- Reductions along an axis, with `keepdim`: `sum`, `mean`, `max`, `min`, `var`, `std`,
-  `argmax`. Today `sum` and `mean` reduce the whole tensor.
-- Masks and lookups: `masked_fill`, `tril` and `triu`, `gather`, `index_select`,
-  `one_hot`, `topk`, `sort`.
-- Control of the gradient: `detach`, parameters that are frozen, a mode that records
-  nothing.
-- Boolean masks, int64 labels and casts between the types.
+Define offsets, aliasing and overlapping writes. Document when `view`, `reshape`,
+`contiguous`, `transpose`, `permute`, `squeeze` and `unsqueeze` share storage or copy.
+Support strided copies and elementwise reads.
+
+### 0.4.2 — Autograd reliability
+
+Define accumulation, tape reset and handle lifetime. Detect mutations of saved
+values. Implement gradients through views, `detach`, freezing and `no_grad`.
+Expose a numerical `gradcheck` and compare gradients with PyTorch.
+
+### 0.4.3 — Reductions and broadcasting
+
+Implement axis reductions with negative axes and `keepdim` for `sum`, `mean`, `max`,
+`min`, `var`, `std` and `argmax`. Use reduction to the input shape for gradients of
+`expand` and broadcast operations. Test singleton, missing and empty dimensions.
+
+### 0.4.4 — Mathematical primitives
+
+- Complete tape arithmetic with subtraction, division, negation, powers and scalars.
+  Add `exp`, `log`, `sqrt`, `abs`, `clamp`, comparisons, boolean masks and `where`.
+- Add `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like`, int64 labels and casts.
+- Support differentiable indexing, slicing, `cat`, `stack`, `split` and batched
+  matrix multiplication with gradients for both operands.
+- Extend lookups and masks with `masked_fill`, `tril`, `triu`, `gather`, `index_select`,
+  `one_hot`, `topk` and `sort`.
+
+### 0.5.0 — Stable training core
+
+Complete named parameters, buffers, device and dtype conversion, `train()` and
+`eval()`. Save and restore model, optimizer and random state. Test resumed training
+against uninterrupted steps. Verify Python coverage and CPU/GPU behavior for the
+core, including gradient tests for every differentiable operation.
 
 ### 0.6: optimizers and losses
 
 An optimizer that a user writes as formulas is as fast as a built-in one.
 
-- `map` writes several tensors from one loop or kernel, first in Mojo, then as a function
-  of `ember.compile` that returns several results. An AdamW step as three `map_` calls
-  takes 1.75 ms for 16.8 million parameters on the GPU. One kernel in PyTorch takes
-  1.28 ms.
+- Extend multi-output Mojo `map` to Python through `ember.compile`.
 - `SGD` with momentum and weight decay, `AdamW`, `RMSprop`, `Adagrad`.
 - Groups of parameters with their own learning rate, and gradient clipping by norm and
   by value.
-- The state of an optimizer can be saved.
 - Schedules: step, cosine, linear warm-up, one cycle, reduce on plateau, and a function
   of the user. The learning rate becomes an input of a captured step, which fixes it
   today.
@@ -80,8 +106,7 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
 ### 0.7: layers for convolutional networks
 
 - `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` and `Dropout`, with `train()` and `eval()`.
-- `Module`: buffers, for the running statistics, named parameters, moving a model to a
-  device, `ModuleList`, `ModuleDict`, `Identity`.
+- Add `ModuleList`, `ModuleDict` and `Identity`.
 - `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool1d`.
 - `Conv2d` with dilation and groups, and a fast path for strided convolutions.
 - `Conv1d`, `ConvTranspose2d`, `Upsample` (nearest and bilinear) and padding.
@@ -93,7 +118,7 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
 - `nn.RNN`, `nn.LSTM`, `nn.GRU` and their cells. The cell h = tanh(W x + U h + b) is
   `linear`, `add` and `tanh`. A parameter that is used at every time step already gets
   its gradients added up. The layer unrolls the cell over the time steps. The slice and
-  the concatenation of 0.5 take one step out of the input and join the hidden states.
+  the concatenation of 0.4.4 take one step out of the input and join the hidden states.
 - The update of an LSTM cell is one formula with two results, c and h: one kernel with
   the `map` of 0.6.
 - On the GPU, a captured step removes the launch cost of the unrolled steps when the
@@ -101,8 +126,6 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
 
 ### 0.9: the transformer
 
-- A matrix product of two values of the tape, batched over the heads, with both
-  gradients. `linear` multiplies a value by a weight only.
 - `softmax` and `log_softmax` along an axis, with an optional mask for causal attention,
   as one kernel for each pass.
 - `LayerNorm` as a kernel for each pass: the mean and the variance of each row.
@@ -114,11 +137,9 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
   A100-SXM4-80GB. Measure end-to-end training throughput and test additional
   data center GPUs. Evaluate AMD and Apple silicon separately
   where the backend or instruction set needs different kernels.
-- A file format for the state of a model and of an optimizer.
 - A batch iterator over arrays: shuffled, with or without the last partial batch, copied
   to the GPU.
 - The number of CPU threads as a setting, and the GPU memory in use as a number.
-- A public gradient check.
 - A benchmark suite that fails when a kernel gets slower, and the matrix products that
   are still more than 5 % behind cuBLAS.
 
@@ -163,14 +184,15 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 
 ## Known limits
 
-- Elementwise operators do not broadcast and do not check shapes.
+- Tensor arithmetic requires equal shapes for two tensors. Scalars are accepted
+  separately. Tape addition also accepts a bias row. Mojo callers of arithmetic
+  and activations must handle errors or propagate them with `raises`.
 - `copy()`, `reshape()` and the elementwise operators do not support strided views.
 - Only stride-1 convolutions that keep the image size use the fast im2col.
-- On the GPU, the elementwise operations, `sum`, `sum_rows`, max pooling, `matmul`,
-  `conv2d`, every operation of the tape, `cross_entropy`, SGD and Adam run. The others, such
-  as `gather_rows`, stop the process with a message. Only float types were tested. The
-  fast matrix and convolution kernels need 4-byte elements (float32): other types use the
-  slower kernel that stages tiles in registers.
+- `gather_rows` requires CPU tensors. Some other unsupported device operations
+  still stop the process. See the [operation inventory](operations.csv) for the
+  current safety review and [GPU tuning](performance/gpu-tuning.md) for precision
+  and device-specific paths.
 - A captured step fixes what its host code decided at the capture: the shapes, the learning
   rate, and which parameters get a gradient. A different batch size needs its own capture.
 - On the GPU, a float32 product on 128 x 128 tiles (1024 x 1024 and larger) is one sum per

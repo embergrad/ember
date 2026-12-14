@@ -9,7 +9,7 @@ from ember.tensor import Tensor
 from ember.kernels.cpu import activation
 
 
-def relu[dtype: DType](x: Tensor[dtype]) -> Tensor[dtype]:
+def relu[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
     """ReLU activation: max(0, x).
 
     Args:
@@ -20,6 +20,9 @@ def relu[dtype: DType](x: Tensor[dtype]) -> Tensor[dtype]:
 
     Returns:
         A new tensor with the same shape.
+
+    Raises:
+        An error for a non-contiguous input or a failed device operation.
     """
     return x._map[activation.relu[dtype, ...]]()
 
@@ -34,16 +37,14 @@ def relu_[dtype: DType](mut x: Tensor[dtype]) raises:
         dtype: The element type.
 
     Raises:
-        An error if `x` is not contiguous.
+        An error for a non-contiguous input or a failed device operation.
     """
-    if not x.is_contiguous():
-        raise Error("relu_: the tensor is not contiguous")
     x._map_inplace[activation.relu[dtype, ...]]()
 
 
 def relu_backward[
     dtype: DType
-](output: Tensor[dtype], grad_output: Tensor[dtype]) -> Tensor[dtype]:
+](output: Tensor[dtype], grad_output: Tensor[dtype]) raises -> Tensor[dtype]:
     """ReLU backward: pass the gradient through where the output is positive.
 
     Args:
@@ -55,11 +56,14 @@ def relu_backward[
 
     Returns:
         The gradient with respect to the input of `relu`.
+
+    Raises:
+        An error for incompatible shapes, layouts, devices or a failed launch.
     """
     return output._zip[activation.relu_grad[dtype, ...]](grad_output)
 
 
-def sigmoid[dtype: DType](x: Tensor[dtype]) -> Tensor[dtype]:
+def sigmoid[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
     """Sigmoid activation: 1 / (1 + exp(-x)).
 
     Args:
@@ -70,11 +74,14 @@ def sigmoid[dtype: DType](x: Tensor[dtype]) -> Tensor[dtype]:
 
     Returns:
         A new tensor with the same shape.
+
+    Raises:
+        An error for a non-contiguous input or a failed device operation.
     """
     return x._map[activation.sigmoid[dtype, ...]]()
 
 
-def tanh[dtype: DType](x: Tensor[dtype]) -> Tensor[dtype]:
+def tanh[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
     """Hyperbolic tangent activation.
 
     Args:
@@ -85,5 +92,8 @@ def tanh[dtype: DType](x: Tensor[dtype]) -> Tensor[dtype]:
 
     Returns:
         A new tensor with the same shape.
+
+    Raises:
+        An error for a non-contiguous input or a failed device operation.
     """
     return x._map[activation.tanh[dtype, ...]]()

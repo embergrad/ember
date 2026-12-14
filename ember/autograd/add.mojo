@@ -1,7 +1,6 @@
 """Addition on the tape, with a bias broadcast over rows."""
 
 from ember.autograd.tape import Tape, Value
-from ember.kernels.cpu.elementwise import add as add_fn, binary
 from ember.kernels.cpu.reduce import sum_rows
 from ember.ops.reduce import sum_rows as sum_rows_on_device
 from ember.ops.scale import add_rows
@@ -42,33 +41,11 @@ def add[
     """
     ref sa = tape[a].layout.shape
     ref sb = tape[b].layout.shape
-    if tape[a].device().is_gpu():
-        if sa == sb:
-            return tape.record(
-                "add", [a, b], tape[a] + tape[b], _add_backward[dtype]
-            )
-        if _is_row_broadcast(sa, sb):
-            return tape.record(
-                "add", [a, b], add_rows(tape[a], tape[b]), _add_backward[dtype]
-            )
-    var out = Tensor[dtype].uninitialized(sa)
     if sa == sb:
-        binary[add_fn[dtype, ...]](
-            out.unsafe_ptr(),
-            tape[a].unsafe_ptr(),
-            tape[b].unsafe_ptr(),
-            out.size,
+        return tape.record(
+            "add", [a, b], tape[a] + tape[b], _add_backward[dtype]
         )
-    elif _is_row_broadcast(sa, sb):
-        var cols = sa[1]
-        for i in range(sa[0]):
-            binary[add_fn[dtype, ...]](
-                out.unsafe_ptr().unsafe_offset(i * cols),
-                tape[a].unsafe_ptr().unsafe_offset(i * cols),
-                tape[b].unsafe_ptr(),
-                cols,
-            )
-    else:
+    if not _is_row_broadcast(sa, sb):
         raise Error(
             "add: shapes ",
             tape[a].layout,
@@ -76,7 +53,13 @@ def add[
             tape[b].layout,
             " are not equal, and the second is not a row of the first",
         )
-    return tape.record("add", [a, b], out^, _add_backward[dtype])
+    tape[a]._check_elementwise()
+    tape[b]._check_elementwise()
+    if tape[a].device() != tape[b].device():
+        raise Error("add: tensors on different devices")
+    return tape.record(
+        "add", [a, b], add_rows(tape[a], tape[b]), _add_backward[dtype]
+    )
 
 
 def _add_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:

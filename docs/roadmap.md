@@ -15,7 +15,8 @@ Version 1.0 promises three things:
 | Version | Milestone |
 | ------- | --------- |
 | 0.4.0 | Safety and error handling |
-| 0.4.1 | Storage, strides and views |
+| 0.4.1 | Direct mixed-precision gradient writes and GPU benchmark diagnostics |
+| Next, before autograd | Storage, strides and views (carried over from 0.4.1) |
 | 0.4.2 | Autograd reliability |
 | 0.4.3 | Reductions and broadcasting |
 | 0.4.4 | Mathematical primitives |
@@ -69,11 +70,24 @@ when adding an operation.
   range checked. GPU-resident labels keep the asynchronous kernel contract
   described below.
 
-### 0.4.1 — Storage, strides and views
+### 0.4.1 — Mixed-precision gradients and GPU benchmarks
 
-Define offsets, aliasing and overlapping writes. Document when `view`, `reshape`,
-`contiguous`, `transpose`, `permute`, `squeeze` and `unsqueeze` share storage or copy.
-Support strided copies and elementwise reads.
+The [release](https://github.com/nico-byte/ember/releases/tag/v0.4.1) converts
+the first mixed-precision gradient directly into the parameter gradient buffer.
+It also adds paired benchmark ratios and captured convolution weight-gradient timings.
+
+### Pending — Storage, strides and views
+
+This work was planned for 0.4.1 and remains open. Complete it before adding
+gradients through views. The release number is still open.
+
+1. Define storage offsets, ownership, aliasing and overlapping writes. Test
+   nested views, empty tensors and rejected writes on CPU and GPU.
+2. Document and test when `view`, `reshape` and `transpose` share storage or copy.
+   Add `contiguous`, `permute`, `squeeze` and `unsqueeze` with explicit storage
+   behavior. Cover the Mojo and Python interfaces.
+3. Extend rectangular slice support to general strided copies and elementwise
+   reads. Keep contiguous inputs on the existing fast paths.
 
 ### 0.4.2 — Autograd reliability
 

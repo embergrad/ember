@@ -12,6 +12,7 @@ from ember.ops.conv import (
     conv2d_weight_grad,
 )
 from ember.tensor._gpu import gpu_context
+from ember.tensor import capture
 
 comptime F = DType.float32
 comptime B = DType.bfloat16
@@ -72,6 +73,7 @@ def conv(
     op: Int,
     rounds: Int,
     reps: Int,
+    graph_mode: Bool,
 ) raises:
     var a = data[B]([b, c, h, h])
     var w = data[B]([o, c, k, k])
@@ -155,6 +157,31 @@ def conv(
                 " expected ",
                 total.cast[B](),
             )
+    if graph_mode:
+        if op != 2 or reps < 1:
+            raise Error("graph timing requires weight gradients and positive replays")
+
+        # Reuse the same destination. Each call overwrites the previous result.
+        comptime CALLS = 100
+
+        def block() raises {mut dw, imm x, imm dy, imm g}:
+            for _ in range(CALLS):
+                conv2d_weight_grad(dw, x, dy, g, accumulate=False)
+
+        var graph = capture(Device.gpu(), block)
+        print("wgrad-graph", CALLS)
+        for r in range(rounds + 1):
+            ctx.synchronize()
+            var start = perf_counter_ns()
+            for _ in range(reps):
+                graph.replay()
+            ctx.synchronize()
+            if r:
+                print(
+                    Float64(perf_counter_ns() - start)
+                    / Float64(1000 * reps * CALLS)
+                )
+        return
     for r in range(rounds + 1):
         ctx.synchronize()
         var start = perf_counter_ns()
@@ -191,7 +218,7 @@ def main() raises:
     seed(123)
     var rounds = Int(args[2])
     var reps = Int(args[3])
-    if args[1] == "conv":
+    if args[1] == "conv" or args[1] == "wgrad-graph":
         conv(
             Int(args[4]),
             Int(args[5]),
@@ -203,6 +230,7 @@ def main() raises:
             Int(args[11]),
             rounds,
             reps,
+            args[1] == "wgrad-graph",
         )
     elif args[1] == "bf16":
         matrix[B](

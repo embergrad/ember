@@ -114,6 +114,25 @@ uv run --no-sync mojo build -I . benchmarks/tuning/bench.mojo -o build/bench
 uv run --no-sync python benchmarks/tuning/compare.py build/baseline build/bench --export build/comparison.json
 ```
 
+The export also records each adjacent pair's candidate/baseline ratio
+using process medians, plus their geometric mean. If that mean and the
+pooled median ratio disagree, inspect the samples and repeat the run.
+The 5% check still uses the pooled medians.
+
+For noisy convolution weight gradients, build both revisions with the
+same current `bench.mojo` and run this additional diagnostic.
+
+```sh
+python benchmarks/tuning/compare.py build/baseline build/bench --mode wgrad-graph \
+    --rounds 3 --export build/wgrad-graph.json
+```
+
+Each replay overwrites one gradient buffer 100 times. The benchmark warms
+up with ten replays, then times 30 samples of ten replays each. It reports
+synchronized microseconds per operation, including graph launch overhead.
+Compare this with ordinary timings to assess sensitivity to host dispatch.
+Keep this export separate from the full 18-case suite.
+
 To isolate the stride-2 forward case from the table, run the following.
 
 ```sh

@@ -86,6 +86,26 @@ class ProfileTests(unittest.TestCase):
         result = compare.compare("sample", 2, sample)
         self.assertEqual(order, [0, 1, 1, 0] * 2)
         self.assertEqual(result["ratio"], 0.95)
+        self.assertEqual(result["paired_ratios"], [0.95] * 4)
+
+    def test_pair_ratios_keep_candidate_second_in_reverse_order(self):
+        batches = iter([[10], [20], [30], [60]])
+        row = compare.compare("sample", 1, lambda *_: next(batches))
+        self.assertEqual(row["paired_ratios"], [2, 0.5])
+        self.assertEqual(row["paired_geomean"], 1)
+
+    @patch("compare.subprocess.check_output")
+    def test_graph_samples(self, command):
+        case = compare.WGRAD_CASES[-1]
+        command.return_value = "wgrad-graph 100\n" + "9.5\n" * 30
+        self.assertEqual(compare.graph_samples("bench", {}, case), [9.5] * 30)
+        self.assertEqual(command.call_args.args[0][1:4], ["wgrad-graph", "30", "10"])
+        for output in ("2\n" * 30, "wgrad-graph 100\n" + "nan\n" * 30):
+            command.return_value = output
+            with self.assertRaises(ValueError):
+                compare.graph_samples("bench", {}, case)
+        with self.assertRaises(ValueError):
+            compare.graph_samples("bench", {}, "conv 64 32 14 64 5 1 2 0")
 
     def test_gate(self):
         self.assertTrue(tune.qualifies([0.85, 0.99]))

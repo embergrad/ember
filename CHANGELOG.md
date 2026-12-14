@@ -2,6 +2,14 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.4.2](https://github.com/nico-byte/ember/releases/tag/v0.4.2) - 2026-12-14
+
+- Support shared tensor views, strided copies and Python layout APIs ([faf4592](https://github.com/nico-byte/ember/commit/faf4592a75db8b59ac872bd208d5a47f5c137220))
+- Track storage offsets and support safe rectangular tensor copies ([7e89f21](https://github.com/nico-byte/ember/commit/7e89f2131be559c245771f6f54d217c9287c5ff9))
+- Publish ten-epoch RTX 5060 Ti results for Ember 0.4.1 and PyTorch 2.15 ([e0556b9](https://github.com/nico-byte/ember/commit/e0556b9e170f190c1e73114cf2f92595e4d06495))
+- Track unfinished storage and view work ahead of autograd ([b28c365](https://github.com/nico-byte/ember/commit/b28c36534aff1db76f1ffb7cb69e016b10199214))
+- Register verified Ember 0.4.1 artifacts for GPU benchmarks ([8c5d42d](https://github.com/nico-byte/ember/commit/8c5d42d1212987ce17dfc109f3619baaca85a5dd))
+
 ## [0.4.1](https://github.com/nico-byte/ember/releases/tag/v0.4.1) - 2026-12-14
 
 - Separate captured convolution gradient timings and report paired ratios ([4b369ce](https://github.com/nico-byte/ember/commit/4b369ce348f772ffd65678201001f2f0e710e11e))

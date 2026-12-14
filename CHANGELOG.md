@@ -4,6 +4,7 @@ All changes to Ember, by version. `scripts/release.py` writes this file from the
 
 ## [0.4.2](https://github.com/nico-byte/ember/releases/tag/v0.4.2) - 2026-12-14
 
+- Generate compiled Python formulas with the new map input helpers ([94935a2](https://github.com/nico-byte/ember/commit/94935a227e9d9d44e874ec2a245858fd7e30a1cc))
 - Support shared tensor views, strided copies and Python layout APIs ([faf4592](https://github.com/nico-byte/ember/commit/faf4592a75db8b59ac872bd208d5a47f5c137220))
 - Track storage offsets and support safe rectangular tensor copies ([7e89f21](https://github.com/nico-byte/ember/commit/7e89f2131be559c245771f6f54d217c9287c5ff9))
 - Publish ten-epoch RTX 5060 Ti results for Ember 0.4.1 and PyTorch 2.15 ([e0556b9](https://github.com/nico-byte/ember/commit/e0556b9e170f190c1e73114cf2f92595e4d06495))

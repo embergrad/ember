@@ -1,8 +1,7 @@
 # Benchmark results
 
 Choose a GPU and a software pair to see training throughput, accuracy and
-memory. Each report covers one machine. GPU profiles describe kernel
-selection and have a separate [measurement history](results/profiles.md).
+memory. Each report covers one machine. [GPU profiles](gpu-tuning.md) describe kernel selection.
 
 ## GPU training
 
@@ -24,6 +23,7 @@ without modifying the report.
 
 ```bash
 make benchmark-verify SECTION=training RESULTS=docs/performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132
+make benchmark-verify RESULTS=docs/performance/results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132
 ```
 
 Start with the model and precision you intend to use. The primary metric is
@@ -45,14 +45,10 @@ Reviewed [GPU contributions](gpu-contributions.md) can appear here while
 a release rerun is pending. Each entry must identify the measured commit,
 base version and any required patch.
 
-## Historical measurements
+## Publication criteria
 
-These tests used different workloads and timing methods. Where the original
-records lack a build ID, the measurements remain historical.
-
-| Question | Evidence |
-| --- | --- |
-| How did CPU training compare? | [Ryzen 7 9850X3D, Ember 0.2.1 and PyTorch 2.15](results/cpu.md) |
-| What did Python overhead cost? | [Python calls, formulas and runtime threads](results/python.md) |
-| How fast were individual operations? | [CPU matrix products](benchmarks.md), [GPU kernels](gpu-speed.md) and [fused formulas](../experiments/fused.md) |
-| What changed with a device profile? | [RTX 5060 Ti and A100 BF16 kernels](results/profiles.md) |
+Publish comparisons from a reproducible suite run. Record the Ember release
+or reviewed commit, PyTorch build, suite version, GPU, driver, CUDA version,
+workloads, precisions, execution modes and timing protocol. Keep the raw
+measurements alongside the report. Link to the report from guides and
+READMEs so each speed comparison stays tied to its evidence.

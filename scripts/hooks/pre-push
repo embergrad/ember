@@ -6,7 +6,7 @@
 # - A release tag v<version> must match the version in pyproject.toml of the
 #   tagged commit, else the release workflow rejects it after the push.
 # - python/bindings.toml must agree with the Mojo API and ember.__all__
-#   (docs/gen_bindings.py --check-only), else the docs build fails. This runs
+#   (scripts/docs/gen_bindings.py --check-only), else the docs build fails. This runs
 #   when the push changes the library, the Python package or the bindings
 #   file, and needs Mojo; without Mojo it warns and lets the push go.
 set -u
@@ -15,7 +15,7 @@ root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
 
 zero=0000000000000000000000000000000000000000
-watched=(ember python/ember python/bindings.toml docs/gen_bindings.py)
+watched=(ember python/ember python/bindings.toml scripts/docs)
 failed=0
 to_check=()
 
@@ -44,7 +44,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
                 "$python" -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')
             if [ "v$version" != "$tag" ]; then
                 red "pre-push: the tag $tag does not match the version $version in pyproject.toml."
-                red "          Make releases with ./version.sh, which sets both."
+                red "          Make releases with make release, which sets both."
                 failed=1
             fi
         fi
@@ -99,7 +99,12 @@ if [ "${#to_check[@]}" -gt 0 ]; then
                 failed=1
                 continue
             fi
-            if (cd "$dir" && "$python" docs/gen_bindings.py "$tmp/ember.json" --check-only); then
+            checker=scripts/docs/gen_bindings.py
+            # Older release commits predate the scripts/docs directory.
+            if [ ! -f "$dir/$checker" ]; then
+                checker=docs/gen_bindings.py
+            fi
+            if (cd "$dir" && "$python" "$checker" "$tmp/ember.json" --check-only); then
                 note "the Python bindings of ${sha:0:7} are consistent."
             else
                 red "pre-push: python/bindings.toml does not match the code in ${sha:0:7}."

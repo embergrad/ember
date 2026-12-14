@@ -1,18 +1,20 @@
 # Testing
 
-The tests compare Ember with PyTorch and NumPy. They are in `test/`, one file for each
+The tests compare Ember with PyTorch and NumPy. They are in `test/mojo/`, one file for each
 area:
 
 | File                     | What it checks                                                          |
 | ------------------------ | ----------------------------------------------------------------------- |
-| `test/matmul_test.mojo`  | `matmul` for all shape rules, `matmul_nt`, errors for bad shapes.       |
-| `test/nn_test.mojo`      | `Linear`, `relu`, `cross_entropy` and an MLP against `torch.autograd`.  |
-| `test/bfloat16_test.mojo` | bfloat16 products, tape operations and optimizers against float32.     |
+| `test/mojo/matmul_test.mojo`  | `matmul` for all shape rules, `matmul_nt`, errors for bad shapes.       |
+| `test/mojo/nn_test.mojo`      | `Linear`, `relu`, `cross_entropy` and an MLP against `torch.autograd`.  |
+| `test/mojo/bfloat16_test.mojo` | bfloat16 products, tape operations and optimizers against float32.     |
 
-Run all tests:
+Run each suite from the repository root.
 
 ```sh
-make test
+make test             # native Mojo suites
+make test-python      # installed wheel
+make test-benchmarks  # suite inventory, reports, submissions and tuning
 ```
 
 ## How a test file works
@@ -33,7 +35,7 @@ The nn tests calculate the same values with PyTorch through Mojo's Python intero
 2. Call it from the `..._test()` function at the end of the file.
 3. Run `make test`.
 
-For a new area, make a new `<area>_test.mojo` with a `<area>_test() raises` function.
+For a new area, make a new `test/mojo/<area>_test.mojo` with a `<area>_test() raises` function.
 `run.py` finds it.
 
 Use shapes that are not multiples of the tile size, for example 67 x 129 x 300. Most errors

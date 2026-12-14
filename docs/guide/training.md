@@ -1,14 +1,18 @@
 # Training a network
 
 This page builds a 784-128-10 multilayer perceptron and trains it with SGD. The code comes
-from [`docs/snippets/training.mojo`](https://github.com/nico-byte/ember/blob/master/docs/snippets/training.mojo).
+from [`examples/training.mojo`](https://github.com/nico-byte/ember/blob/master/examples/training.mojo).
 The version that trains on real data is
 [`experiments/mnist/train.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train.mojo).
 
 ## The model
 
+Use `import ember.nn.functional as F` for operations that take a tape and
+explicit inputs. The [Python API](../getting-started/python.md) uses the same
+names and infers the tape from its inputs.
+
 ```mojo
---8<-- "docs/snippets/training.mojo:model"
+--8<-- "examples/training.mojo:model"
 ```
 
 `Linear[F32](784, 128)` makes a weight of shape [128, 784] with Xavier-uniform values, and a
@@ -43,7 +47,7 @@ The tape records each operation of the forward pass. `tape.backward(loss)` then 
 backward functions in reverse order:
 
 ```mojo
---8<-- "docs/snippets/training.mojo:step"
+--8<-- "examples/training.mojo:step"
 ```
 
 The steps of `train_step`:
@@ -87,11 +91,11 @@ the memory of the parameters.
 ## On the GPU
 
 Create the layers on the GPU and move each batch there. Everything else stays the same:
-[`docs/snippets/training_gpu.mojo`](https://github.com/nico-byte/ember/blob/master/docs/snippets/training_gpu.mojo)
+[`examples/training_gpu.mojo`](https://github.com/nico-byte/ember/blob/master/examples/training_gpu.mojo)
 trains the MLP above on the GPU.
 
 ```mojo
---8<-- "docs/snippets/training_gpu.mojo:model"
+--8<-- "examples/training_gpu.mojo:model"
 ```
 
 The weights are drawn on the CPU and copied, so a model starts from the same weights on both
@@ -99,7 +103,7 @@ devices. On the GPU, `cross_entropy` takes the labels as an `int32` tensor on th
 A `List[Int]` works too, but Ember copies it to the GPU at each step.
 
 ```mojo
---8<-- "docs/snippets/training_gpu.mojo:eager"
+--8<-- "examples/training_gpu.mojo:eager"
 ```
 
 ### Capturing the step
@@ -110,7 +114,7 @@ host code of a step once and records its GPU work without running it. Each `repl
 runs all of it with one call:
 
 ```mojo
---8<-- "docs/snippets/training_gpu.mojo:capture"
+--8<-- "examples/training_gpu.mojo:capture"
 ```
 
 A replay repeats the GPU work of the recorded step, on the same memory. Not the host code:
@@ -132,23 +136,22 @@ and [training results](../performance/results.md) for throughput and accuracy.
 A `Tape[DType.bfloat16]` computes the step in bfloat16 while the model and the optimizer stay
 float32, as `torch.autocast` does. Add each float32 parameter with `param_cast` instead of
 a call of the layer, and cast the input. The `__call__` of a layer takes a tape of the layer's
-type, so write the network with the functions of `ember.autograd`:
+type, so write the network with the functions of `ember.nn.functional`:
 
 ```mojo
 var tape = Tape[DType.bfloat16]()
 var x = tape.input(batch.cast[DType.bfloat16]())
 var w = tape.param_cast(ParamRef(layer.weight))
 var b = tape.param_cast(ParamRef(layer.bias))
-var logits = ag.linear(tape, x, w, b)
-var loss = ag.cross_entropy(tape, logits, labels)
+var logits = F.linear(tape, x, w, b)
+var loss = F.cross_entropy(tape, logits, labels)
 tape.backward(loss)  # writes float32 gradients into layer.weight and layer.bias
 opt.step()  # an SGD[DType.float32] or Adam[DType.float32]
 ```
 
-Rounded to 8 bits of mantissa, the losses follow float32 to about 1%. Matrix products run on the
-bfloat16 tensor cores, and so do convolutions with a kernel 3 columns wide and stride 1.
-[Mixed-precision
-training](../performance/gpu-training.md#mixed-precision-training) has the speed.
+See [mixed-precision training](../performance/gpu-training.md#mixed-precision-training)
+for accumulation and rounding rules. The [benchmark reports](../performance/results.md)
+compare training throughput and accuracy at each precision.
 
 ## The training loop
 

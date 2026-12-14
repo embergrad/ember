@@ -66,11 +66,11 @@ therefore reads and writes memory once per operation: GELU in its tanh form,
 into one kernel on a GPU. It reads each input once and writes the result once.
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:formula"
+--8<-- "examples/quickstart.mojo:formula"
 ```
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:map"
+--8<-- "examples/quickstart.mojo:map"
 ```
 
 See the [kernel measurements](../performance/gpu-elementwise.md#map) for the effect of fusion.
@@ -113,11 +113,11 @@ reads the shared inputs again for each pass. A formula that returns a tuple give
 all the results at once:
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:formula2"
+--8<-- "examples/quickstart.mojo:formula2"
 ```
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:map2"
+--8<-- "examples/quickstart.mojo:map2"
 ```
 
 `map_` writes the first result into its first tensor, the second into its second, and so
@@ -129,17 +129,16 @@ new velocity `v2`, and a result can also use the old elements of every output.
 tensors, one for each result:
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:map2new"
+--8<-- "examples/quickstart.mojo:map2new"
 ```
 
 A formula has at most four results. An AMSGrad step has four: the parameter, two averages
 and the largest second average.
 
-This is how to write your own optimizer at the speed of a built-in one. An Adam step as
-one formula takes the same time as `Adam.step()`: see
+An Adam step can update the parameter and both moments in one formula. See
 [Several outputs](../performance/gpu-elementwise.md#several-outputs).
 
-The [fused formulas experiment](../experiments/fused.md) times eight formulas, from
+The [fused formulas experiment](../experiments/fused.md) times nine formulas, from
 activations to an AdamW step, against PyTorch and `torch.compile`.
 
 ## Shapes
@@ -182,4 +181,4 @@ Python package uses it to run the matmul
 on NumPy arrays without copies.
 
 To get data out, the tests copy the memory into a NumPy array. See `_to_numpy` in
-[`test/nn_test.mojo`](https://github.com/nico-byte/ember/blob/master/test/nn_test.mojo).
+[`test/mojo/nn_test.mojo`](https://github.com/nico-byte/ember/blob/master/test/mojo/nn_test.mojo).

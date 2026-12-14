@@ -22,10 +22,10 @@ Run `make hooks` once per clone. It points Git at `scripts/hooks`, and from then
 `git push` checks two things first:
 
 - **Release tags.** A tag `v<version>` must match the version in `pyproject.toml` of the
-  tagged commit. `./version.sh` sets both, so this only catches a tag made by hand.
+  tagged commit. `make release` sets both, so this only catches a tag made by hand.
 - **Python bindings.** When the push changes `ember/`, `python/ember/` or
   `python/bindings.toml`, the hook runs `mojo doc` and
-  `docs/gen_bindings.py --check-only` on the pushed commit. A `bound` entry that
+  `scripts/docs/gen_bindings.py --check-only` on the pushed commit. A `bound` entry that
   `ember.__all__` lacks, an entry for a Mojo name that does not exist, or a Python
   export without an entry stops the push. A Python name with no Mojo counterpart needs a
   `[python_only.<name>]` table with a `note` that gives the reason. The docs build would fail on the same
@@ -76,13 +76,13 @@ uv run mojo doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
 ```
 
 The Python package follows the same rule. Each exported name of `python/ember` and each
-public method needs a docstring, or `docs/gen_python_api.py --check` stops the build. A method
+public method needs a docstring, or `scripts/docs/gen_python_api.py --check` stops the build. A method
 that overrides a documented method of its base class, such as `forward`, needs none.
 
 ## Code in the guides
 
-Code examples in the guides come from files in `docs/snippets/`, with
-`--8<-- "docs/snippets/file.mojo:section"`. The documentation build compiles and runs each
+Code examples in the guides come from files in `examples/`, with
+`--8<-- "examples/file.mojo:section"`. The documentation build compiles and runs each
 file. Thus an example that does not compile stops the build. Mark a section in the file with
 `# --8<-- [start:section]` and `# --8<-- [end:section]`.
 
@@ -117,14 +117,14 @@ publishes the wheel to PyPI.
 
 ## Releases
 
-`./version.sh` makes a release commit and a tag. It does not push.
+`make release` makes a release commit and a tag. It does not push.
 
 ```sh
-./version.sh
+make release
 git push --atomic origin master v0.3.0
 ```
 
-`./version.sh` shows all releases, newest first, with their dates and commit counts, and
+`make release` shows all releases, newest first, with their dates and commit counts, and
 the commits since the last release. It suggests the next patch, minor and major versions.
 Type a version, for example `0.3.0`, or the name of a suggestion, for example `minor`. The
 script shows the release notes and asks for a confirmation. After `y`, it makes the commit
@@ -180,12 +180,12 @@ or explain why the operation needs no separate measurement in the PR.
 Keep existing IDs stable. Extend the appropriate model, formula or kernel
 case list and add a coverage test for the expected output.
 
-Update `SUITE_VERSION` in `experiments/tuning/cases.py` independently of
+Update `SUITE_VERSION` in `benchmarks/tuning/cases.py` independently of
 the package version. Increment the minor version for new cases. For changes
 to timing, precision or workload semantics, use a major version and new IDs
 for the affected measurements. Keep older results tied to their original
 suite and runner revision. Run `make benchmark-list` and
-`python -m unittest discover -s experiments -p test_benchmark_suite.py`
+`make test-benchmarks`
 before submitting.
 
 If a new GPU needs a kernel patch, follow

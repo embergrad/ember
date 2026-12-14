@@ -4,11 +4,11 @@ optimizers, on float32 NumPy arrays.
 The Mojo objects live in `_ext`; the classes here give them a Python shape:
 
     >>> import numpy as np, ember
-    >>> model = ember.Sequential(ember.Linear(784, 128), ember.ReLU(), ember.Linear(128, 10))
-    >>> opt = ember.Adam(model.parameters(), lr=1e-3)
-    >>> tape = ember.Tape()
+    >>> model = ember.nn.Sequential(ember.nn.Linear(784, 128), ember.nn.ReLU(), ember.nn.Linear(128, 10))
+    >>> opt = ember.optim.Adam(model.parameters(), lr=1e-3)
+    >>> tape = ember.autograd.Tape()
     >>> x = tape.input(images)               # float32 [batch, 784]
-    >>> loss = ember.cross_entropy(model(x), labels)
+    >>> loss = ember.nn.functional.cross_entropy(model(x), labels)
     >>> tape.backward(loss)
     >>> opt.step(); opt.zero_grad(); tape.reset()
 
@@ -18,13 +18,13 @@ On a GPU, create the layers with `device="gpu"` and put the batches in
 `ember.Tensor`s there. `ember.capture` records a whole step once, and
 `replay()` runs it again without Python:
 
-    >>> model = ember.Sequential(ember.Linear(784, 128, device="gpu"), ...)
+    >>> model = ember.nn.Sequential(ember.nn.Linear(784, 128, device="gpu"), ...)
     >>> x = ember.Tensor.zeros((64, 784), device="gpu")
     >>> y = ember.Tensor.zeros((64,), dtype="int32", device="gpu")
     >>> loss = ember.Tensor.zeros((), device="gpu")
     >>> def step():
     ...     opt.zero_grad()
-    ...     l = ember.cross_entropy(model(tape.input(x)), y)
+    ...     l = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
     ...     tape.backward(l); opt.step(); loss.copy_from(l); tape.reset()
     >>> graph = ember.capture(step)
     >>> x.copy_from(images); y.copy_from(labels); graph.replay()
@@ -34,6 +34,7 @@ On a GPU, create the layers with `device="gpu"` and put the batches in
 from __future__ import annotations
 
 import ctypes
+import math
 import threading
 from collections.abc import Iterable, Sequence
 
@@ -41,41 +42,6 @@ import numpy as np
 
 from . import _ext
 from ._compile import _Sym
-
-__all__ = [
-    "SGD",
-    "Adam",
-    "Conv2d",
-    "Flatten",
-    "Linear",
-    "MaxPool2d",
-    "Module",
-    "Parameter",
-    "ReLU",
-    "Sequential",
-    "Sigmoid",
-    "StepGraph",
-    "Tanh",
-    "Tape",
-    "Tensor",
-    "Value",
-    "capture",
-    "conv2d",
-    "cross_entropy",
-    "get_float32_matmul_precision",
-    "gpu_count",
-    "linear",
-    "max_pool2d",
-    "mse",
-    "relu",
-    "relu_",
-    "run",
-    "seed",
-    "set_float32_matmul_precision",
-    "sigmoid",
-    "tanh",
-]
-
 
 def _f32(x) -> np.ndarray:
     if isinstance(x, Tensor):
@@ -127,9 +93,12 @@ class Tensor:
     without a copy.
     """
 
-    __slots__ = ("_t",)
+    __slots__ = ("_t", "_shape", "_dtype")
 
     def __init__(self, data, device: str = "cpu") -> None:
+        # A tensor can change its contents in place, but never its metadata.
+        self._shape = None
+        self._dtype = None
         if isinstance(data, _ext.Tensor):
             self._t = data
             return
@@ -148,12 +117,16 @@ class Tensor:
     @property
     def shape(self) -> tuple:
         """The size of each dimension."""
-        return tuple(self._t.shape())
+        if self._shape is None:
+            self._shape = tuple(self._t.shape())
+        return self._shape
 
     @property
     def dtype(self) -> str:
         """The element type: "float32" or "int32"."""
-        return str(self._t.dtype())
+        if self._dtype is None:
+            self._dtype = str(self._t.dtype())
+        return self._dtype
 
     @property
     def device(self) -> str:
@@ -166,7 +139,7 @@ class Tensor:
 
     def item(self) -> float:
         """The value of a one-element tensor, e.g. a loss."""
-        if int(np.prod(self.shape)) != 1:
+        if math.prod(self.shape) != 1:
             raise ValueError(f"item() needs one element, the shape is {self.shape}")
         return self._t.item()
 
@@ -253,11 +226,9 @@ def run(fn, *args, **kwargs):
     return its result.
 
     Give it the function that holds your training loop: `ember.run(train)`.
-    On the CPU, a kernel starts its threads faster from a thread of the
-    runtime than from the thread that runs Python: a parallel region costs
-    2 to 5 µs there, not 12 to 26 µs. The gain grows with the number of
-    calls into Ember that use threads. Small models and GPU work are
-    unlikely to benefit.
+    On the CPU this can reduce the overhead of starting parallel regions.
+    The gain depends on how often the loop dispatches parallel work.
+    Small models and GPU work are unlikely to benefit.
 
     `fn` runs on another thread while the caller waits. An error that `fn`
     raises comes back to the caller. Ctrl-C requests an interrupt in
@@ -402,7 +373,7 @@ class Tape:
     def _check(self, *values: Value) -> None:
         for v in values:
             if not isinstance(v, Value):
-                raise TypeError(f"expected an ember.Value, got {type(v).__name__}")
+                raise TypeError(f"expected an ember.autograd.Value, got {type(v).__name__}")
             if v._tape is not self:
                 raise ValueError("the values are on different tapes")
             if v._step != self._step:
@@ -553,6 +524,7 @@ def tanh(x):
 
 def _as_value(tape: Tape, p) -> Value:
     if isinstance(p, Value):
+        tape._check(p)
         return p
     if isinstance(p, Parameter):
         return tape.param(p)
@@ -576,9 +548,10 @@ def linear(x, weight, bias=None):
     w = weight.numpy() if isinstance(weight, Parameter) else weight
     y = matmul_nt(_f32(x), _f32(w))
     if bias is not None:
-        y += (bias.numpy() if isinstance(bias, Parameter) else _f32(bias)).reshape(
-            1, -1
-        )
+        b = bias.numpy() if isinstance(bias, Parameter) else _f32(bias)
+        if b.shape not in ((y.shape[1],), (1, y.shape[1])):
+            raise ValueError("linear bias must have one entry per output feature")
+        y += b
     return y
 
 
@@ -600,6 +573,8 @@ def conv2d(x, weight, bias=None, stride: int = 1, padding: int = 0):
 def max_pool2d(x, kernel: int, stride: int | None = None):
     """Max pooling of NCHW images over square windows, without padding.
     `stride` defaults to `kernel`."""
+    if kernel <= 0 or (stride is not None and stride <= 0):
+        raise ValueError("max_pool2d requires positive kernel and stride")
     s = kernel if stride is None else stride
     if isinstance(x, Value):
         x._tape._check(x)
@@ -619,7 +594,10 @@ def cross_entropy(logits, labels):
         logits._tape._check(logits)
         t = logits._tape
         return Value(t, t._tape.cross_entropy_tensor(logits._id, labels._t))
-    labels = np.ascontiguousarray(labels, dtype=np.int64).reshape(-1)
+    labels = np.asarray(labels)
+    if labels.ndim != 1 or labels.dtype.kind not in "iu":
+        raise ValueError("cross_entropy requires a vector of integer labels")
+    labels = np.ascontiguousarray(labels, dtype=np.int64)
     if isinstance(logits, Value):
         logits._tape._check(logits)
         t = logits._tape
@@ -628,7 +606,7 @@ def cross_entropy(logits, labels):
     return t._tape.item(t._tape.cross_entropy(t._tape.input(_f32(logits), ""), labels))
 
 
-def mse(prediction, target):
+def mse_loss(prediction, target):
     """The mean squared error. On a Value, `target` may be an array or a
     Value; on arrays it returns a float."""
     if isinstance(prediction, Value):
@@ -637,7 +615,10 @@ def mse(prediction, target):
                 target = Tensor(np.asarray(target, np.float32), prediction.device)
             target = prediction._tape.input(target)
         return prediction._op2("mse", target)
-    d = _f32(prediction) - _f32(target)
+    p, t = _f32(prediction), _f32(target)
+    if p.shape != t.shape or not p.size:
+        raise ValueError("mse_loss requires matching, non-empty shapes")
+    d = p - t
     return float(np.mean(d * d))
 
 
@@ -778,6 +759,8 @@ class Conv2d(Module):
         bias: bool = True,
         device: str = "cpu",
     ) -> None:
+        if stride <= 0 or padding < 0:
+            raise ValueError("Conv2d requires positive stride and non-negative padding")
         w, b = _ext.conv2d_parameters(
             in_channels, out_channels, kernel_size, bias, _device(device)
         )
@@ -840,6 +823,8 @@ class MaxPool2d(Module):
     `torch.nn.MaxPool2d`. `stride` defaults to `kernel_size`."""
 
     def __init__(self, kernel_size: int, stride: int | None = None) -> None:
+        if kernel_size <= 0 or (stride is not None and stride <= 0):
+            raise ValueError("MaxPool2d requires positive kernel size and stride")
         self.kernel_size = kernel_size
         self.stride = stride
 
@@ -961,7 +946,7 @@ def _params(params: Iterable[Parameter]) -> list:
         raise ValueError("the optimizer got no parameters")
     for p in params:
         if not isinstance(p, Parameter):
-            raise TypeError(f"expected ember.Parameter, got {type(p).__name__}")
+            raise TypeError(f"expected ember.nn.Parameter, got {type(p).__name__}")
     return [p._p for p in params]
 
 

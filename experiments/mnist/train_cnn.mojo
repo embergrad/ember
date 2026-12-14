@@ -64,7 +64,7 @@ struct CNN(Module):
     var fc1: Linear[F32]
     var fc2: Linear[F32]
 
-    def __init__(out self):
+    def __init__(out self) raises:
         self.conv1 = Conv2d[F32](1, 32, 3, padding=1, name="conv1")
         self.conv2 = Conv2d[F32](32, 64, 3, padding=1, name="conv2")
         self.fc1 = Linear[F32](64 * 7 * 7, 128, name="fc1")

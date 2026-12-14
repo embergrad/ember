@@ -1,16 +1,10 @@
 # Matrix product on the GPU
 
-> **Historical measurements.** Timings on this page apply to the experiments described here.
-> See [versioned training results](results.md) for comparisons by GPU and build.
-
 `gemm[A, B, C]` computes C = A B (or C += A B) for a batch of products. `A` and `B` are operand
 types. They say where element (row, k) of each matrix is. Thus one kernel serves plain matrices,
 transposed ones and the gathers of a convolution. `C` says how to write a result. For plain
 matrices the operand is `Strided`: offsets from two strides, with k either contiguous
 (`K_CONTIGUOUS`) or not.
-
-The numbers on this page are from the machine and the software that the
-[overview](gpu-kernels.md) names.
 
 ## The pipeline
 
@@ -43,7 +37,7 @@ of a whole tile costs about one instruction per copy.
 
 Each thread accumulates its results (8 x 16 for the largest tiles) in a nested `Array` of
 scalars. Both alternatives cost time. One flat `Array` of 128 scalars stayed in local memory
-(2368 spills, 15 times slower). One long SIMD vector made LLVM swap register halves at every
+(register spills). One long SIMD vector made LLVM swap register halves at every
 turn of the loop (30 to 64 moves per tile).
 
 ## Tile sizes and split K
@@ -68,16 +62,10 @@ takes one of two forms:
 
 Both give the same result at every run.
 
-`_choose_async` picks the tile and the split by rules taken from two sweeps, measured in cycles.
-The first sweep had 17 tiles times 1 to 16 splits on 24 shapes. The shapes were the squares and
-long K below, and the linear layers of the MNIST models at batch 64 and 256, forward and
-backward. The second sweep had 6 tiles in 1 to 16 slices on 27 shapes with K from 1024 to 16384.
-The rules:
+`_choose_async` uses the output shape and reduction length to select the tile and split.
 
 1. 128 x 128 tiles if they give each multiprocessor two blocks, or one block when K is at
-   least 512. Larger tiles read A and B less often, but only pay when K is long. On a
-   [256 x 3136] product with K = 128 they took 19% longer than 64 x 64. They never run in
-   slices.
+   least 512. Larger tiles read A and B less often. They never run in slices.
 2. With at most 32 rows, 32 x 64 tiles if they fill the GPU. From K = 4096 they run in 2 ordered
    slices.
 3. `TILE_64`, then `SMALL`, the first that gives each multiprocessor a block without
@@ -91,22 +79,10 @@ The rules:
       more than a quarter beyond C, this applies from K = 4096 only. With fewer tiles, partial
       products on `SPLIT_64`.
 4. Otherwise, with K below 192, `SMALL` without a split. The sums of a split need a second
-   kernel, about 2 µs, which costs more than it saves. With longer K, `SMALL` with K split for
+   kernel to combine their results. With longer K, use `SMALL` with K split for
    about 1.8 blocks per multiprocessor, in chunks of at least 64.
 5. If those chunks would be longer than 1024, `SPLIT_64` for K up to 16384, and `MEDIUM`
    beyond, split for one block per multiprocessor.
-
-The earlier rule took the tile that wastes the least area among those whose blocks, split, fill
-the GPU. It was tuned on the squares, one linear layer and long K, and picked badly for the
-other layers of a training step. For a [256 x 128] product with K = 784 it picked 128 x 128
-tiles split 24 times (72,400 cycles, against 40,700 for cuBLAS). For its weight gradient it
-picked 8 splits of K = 256 (73,400 against 24,600). On the 24 shapes the rules pick a tile and
-split at most 6% slower than the best of the sweep. Every shape is now at most 3.7% slower than
-cuBLAS with cold caches and 2.6% with warm caches.
-
-The [sweep over 50 square sizes](benchmarks.md#matrix-product-on-the-gpu) shows a limit of the
-float32 kernel, for rows that are not a multiple of 4 elements long. Ember is then 2 to 25%
-slower than cuBLAS at most sizes from 1432. At smaller sizes it is up to 36% slower.
 
 Elements that are not 4 bytes wide, and operands that cannot copy whole tiles, use the older
 kernel, `_gemm_kernel`. It stages the next tile in registers (the `STAGED_*` tiles).
@@ -119,11 +95,8 @@ much as sums of 512 terms added afterwards.
 
 For one matrix product where the 64 × 64 tile fills the GPU and the larger
 tile was ruled out, Ember also uses eight ordered slices from K = 2048 up
-to 4095 when the output tiles and their K steps are full. On the RTX 5060 Ti,
-the cold cost of a 512 × 512 output at K = 2048 fell from 255 to 244 thousand
-cycles. For a 448 × 448 output at K = 3072 it fell from 375 to 265 thousand.
-Forcing eight slices on a 513 × 511 output at K = 2049 raised the cost from
-301 to 332 thousand cycles, so that case keeps one sum.
+to 4095 when the output tiles and their K steps are full. A 513 × 511
+output at K = 2049 has partial tiles and keeps one sum.
 
 cuBLAS has no block sums in its kernel either. Its float32 kernels are CUTLASS's SIMT kernels
 (`cutlass_80_simt_sgemm_128x128_8x4`, `128x64_8x5`, `64x64_8x5`, `128x32_8x5` in the profiler).
@@ -186,45 +159,10 @@ random ones in [0, 1):
 | 2048 x 2048 x 16384 | 1.2e-4, 6.1e-6 | the same | 2.1e-5, 2.5e-6 |
 | 4096 x 4096 x 4096 | 3.4e-5, 3.1e-6 | the same | 3.4e-5, 3.0e-6 |
 
-Products on 128 x 128 tiles stay one sum per thread. That tile is bound by its arithmetic, so
-slices only add blocks and took 16 to 34% longer. cuBLAS, which slices 1024 x 1024 x 1024 three
-times, takes 11% longer than Ember there. Block sums inside the kernel cost more still. Both are
-in [what was tried](gpu-dead-ends.md).
+Products on 128 x 128 tiles stay one sum per thread. That tile is bound by its
+arithmetic. Splitting the work introduces more blocks and partial sums.
 
-The slices are also faster, since the small tiles they replace waited for memory with few
-blocks per multiprocessor. Thousands of cycles with cold caches, before, now, and PyTorch:
-
-| Product | Before | Now | PyTorch | Now against PyTorch |
-| ------- | -----: | --: | ------: | ------------------: |
-| `matmul_tn` 128 x 784, K = 1024 | 70.4 | 67.8 | 105.2 | -36% |
-| K = 2048 | 132.0 | 109.4 | 108.3 | +1.0% |
-| K = 4096 | 254.0 | 189.5 | 193.0 | -1.8% |
-| K = 8192 | 498.9 | 346.4 | 358.2 | -3.3% |
-| K = 16384 | 989.6 | 665.3 | 644.8 | +3.2% |
-| 256 x 256, K = 4096 | 202.8 | 141.3 | 141.1 | +0.1% |
-| K = 16384 | 782.9 | 486.2 | 425.9 | +14% |
-| 512 x 512, K = 4096 | 497.0 | 460.1 | 425.4 | +8.2% |
-| K = 8192 | 991.5 | 869.3 | 787.4 | +10% |
-| `matmul_nt` 256 x 512, K = 2048 | 224.9 | 164.7 | 251.8 | -35% |
-| 64 x 2048, K = 4096 | 336.4 | 256.7 | 284.6 | -9.8% |
-| 128 x 640, K = 4096 | 301.6 | 170.0 | 197.3 | -14% |
-| 200 x 300, K = 5000 | 223.4 | 203.7 | 246.3 | -17% |
-| 32 x 4096, K = 4096 | 424.7 | 429.7 | 430.6 | -0.2% |
-| 192 x 192, K = 1024 (partial products) | 49.1 | 39.7 | 52.9 | -25% |
-| K = 4096 | 170.1 | 84.5 | 125.0 | -32% |
-| 128 x 320, K = 4096 (partial products) | 200.1 | 93.1 | 154.8 | -40% |
-| 150 x 250, K = 4096 (partial products) | 220.9 | 119.6 | 118.5 | +0.9% |
-
-The products of the first sweep take the same cycles as before, within 2%. In wall time a [128 x
-784] product with K = 4096 went from 91 to 70 µs. The buffer of the locks and its fill cost less
-than the slices save.
-
-Still more than 5% behind cuBLAS: 512 x 512 from K = 2048 (7 to 10%) and 256 x 256 with
-K = 16384. cuBLAS runs them on 128 x 64 tiles, a shape the `cp.async` kernel does not have
-yet.
-
-A slice that waits is not free. Its block keeps one thread polling the lock, and that thread
-takes instruction slots from the warps of its multiprocessor that still work. When the slices of
-a tile follow each other in time, as with many tiles and few multiprocessors, at most one waits.
-When they all run at once, all but one wait. With fewer than 16 tiles of 64 x 64, partial
-products are up to 25% faster than ordered slices, and the rule uses them.
+When the slices of a tile finish together, all but one block wait. Polling the
+lock competes with the warps that still have work to do. For small grids the
+selector can use partial products and a separate reduction instead. See
+[GPU optimization notes](gpu-dead-ends.md).

@@ -1,0 +1,18 @@
+"""Differentiable layer operations and losses.
+
+Import as `import ember.nn.functional as F`. Pass the tape first, for
+example `F.cross_entropy(tape, logits, labels)`. These functions record
+the same operations as their counterparts in `ember.autograd`.
+"""
+
+from ember.autograd import (
+    conv2d,
+    cross_entropy,
+    linear,
+    max_pool2d,
+    mse as mse_loss,
+    relu,
+    relu_,
+    sigmoid,
+    tanh,
+)

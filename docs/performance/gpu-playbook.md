@@ -16,7 +16,7 @@ make benchmark-list
 make benchmark-list SECTION=kernels
 ```
 
-The [GPU registry](https://github.com/nico-byte/ember/blob/master/experiments/benchmark_suite.py)
+The [GPU registry](https://github.com/nico-byte/ember/blob/master/benchmarks/benchmark_suite.py)
 defines suite **1.0**. Its version is independent of Ember and PyTorch.
 Case IDs identify individual measurements across machines.
 
@@ -71,8 +71,8 @@ set -euo pipefail
 git clone https://github.com/nico-byte/ember.git ember-gpu
 cd ember-gpu
 git switch --detach "$(git rev-parse HEAD)"
-test -f experiments/train_gpu.py
-test -f experiments/run_gpu_training.sh
+test -f benchmarks/train_gpu.py
+test -f benchmarks/run_gpu_training.sh
 export CUDA_VISIBLE_DEVICES=0
 uv sync --locked --python 3.12
 source .venv/bin/activate
@@ -84,9 +84,9 @@ git diff HEAD > build/results/source.patch
 nvidia-smi > build/results/gpu.txt
 mojo --version > build/results/mojo.txt
 uv pip freeze > build/results/packages.txt
-python experiments/tuning/profiles.py --check
-python -m unittest discover -s experiments/tuning
-mojo build -I . experiments/tuning/bench.mojo -o build/baseline
+python benchmarks/tuning/profiles.py --check
+make test-benchmarks
+mojo build -I . benchmarks/tuning/bench.mojo -o build/baseline
 build/baseline device | tee build/results/device.txt
 build/baseline conv 9 100 64 32 14 64 3 2 1 0
 ```
@@ -134,8 +134,8 @@ mkdir -p build/release
 curl -fL "https://github.com/nico-byte/ember/releases/download/v$EMBER_BENCH_BASE/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl" \
     -o "build/release/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl"
 use_wheel "build/release/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl"
-PRECISIONS=bf16 MODES="eager graph" bash experiments/run_gpu_training.sh build/results/smoke --smoke
-bash experiments/run_gpu_training.sh build/results/baseline --epochs 3
+PRECISIONS=bf16 MODES="eager graph" bash benchmarks/run_gpu_training.sh build/results/smoke --smoke
+bash benchmarks/run_gpu_training.sh build/results/baseline --epochs 3
 ```
 
 The smoke pass trains on two batches and evaluates one. Use it to catch
@@ -192,8 +192,8 @@ PyTorch also benchmarks built-ins and compiled formulas.
 run_fused() {
     local dest=$1
     mkdir "$dest"
-    mojo run -I . experiments/fused/fused.mojo 2>&1 | tee "$dest/ember.log"
-    python experiments/fused/fused_torch.py 2>&1 | tee "$dest/torch.log"
+    mojo run -I . benchmarks/fused/fused.mojo 2>&1 | tee "$dest/ember.log"
+    python benchmarks/fused/fused_torch.py 2>&1 | tee "$dest/torch.log"
 }
 run_fused build/results/fused-baseline
 ```
@@ -205,31 +205,31 @@ Follow the [profile guide](gpu-tuning.md) for selection rules and the
 benchmark at a time. Add `--cold` only with working counter access.
 
 ```bash
-python experiments/tuning/tune.py --quick --export build/results/screen.json
-python experiments/tuning/tune.py --full --export build/results/card.json
+python benchmarks/tuning/tune.py --quick --export build/results/screen.json
+python benchmarks/tuning/tune.py --full --export build/results/card.json
 ```
 
 Inspect the raw report. Repeat with a new filename to confirm any wins.
 If nothing changes, retain the baseline and skip the candidate run.
 Otherwise copy the reviewed settings to the matching file under
-`experiments/tuning/profiles/`. Replace an existing entry for that device.
+`benchmarks/tuning/profiles/`. Replace an existing entry for that device.
 Record exactly which JSON was used, including any manual changes. Commit
 the profile and generated selector together after checking them and before
 building the candidate wheel. Keep the portability fix in a separate commit.
 
 ```bash
-python experiments/tuning/profiles.py
-python experiments/tuning/profiles.py --check
-git add experiments/tuning/profiles/ ember/kernels/gpu/_profiles.mojo
+python benchmarks/tuning/profiles.py
+python benchmarks/tuning/profiles.py --check
+git add benchmarks/tuning/profiles/ ember/kernels/gpu/_profiles.mojo
 git commit -m "Add measured GPU profile"
-cp -r experiments/tuning/profiles build/results/candidate-profiles
-mojo build -I . experiments/tuning/bench.mojo -o build/candidate
-python experiments/tuning/compare.py build/baseline build/candidate --rounds 3 \
+cp -r benchmarks/tuning/profiles build/results/candidate-profiles
+mojo build -I . benchmarks/tuning/bench.mojo -o build/candidate
+python benchmarks/tuning/compare.py build/baseline build/candidate --rounds 3 \
     --export build/results/comparison.json
 make test 2>&1 | tee build/results/native-tests.log
 make test-python 2>&1 | tee build/results/python-tests.log
 install_ember_wheel
-BACKENDS="torch ember" bash experiments/run_gpu_training.sh build/results/candidate --epochs 3
+BACKENDS="torch ember" bash benchmarks/run_gpu_training.sh build/results/candidate --epochs 3
 run_fused build/results/fused-candidate
 ```
 
@@ -265,10 +265,10 @@ requires all seven modes. Summarize smoke tests and incomplete matrices
 separately as diagnostics.
 
 ```bash
-python experiments/summarize_gpu_training.py build/results/baseline --epochs 3
+python benchmarks/summarize_gpu_training.py build/results/baseline --epochs 3
 # If a candidate was tested, summarize its directory too.
 if test -d build/results/candidate; then
-    python experiments/summarize_gpu_training.py build/results/candidate --epochs 3
+    python benchmarks/summarize_gpu_training.py build/results/candidate --epochs 3
 fi
 ```
 
@@ -318,7 +318,10 @@ CUDA build, GPU, driver, start time, checkout and source hashes to `metadata.jso
 Use a fresh directory per build and keep the environment fixed throughout.
 With `EMBER_BENCH_WHEEL` set, the runner collects the wheel digest,
 resolved profile, patch, dataset hashes, GPU test results and measurement
-checksums. Without it, runs remain available for local diagnostics only.
+checksums. The runner saves the GPU test file with the run. Verified 0.3.8
+and 0.3.9 releases use their tagged tests because their Python imports differ.
+Other builds use the checkout's tests. Without the wheel, runs remain
+available for local diagnostics only.
 See [build classification and review](gpu-contributions.md).
 
 After accounting for all 84 cases, generate a new report from the repository root.
@@ -326,8 +329,8 @@ The optional `--build` adds context about the host or timing conditions.
 The validator determines the build class independently.
 
 ```bash
-python experiments/summarize_gpu_training.py build/results/baseline --verify
-python experiments/summarize_gpu_training.py build/results/baseline --epochs 3 \
+python benchmarks/summarize_gpu_training.py build/results/baseline --verify
+python benchmarks/summarize_gpu_training.py build/results/baseline --epochs 3 \
     --publish docs/performance/results
 ```
 

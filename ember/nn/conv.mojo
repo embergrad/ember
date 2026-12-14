@@ -61,7 +61,7 @@ struct Conv2d[dtype_: DType](Module, Writable):
         bias: Bool = True,
         name: String = "",
         device: Device = Device.cpu(),
-    ):
+    ) raises:
         """Create a layer with He-uniform weights and a zero bias.
 
         Args:
@@ -75,7 +75,18 @@ struct Conv2d[dtype_: DType](Module, Writable):
                 `<name>.weight` and `<name>.bias`.
             device: Where the parameters are. The weights are drawn on the
                 CPU, from the same random numbers, and copied there.
+
+        Raises:
+            An error for invalid dimensions or failed device allocation.
         """
+        if (
+            in_channels <= 0
+            or out_channels <= 0
+            or kernel <= 0
+            or stride <= 0
+            or padding < 0
+        ):
+            raise Error("conv: invalid layer dimensions")
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.kernel = kernel

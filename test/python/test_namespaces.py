@@ -1,0 +1,45 @@
+"""Public import paths shared by the Python examples and training scripts."""
+
+import numpy as np
+
+import ember
+import ember.nn.functional as F
+from ember import nn
+from ember.autograd import Tape, Value
+from ember.nn import Linear
+from ember.optim import Adam
+
+
+def test_training_namespaces():
+    assert nn is ember.nn and F is nn.functional
+    assert Linear is nn.Linear
+    assert Tape is ember.autograd.Tape and Value is ember.autograd.Value
+    assert Adam is ember.optim.Adam
+    for module in (ember, nn, F, ember.optim, ember.autograd):
+        for name in module.__all__:
+            assert hasattr(module, name)
+    for name in (
+        *nn.__all__,
+        *ember.optim.__all__,
+        *ember.autograd.__all__,
+        "linear",
+        "conv2d",
+        "max_pool2d",
+        "cross_entropy",
+        "mse",
+        "mse_loss",
+    ):
+        assert not hasattr(ember, name)
+    for name in ("relu", "relu_", "sigmoid", "tanh"):
+        assert getattr(F, name) is getattr(ember, name)
+
+
+def test_layer_and_function_share_weights():
+    x = np.ones((2, 128), dtype=np.float32)
+    layer = nn.Linear(128, 10)
+    np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
+    tape = Tape()
+    out = F.linear(tape.input(x), layer.weight, layer.bias)
+    loss = F.mse_loss(out, np.zeros((2, 10), dtype=np.float32))
+    tape.backward(loss)
+    assert layer.weight.grad.shape == (10, 128)

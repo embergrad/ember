@@ -8,6 +8,9 @@ neural network library written in [Mojo](https://mojolang.org).
 pip install ember-mojo
 ```
 
+In 0.4.0 the training API moves into `ember.nn`, `ember.nn.functional`,
+`ember.optim` and `ember.autograd`. The 0.3.x top-level training names are removed.
+
 ```python
 import numpy as np
 import ember
@@ -31,18 +34,18 @@ to measure a device from a source checkout.
 import numpy as np
 import ember
 
-model = ember.Sequential(
-    ember.Conv2d(1, 32, 3, padding=1),
-    ember.ReLU(inplace=True),
-    ember.MaxPool2d(2),
-    ember.Flatten(),
-    ember.Linear(32 * 14 * 14, 10),
+model = ember.nn.Sequential(
+    ember.nn.Conv2d(1, 32, 3, padding=1),
+    ember.nn.ReLU(inplace=True),
+    ember.nn.MaxPool2d(2),
+    ember.nn.Flatten(),
+    ember.nn.Linear(32 * 14 * 14, 10),
 )
-opt = ember.SGD(model.parameters(), lr=0.05)
-tape = ember.Tape()
+opt = ember.optim.SGD(model.parameters(), lr=0.05)
+tape = ember.autograd.Tape()
 
 for images, labels in batches:  # float32 [64, 1, 28, 28] and int labels [64]
-    loss = ember.cross_entropy(model(tape.input(images)), labels)
+    loss = ember.nn.functional.cross_entropy(model(tape.input(images)), labels)
     tape.backward(loss)
     opt.step()
     opt.zero_grad()
@@ -65,18 +68,18 @@ Create the layers with `device="gpu"` and put the batches in `ember.Tensor`s on 
 The rest of the step stays the same:
 
 ```python
-model = ember.Sequential(
-    ember.Linear(784, 128, device="gpu"),
-    ember.ReLU(),
-    ember.Linear(128, 10, device="gpu"),
+model = ember.nn.Sequential(
+    ember.nn.Linear(784, 128, device="gpu"),
+    ember.nn.ReLU(),
+    ember.nn.Linear(128, 10, device="gpu"),
 )
-opt = ember.Adam(model.parameters(), lr=1e-3)
-tape = ember.Tape()
+opt = ember.optim.Adam(model.parameters(), lr=1e-3)
+tape = ember.autograd.Tape()
 
 for images, labels in batches:  # float32 [64, 784] and int labels [64]
     x = ember.Tensor(images, device="gpu")
     y = ember.Tensor(labels, device="gpu")
-    loss = ember.cross_entropy(model(tape.input(x)), y)
+    loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
     tape.backward(loss)
     opt.step()
     opt.zero_grad()
@@ -96,7 +99,7 @@ loss_out = ember.Tensor.zeros((), device="gpu")
 
 def step():
     opt.zero_grad()
-    loss = ember.cross_entropy(model(tape.input(x)), y)
+    loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
     tape.backward(loss)
     opt.step()
     loss_out.copy_from(loss)
@@ -112,7 +115,7 @@ for images, labels in batches:
 ```
 
 
-- `ember.Tape("bfloat16")` computes the step in bfloat16 on tensor cores, as
+- `ember.autograd.Tape("bfloat16")` computes the step in bfloat16 on tensor cores, as
   `torch.autocast` does. The weights and the optimizer stay float32.
 - `ember.set_float32_matmul_precision("high")` lets float32 products use tensor cores in
   TF32, as in PyTorch.

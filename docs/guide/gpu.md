@@ -5,13 +5,13 @@ one device: the CPU or one GPU. An operation runs on the device of its tensors, 
 is on the same device. There is no global setting for the device.
 
 The complete code of this page is in
-[`docs/snippets/gpu.mojo`](https://github.com/nico-byte/ember/blob/master/docs/snippets/gpu.mojo).
+[`examples/gpu.mojo`](https://github.com/nico-byte/ember/blob/master/examples/gpu.mojo).
 The [install page](../getting-started/install.md) gives the requirements.
 
 ## Devices
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:device"
+--8<-- "examples/gpu.mojo:device"
 ```
 
 `gpu_count()` returns 0 in two cases: Mojo found no GPU when it compiled Ember, or there is no
@@ -21,7 +21,7 @@ error. Thus a program that checks `gpu_count()` also runs on a machine without a
 ## Move tensors
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:move"
+--8<-- "examples/gpu.mojo:move"
 ```
 
 - `to(device)`, `gpu()` and `cpu()` return a copy on the other device. If the tensor is there
@@ -45,7 +45,7 @@ host code read a GPU tensor: this operation runs on the CPU only. Copy the tenso
 ## Operations
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:ops"
+--8<-- "examples/gpu.mojo:ops"
 ```
 
 These operations run on the GPU:
@@ -73,7 +73,7 @@ differences.
 ## Matrix products
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:matmul"
+--8<-- "examples/gpu.mojo:matmul"
 ```
 
 The [shape rules](matmul.md#shape-rules-of-matmul) are the same as on the CPU. On the GPU the
@@ -83,7 +83,7 @@ tensors must be contiguous. A float32 product runs in float32 on Ember's own ker
 ### TF32
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:tf32"
+--8<-- "examples/gpu.mojo:tf32"
 ```
 
 `set_float32_matmul_precision("high")` lets float32 products run on the tensor cores in TF32,
@@ -98,7 +98,7 @@ the numbers.
 ### bfloat16
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:bf16"
+--8<-- "examples/gpu.mojo:bf16"
 ```
 
 A product of bfloat16 tensors runs on the tensor cores without a setting. The condition is
@@ -121,7 +121,7 @@ Thus a timer around one operation measures the launch, not the work. To measure 
 a small result to the host before you read the timer:
 
 ```mojo
---8<-- "docs/snippets/gpu.mojo:timing"
+--8<-- "examples/gpu.mojo:timing"
 ```
 
 For small tensors CPU launch overhead can dominate.

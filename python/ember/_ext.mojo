@@ -498,12 +498,12 @@ struct PyTensor(Movable, Writable):
     var i: Tensor[I32]
     var is_int: Bool
 
-    def __init__(out self, var f: Tensor[F32]):
+    def __init__(out self, var f: Tensor[F32]) raises:
         self.f = f^
         self.i = Tensor[I32]([0])
         self.is_int = False
 
-    def __init__(out self, var i: Tensor[I32]):
+    def __init__(out self, var i: Tensor[I32]) raises:
         self.f = Tensor[F32]([0])
         self.i = i^
         self.is_int = True

@@ -1,7 +1,7 @@
 """The Adam optimizer."""
 
 from std.math import sqrt
-from std.os import abort
+from std.math import isinf
 from std.sys import has_accelerator
 
 from ember.kernels.cpu.optim import adam_update
@@ -74,7 +74,7 @@ struct Adam[dtype_: DType](Optimizer):
         beta1: Scalar[Self.state_dtype] = 0.9,
         beta2: Scalar[Self.state_dtype] = 0.999,
         eps: Scalar[Self.state_dtype] = 1e-8,
-    ):
+    ) raises:
         """Create the optimizer and its zeroed state.
 
         The defaults are those of `torch.optim.Adam`.
@@ -85,24 +85,41 @@ struct Adam[dtype_: DType](Optimizer):
             beta1: The decay rate of the mean of the gradient.
             beta2: The decay rate of the mean of the squared gradient.
             eps: The term added to the denominator.
+
+        Raises:
+            An error for invalid settings or failed state allocation.
         """
+        if len(params) == 0 or not (lr >= 0) or isinf(lr):
+            raise Error(
+                "adam: expected parameters and a finite non-negative learning"
+                " rate"
+            )
+        if not (
+            beta1 >= 0 and beta1 < 1 and beta2 >= 0 and beta2 < 1 and eps > 0
+        ) or isinf(eps):
+            raise Error(
+                "Adam: expected betas in [0, 1) and finite positive epsilon"
+            )
+        var gpu = Device.cpu()
+        for p in params:
+            if p.device().is_gpu():
+                if gpu.is_gpu() and gpu != p.device():
+                    raise Error("Adam: parameters on two GPUs")
+                gpu = p.device()
         comptime S = Self.state_dtype
         self._m = List[Tensor[S]]()
         self._v = List[Tensor[S]]()
         self._master = List[Tensor[S]]()
         self._counts = List[Tensor[DType.float64]]()
-        try:
-            for p in params:
-                self._m.append(Tensor[S].zeros(p.shape(), p.device()))
-                self._v.append(Tensor[S].zeros(p.shape(), p.device()))
-                comptime if Self.dtype != S:
-                    self._master.append(p.tensor().cast[S]())
-                if p.device().is_gpu() and len(self._counts) == 0:
-                    self._counts.append(
-                        Tensor[DType.float64].zeros([3], p.device())
-                    )
-        except e:
-            abort(String("Adam: cannot allocate its state: ", e))
+        for p in params:
+            self._m.append(Tensor[S].zeros(p.shape(), p.device()))
+            self._v.append(Tensor[S].zeros(p.shape(), p.device()))
+            comptime if Self.dtype != S:
+                self._master.append(p.tensor().cast[S]())
+            if p.device().is_gpu() and len(self._counts) == 0:
+                self._counts.append(
+                    Tensor[DType.float64].zeros([3], p.device())
+                )
         self.params = params^
         self.lr = lr
         self.beta1 = beta1

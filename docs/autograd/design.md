@@ -7,8 +7,7 @@
     of each operation with `torch.autograd`. The layers and models with the `Module` trait
     record on the tape, and the optimizers read the gradients from the parameters. MNIST and
     SD19 train this way. `summary()`, `write_dot` and `write_json`
-    [show the graph](../guide/visualize.md). The
-    [history](../history.md#autograd-in-six-stages) lists the six stages of the work.
+    [show the graph](../guide/visualize.md).
 
 The forward pass records each operation as a small node on a flat tape. Each node holds a
 pointer to its own backward function. The `backward()` function runs the nodes in reverse
@@ -382,9 +381,6 @@ it, and two such gradients for one value add up as numbers.
   `full_by` writes the tensor as before. To read it would wait for the GPU and cannot be
   part of a captured step.
 
-`sum(gelu(x))`, forward and backward for 16.8 million elements on the GPU, takes 855 µs
-with it and took 1,295 µs before. PyTorch takes 859 µs.
-
 ### Mean squared error on the CPU
 
 For contiguous inputs, `mse` reads predictions and targets together, converts
@@ -392,9 +388,6 @@ both to Float64 and sums their squared differences without a temporary tensor.
 It uses the same four SIMD accumulators and fixed blocks of 65,536 elements
 as `sum`. The final loop adds the blocks in order, so the number of workers
 does not change the result. Strided inputs keep the scalar loop.
-
-On a Ryzen 7 9850X3D, the median time for just the reduction over 16,777,216
-float32 pairs fell from 13.10 ms to 1.22 ms across nine timed rounds.
 
 ### Extension points
 

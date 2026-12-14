@@ -58,14 +58,28 @@ def linear[
     Raises:
         An error if the shapes do not match.
     """
-    var y = matmul_nt(tape[x], tape[weight])
-    if not _is_row_broadcast(y.layout.shape, tape[bias].layout.shape):
+    if tape[weight].rank() != 2 or tape[x].rank() != 2:
+        raise Error("linear: expected a matrix input and weight")
+    if tape[bias].device() != tape[x].device():
+        raise Error(
+            "linear: input on ",
+            tape[x].device(),
+            " and bias on ",
+            tape[bias].device(),
+        )
+    if not tape[bias].is_contiguous():
+        raise Error("linear: bias must be contiguous")
+    if not _is_row_broadcast(
+        [tape[x].layout.shape[0], tape[weight].layout.shape[0]],
+        tape[bias].layout.shape,
+    ):
         raise Error(
             "linear: bias shape ",
             tape[bias].layout,
-            " does not match the output ",
-            y.layout,
+            " does not match the weight ",
+            tape[weight].layout,
         )
+    var y = matmul_nt(tape[x], tape[weight])
     if y.device().is_gpu():
         add_rows_(y, tape[bias])
     else:

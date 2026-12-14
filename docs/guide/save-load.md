@@ -11,12 +11,12 @@ import numpy as np
 import ember
 
 def build(device="cpu"):
-    return ember.Sequential(
-        ember.Conv2d(1, 8, 3, padding=1, device=device),
-        ember.ReLU(),
-        ember.MaxPool2d(2),
-        ember.Flatten(),
-        ember.Linear(8 * 14 * 14, 10, device=device),
+    return ember.nn.Sequential(
+        ember.nn.Conv2d(1, 8, 3, padding=1, device=device),
+        ember.nn.ReLU(),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Flatten(),
+        ember.nn.Linear(8 * 14 * 14, 10, device=device),
     )
 
 model = build()

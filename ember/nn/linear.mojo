@@ -2,7 +2,6 @@
 
 from std.algorithm import vectorize
 from std.math import sqrt
-from std.os import abort
 import std.random as random
 from std.sys import simd_width_of
 
@@ -57,7 +56,7 @@ struct Linear[dtype_: DType](Module, Writable):
         *,
         name: String = "",
         device: Device = Device.cpu(),
-    ):
+    ) raises:
         """Create a layer with Xavier-uniform weights and a zero bias.
 
         Args:
@@ -68,7 +67,12 @@ struct Linear[dtype_: DType](Module, Writable):
                 `<name>.weight` and `<name>.bias`.
             device: Where the parameters are. The weights are drawn on the
                 CPU, from the same random numbers, and copied there.
+
+        Raises:
+            An error for invalid dimensions or failed device allocation.
         """
+        if in_features <= 0 or out_features <= 0:
+            raise Error("linear: invalid layer dimensions")
         self.in_features = in_features
         self.out_features = out_features
         self.has_bias = bias
@@ -153,11 +157,10 @@ struct Linear[dtype_: DType](Module, Writable):
         writer.write("Linear(", self.in_features, ", ", self.out_features, ")")
 
 
-def _on[dtype: DType](var tensor: Tensor[dtype], device: Device) -> Tensor[dtype]:
+def _on[
+    dtype: DType
+](var tensor: Tensor[dtype], device: Device) raises -> Tensor[dtype]:
     """`tensor` moved to `device`, for a layer's new parameters."""
     if device.is_cpu():
         return tensor^
-    try:
-        return tensor.to(device)
-    except e:
-        abort(String("cannot create a parameter on ", device, ": ", e))
+    return tensor.to(device)

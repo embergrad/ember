@@ -1,10 +1,12 @@
 # Ember Makefile
 
 MOJO := uv run mojo
-BENCHMARKS := uv run --no-project --python 3.12 --with numpy python experiments/benchmarks.py
+BENCHMARKS := uv run --no-project --python 3.12 --with numpy python benchmarks/cli.py
 RESULTS ?= build/results
 .PHONY: benchmark-list benchmark-verify
-SOURCES := ember test experiments docs/snippets main.mojo benchmark_matmul.mojo benchmark_matmul_gpu.mojo
+SOURCES := ember test experiments examples benchmarks
+BATCH ?= 1
+.PHONY: test-benchmarks bench-inference visualize clean-build clean-cache clean-docs
 
 .PHONY: help test test-python wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
 
@@ -21,7 +23,8 @@ help:
 	@echo "  changelog   - Rewrite CHANGELOG.md from the git history"
 	@echo "  hooks       - Use the git hooks in scripts/hooks (pre-push checks)"
 	@echo "  list-tests  - List available test files"
-	@echo "  run        - Run main.mojo (matmul timings + Linear demo)"
+	@echo "  run         - Run the Mojo quickstart"
+	@echo "  visualize   - Write the SD19 tape under build/examples"
 	@echo "  bench       - Run the GFLOP/s benchmark and plot it"
 	@echo "  bench-gpu   - Run the GFLOP/s benchmark on the GPU and plot it"
 	@echo "  mnist-data  - Download MNIST into data/mnist/"
@@ -32,7 +35,13 @@ help:
 	@echo "  docs        - Build the documentation site into site/"
 	@echo "  docs-serve  - Serve the documentation at http://127.0.0.1:8000"
 	@echo "  format      - Format Mojo and Python sources"
-	@echo "  clean       - Clean build artifacts"
+	@echo "  clean       - Clean local caches, docs and generated outputs"
+	@echo "  clean-build / clean-docs / clean-cache - Clean selected outputs"
+	@echo "  test-benchmarks - Check benchmark tools and report validation"
+	@echo "  bench-inference - Measure CNN inference with BATCH=1 by default"
+
+test-benchmarks:
+	@PYTHONPATH=benchmarks:benchmarks/tuning uv run --no-project --python 3.12 --with numpy python -m unittest discover -s test/benchmarks
 
 test:
 	@echo "Running Mojo Test Suite..."
@@ -48,7 +57,7 @@ test-python: wheel
 		--with pytest python -m pytest -q test/python
 
 # Makes the commit and the tag v$(VERSION). It does not push. Without
-# VERSION it asks for the version interactively, like ./version.sh.
+# VERSION it asks for the version interactively.
 release:
 	@python3 scripts/release.py $(VERSION) $(if $(DRY_RUN),--dry-run,)
 
@@ -64,7 +73,11 @@ list-tests:
 	@cd test && uv run python3 run.py --list
 
 run:
-	@$(MOJO) run -I . main.mojo
+	@$(MOJO) run -I . examples/quickstart.mojo
+
+visualize:
+	@mkdir -p build/examples
+	@$(MOJO) run -I . examples/visualize.mojo build/examples
 
 benchmark-list:
 	@$(BENCHMARKS) list $(if $(SECTION),--section $(SECTION))
@@ -73,10 +86,15 @@ benchmark-verify:
 	@$(BENCHMARKS) verify --results "$(RESULTS)" $(if $(SECTION),--section $(SECTION)) $(if $(RUN),--run $(RUN)) $(if $(EPOCHS),--epochs $(EPOCHS))
 
 bench:
-	@$(MOJO) run -I . benchmark_matmul.mojo
+	@mkdir -p build/benchmarks
+	@$(MOJO) run -I . benchmarks/matmul/cpu.mojo
 
 bench-gpu:
-	@$(MOJO) run -I . benchmark_matmul_gpu.mojo
+	@mkdir -p build/benchmarks
+	@$(MOJO) run -I . benchmarks/matmul/gpu.mojo
+
+bench-inference:
+	@$(MOJO) run -I . -D BATCH=$(BATCH) benchmarks/inference/cnn.mojo
 
 mnist-data:
 	@uv run python experiments/mnist/download.py
@@ -91,17 +109,18 @@ sd19:
 	@$(MOJO) run -I . experiments/sd19/train.mojo
 
 fused:
-	@$(MOJO) run -I . experiments/fused/fused.mojo
+	@$(MOJO) run -I . benchmarks/fused/fused.mojo
 
 docs-api:
 	@mkdir -p build
 	@$(MOJO) doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
-	@uv run python docs/gen_api.py build/ember.json docs/reference
-	@uv run python docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
-	@uv run python docs/gen_python_api.py python/ember docs/reference/python.md --check
+	@uv run python scripts/docs/gen_api.py build/ember.json docs/reference
+	@uv run python scripts/docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
+	@uv run python scripts/docs/gen_python_api.py python/ember docs/reference/python.md --check
 	@uv run python scripts/gen_map_outputs.py --check
-	@uv run python experiments/tuning/profiles.py --check
-	@uv run python -m unittest discover -s experiments/tuning
+	@uv run python benchmarks/tuning/profiles.py --check
+	@uv run python benchmarks/gpu_submission.py --check-site
+	@$(MAKE) test-benchmarks
 
 docs: docs-api
 	@uv run --group docs mkdocs build --strict
@@ -113,8 +132,19 @@ format:
 	@$(MOJO) format $(SOURCES)
 	@uv run ruff format .
 
-clean:
-	@find . -name "*.pyc" -delete
-	@find . -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
-	@find . -name "temp_*_test.mojo" -delete 2>/dev/null || true
-	@echo "Clean complete"
+# Keep downloaded datasets, benchmark evidence and environments intact.
+clean: clean-cache clean-build clean-docs
+
+clean-cache:
+	rm -rf .pytest_cache .ruff_cache __pycache__
+	find ember python benchmarks experiments test scripts docs examples -type d \
+		\( -name __pycache__ -o -name __mojocache__ \) -prune -exec rm -rf {} +
+
+clean-build:
+	rm -f build/ember.json build/benchmarks/matmul_cpu.svg build/benchmarks/matmul_gpu.svg
+	rm -f build/examples/tape.dot build/examples/tape.json
+
+clean-docs:
+	rm -rf site
+	rm -f docs/python-bindings.md
+	find docs/reference -maxdepth 1 -name '*.md' ! -name index.md -delete

@@ -1,13 +1,14 @@
 # Which public Mojo API has a Python binding, and which should get one.
 #
-# docs/gen_bindings.py checks this file against `mojo doc` (the Mojo API) and
-# against `__all__` in python/ember/__init__.py, and writes the page
+# scripts/docs/gen_bindings.py checks this file against `mojo doc` (the Mojo API) and
+# against the Python packages' public exports, and writes the page
 # "Python bindings" of the documentation. A public Mojo name that is missing
 # here shows up there as "untracked", so a new function asks for a decision.
 #
 # One table per Mojo name, as it is imported: ember.<package>.<name>.
 # The package ember.kernels is internal and is not listed.
-#   status = "bound"    python = the name in ember.__all__ that wraps it
+#   status = "bound"    python = the public path relative to ember
+#                       aliases = additional paths for the same callable
 #   status = "planned"  it should get a binding; note = what it would look like
 #   status = "skip"     it gets no binding; note = why
 #
@@ -52,7 +53,7 @@ note = "As an `out=` argument of `ember.matmul_tn`."
 ["ember.ops.relu"]
 status = "bound"
 python = "relu"
-note = "Also records on a tape when given an `ember.Value`."
+note = "Also records on a tape when given an `ember.autograd.Value`."
 
 ["ember.ops.relu_backward"]
 status = "skip"
@@ -61,54 +62,54 @@ note = "The tape calculates gradients; `ember.relu` on a `Value` records it."
 ["ember.ops.sigmoid"]
 status = "bound"
 python = "sigmoid"
-note = "Also records on a tape when given an `ember.Value`."
+note = "Also records on a tape when given an `ember.autograd.Value`."
 
 ["ember.ops.tanh"]
 status = "bound"
 python = "tanh"
-note = "Also records on a tape when given an `ember.Value`."
+note = "Also records on a tape when given an `ember.autograd.Value`."
 
 ["ember.nn.Linear"]
 status = "bound"
-python = "Linear"
+python = "nn.Linear"
 
 ["ember.nn.cross_entropy"]
 status = "bound"
-python = "cross_entropy"
+python = "nn.functional.cross_entropy"
 note = "On arrays it returns a float; on a `Value` it records the loss."
 
 ["ember.optim.SGD"]
 status = "bound"
-python = "SGD"
+python = "optim.SGD"
 
 ["ember.optim.Adam"]
 status = "bound"
-python = "Adam"
+python = "optim.Adam"
 
 ["ember.optim.Optimizer"]
 status = "skip"
-note = "A Mojo trait. The Python optimizers are `ember.SGD` and `ember.Adam`."
+note = "A Mojo trait. The Python optimizers are `ember.optim.SGD` and `ember.optim.Adam`."
 
 ["ember.nn.ParamRef"]
 status = "skip"
-note = "Python passes `ember.Parameter` objects; they share memory with the layer."
+note = "Python passes `ember.nn.Parameter` objects; they share memory with the layer."
 
 ["ember.nn.Parameter"]
 status = "bound"
-python = "Parameter"
+python = "nn.Parameter"
 
 ["ember.nn.Module"]
 status = "bound"
-python = "Module"
+python = "nn.Module"
 note = "A Python base class: `forward(x)` on values or arrays."
 
 ["ember.autograd.Tape"]
 status = "bound"
-python = "Tape"
+python = "autograd.Tape"
 
 ["ember.autograd.Value"]
 status = "bound"
-python = "Value"
+python = "autograd.Value"
 note = "Values carry the operations as methods: `x + y`, `x * y`, `x.sum()`, `x.reshape(...)`."
 
 ["ember.autograd.Node"]
@@ -121,47 +122,47 @@ note = "Custom backward functions are written in Mojo."
 
 ["ember.autograd.add"]
 status = "skip"
-note = "`a + b` on `ember.Value`."
+note = "`a + b` on `ember.autograd.Value`."
 
 ["ember.autograd.cross_entropy"]
 status = "skip"
-note = "`ember.cross_entropy` takes values too."
+note = "`ember.nn.functional.cross_entropy` takes values too."
 
 ["ember.autograd.linear"]
 status = "bound"
-python = "linear"
+python = "nn.functional.linear"
 
 ["ember.autograd.mean"]
 status = "skip"
-note = "`x.mean()` on `ember.Value`."
+note = "`x.mean()` on `ember.autograd.Value`."
 
 ["ember.autograd.mse"]
 status = "bound"
-python = "mse"
+python = "nn.functional.mse_loss"
 
 ["ember.autograd.mul"]
 status = "skip"
-note = "`a * b` on `ember.Value`."
+note = "`a * b` on `ember.autograd.Value`."
 
 ["ember.autograd.relu"]
-status = "skip"
-note = "`ember.relu` takes values too."
+status = "bound"
+python = "nn.functional.relu"
 
 ["ember.autograd.reshape"]
 status = "skip"
-note = "`x.reshape(...)` on `ember.Value`."
+note = "`x.reshape(...)` on `ember.autograd.Value`."
 
 ["ember.autograd.sigmoid"]
-status = "skip"
-note = "`ember.sigmoid` takes values too."
+status = "bound"
+python = "nn.functional.sigmoid"
 
 ["ember.autograd.sum"]
 status = "skip"
-note = "`x.sum()` on `ember.Value`."
+note = "`x.sum()` on `ember.autograd.Value`."
 
 ["ember.autograd.tanh"]
-status = "skip"
-note = "`ember.tanh` takes values too."
+status = "bound"
+python = "nn.functional.tanh"
 
 ["ember.interop.from_numpy"]
 status = "skip"
@@ -211,13 +212,13 @@ note = "The shape and strides of a Mojo tensor."
 
 ["ember.ops.conv2d"]
 status = "bound"
-python = "conv2d"
-note = "Also records on a tape when given an `ember.Value`."
+python = "nn.functional.conv2d"
+note = "Also records on a tape when given an `ember.autograd.Value`."
 
 ["ember.ops.max_pool2d"]
 status = "bound"
-python = "max_pool2d"
-note = "Also records on a tape when given an `ember.Value`."
+python = "nn.functional.max_pool2d"
+note = "Also records on a tape when given an `ember.autograd.Value`."
 
 ["ember.ops.relu_"]
 status = "skip"
@@ -225,15 +226,15 @@ note = "NumPy does it in place: `np.maximum(x, 0, out=x)`. On a tape: `ember.rel
 
 ["ember.ops.conv2d_input_grad"]
 status = "skip"
-note = "The tape calculates gradients; `ember.conv2d` on a `Value` records it."
+note = "The tape calculates gradients; `ember.nn.functional.conv2d` on a `Value` records it."
 
 ["ember.ops.conv2d_weight_grad"]
 status = "skip"
-note = "The tape calculates gradients; `ember.conv2d` on a `Value` records it."
+note = "The tape calculates gradients; `ember.nn.functional.conv2d` on a `Value` records it."
 
 ["ember.ops.max_pool2d_backward"]
 status = "skip"
-note = "The tape calculates gradients; `ember.max_pool2d` on a `Value` records it."
+note = "The tape calculates gradients; `ember.nn.functional.max_pool2d` on a `Value` records it."
 
 ["ember.ops.channel_sums"]
 status = "skip"
@@ -253,44 +254,45 @@ note = "A tuning constant of the Mojo convolution."
 
 ["ember.nn.Conv2d"]
 status = "bound"
-python = "Conv2d"
+python = "nn.Conv2d"
 
 ["ember.autograd.relu_"]
 status = "bound"
 python = "relu_"
+aliases = ["nn.functional.relu_"]
 
 ["ember.autograd.conv2d"]
 status = "skip"
-note = "`ember.conv2d` takes values too."
+note = "`ember.nn.functional.conv2d` takes values too."
 
 ["ember.autograd.max_pool2d"]
 status = "skip"
-note = "`ember.max_pool2d` takes values too."
+note = "`ember.nn.functional.max_pool2d` takes values too."
 
 ["ember.nn.ReLU"]
 status = "bound"
-python = "ReLU"
+python = "nn.ReLU"
 
 ["ember.nn.Sigmoid"]
 status = "bound"
-python = "Sigmoid"
+python = "nn.Sigmoid"
 
 ["ember.nn.Tanh"]
 status = "bound"
-python = "Tanh"
+python = "nn.Tanh"
 
 ["ember.nn.MaxPool2d"]
 status = "bound"
-python = "MaxPool2d"
+python = "nn.MaxPool2d"
 
 ["ember.nn.Flatten"]
 status = "bound"
-python = "Flatten"
+python = "nn.Flatten"
 
 ["ember.nn.Sequential"]
 status = "bound"
-python = "Sequential"
-note = "The Python class also takes your own `ember.Module` subclasses."
+python = "nn.Sequential"
+note = "The Python class also takes your own `ember.nn.Module` subclasses."
 
 ["ember.nn.Layer"]
 status = "skip"
@@ -345,7 +347,7 @@ note = "A compiled function writes into a new array or into `out=`, which may be
 ["ember.autograd.map"]
 status = "bound"
 python = "compile"
-note = "A compiled function that gets an `ember.Value` records the formula on the tape. `ember.compile` works out the derivatives that the Mojo function takes as formulas."
+note = "A compiled function that gets an `ember.autograd.Value` records the formula on the tape. `ember.compile` works out the derivatives that the Mojo function takes as formulas."
 
 ["ember.ops.Formula1"]
 status = "skip"
@@ -380,4 +382,4 @@ status = "skip"
 note = "The Mojo type of a formula of 8 values. Python has no such value: `ember.compile` writes the formulas."
 
 [python_only.run]
-note = "Calls a Python function on a thread of the Mojo runtime, where a parallel region costs 2 to 5 µs and not 12 to 26 µs. The thread that runs Python is never such a thread. `main` of a Mojo program under `mojo run` is one."
+note = "Runs a Python function on a Mojo runtime thread to reduce the overhead of repeated parallel regions."

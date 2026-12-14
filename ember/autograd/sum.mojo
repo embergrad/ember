@@ -23,6 +23,8 @@ def sum[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
     Raises:
         An error if the tape already ran its backward pass.
     """
+    if not tape[x].is_contiguous():
+        raise Error("sum: expected a contiguous tensor")
     if tape[x].device().is_gpu():
         return tape.record(
             "sum",
@@ -59,6 +61,8 @@ def mean[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
     Raises:
         An error if the tape already ran its backward pass.
     """
+    if not tape[x].is_contiguous() or tape[x].size == 0:
+        raise Error("mean: expected a non-empty contiguous tensor")
     var scale = 1.0 / Float64(tape[x].size)
     if tape[x].device().is_gpu():
         var total = sum_on_device(tape[x])

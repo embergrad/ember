@@ -19,17 +19,23 @@ Requires **Mojo 1.2.0** (pinned in `pyproject.toml`) and Linux or macOS. On Wind
 pip install ember-mojo
 ```
 
+The training examples require **Ember 0.4.0 or later**. Upgrading from 0.3.x?
+See the [Python migration guide](docs/getting-started/python.md#moving-from-03x)
+for the new layer, loss and optimizer imports.
+
 ```python
 import numpy as np
 import ember
+from ember import nn
+import ember.nn.functional as F
 
 rng = np.random.default_rng(42)
 x = rng.random((64, 784), dtype=np.float32)
 labels = rng.integers(10, size=64, dtype=np.int64)
-model = ember.Sequential(ember.Linear(784, 128), ember.ReLU(), ember.Linear(128, 10))
-opt = ember.Adam(model.parameters(), lr=1e-3)
-tape = ember.Tape()
-loss = ember.cross_entropy(model(tape.input(x)), labels)
+model = nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10))
+opt = ember.optim.Adam(model.parameters(), lr=1e-3)
+tape = ember.autograd.Tape()
+loss = F.cross_entropy(model(tape.input(x)), labels)
 tape.backward(loss)
 opt.step()
 opt.zero_grad()
@@ -82,12 +88,18 @@ def main() raises:
 
 ## Usage
 
+Browse the [runnable examples](examples/), [model experiments](experiments/README.md)
+and [benchmark suite](benchmarks/README.md).
+
 ```sh
 uv sync
 make test         # compare matmul, layers and gradients against torch
-make run          # matmul timings vs numpy/torch, plus a Linear demo
-make bench        # GFLOP/s sweep, written to benchmark_results.svg
-make bench-gpu    # the same sweep on the GPU, written to benchmark_gpu_results.svg
+make run          # run the Mojo quickstart
+make bench        # GFLOP/s sweep, written to build/benchmarks/matmul_cpu.svg
+make bench-gpu    # the same sweep on the GPU, written to build/benchmarks/matmul_gpu.svg
+make bench-inference BATCH=64  # per-layer CNN inference
+make benchmark-list            # list GPU suite cases
+make test-benchmarks           # check benchmark tools and report validation
 make mnist-data && make mnist
 make sd19-data && make sd19
 make test-python  # build the ember-mojo wheel and test it in a clean environment

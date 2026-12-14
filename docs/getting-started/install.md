@@ -46,11 +46,8 @@ worker pool. To reduce the overhead of repeated parallel regions, run the
 training loop inside one `parallelize` call.
 
 ```mojo
---8<-- "docs/snippets/built.mojo:main"
+--8<-- "examples/built.mojo:main"
 ```
-
-The Python benchmark archive has the
-[measurements](../performance/results/python.md#the-cost-of-a-parallel-region).
 
 ## Make targets
 
@@ -60,9 +57,9 @@ The Python benchmark archive has the
 | `make list-tests` | List the test files.                                            |
 | `make wheel`      | Build the `ember-mojo` wheel and sdist into `dist/`.            |
 | `make test-python` | Build the wheel and test it in a new environment.              |
-| `make run`        | Time a 1024 x 1024 matmul against NumPy and PyTorch.            |
-| `make bench`      | Run the GFLOP/s sweep and write `benchmark_results.svg`.        |
-| `make bench-gpu`  | Run the sweep on the GPU and write `benchmark_gpu_results.svg`. |
+| `make run`        | Run the Mojo quickstart in examples/.            |
+| `make bench`      | Run the GFLOP/s sweep and write `build/benchmarks/matmul_cpu.svg`.        |
+| `make bench-gpu`  | Run the sweep on the GPU and write `build/benchmarks/matmul_gpu.svg`. |
 | `make mnist-data` | Download MNIST (about 11 MB) into `data/mnist/`.                |
 | `make mnist`      | Train the MNIST network.                                        |
 | `make sd19-data`  | Download NIST SD19 (about 1 GB) and sample 128 x 128 digits.    |
@@ -74,4 +71,8 @@ The Python benchmark archive has the
 | `make release`    | Make the commit and the tag of a release. It does not push.     |
 | `make changelog`  | Write `CHANGELOG.md` again from the git history.                |
 | `make hooks`      | Use the git hooks in `scripts/hooks` (checks before a push).    |
-| `make clean`      | Remove build output.                                            |
+| `make bench-inference BATCH=64` | Measure CPU inference for both CNNs. |
+| `make benchmark-list` | List GPU benchmark cases. |
+| `make test-benchmarks` | Check benchmark coverage and report validation. |
+| `make clean` | Clear caches, generated docs and local charts. Keep datasets, reports and environments. |
+| `make clean-cache`, `make clean-docs`, `make clean-build` | Clean one group of outputs. |

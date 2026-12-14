@@ -11,12 +11,12 @@ takes a few seconds. Later imports use the compiled file from a cache.
     >>> w = np.random.rand(10, 256).astype(np.float32)
     >>> y = ember.matmul_nt(a, w)     # same as a @ w.T, w is not copied
 
-Training runs on a tape (see `ember.Tape`):
+Training runs on a tape (see `ember.autograd.Tape`):
 
-    >>> model = ember.Sequential(ember.Linear(256, 64), ember.ReLU(), ember.Linear(64, 10))
-    >>> opt = ember.Adam(model.parameters(), lr=1e-3)
-    >>> tape = ember.Tape()
-    >>> loss = ember.cross_entropy(model(tape.input(a)), labels)
+    >>> model = ember.nn.Sequential(ember.nn.Linear(256, 64), ember.nn.ReLU(), ember.nn.Linear(64, 10))
+    >>> opt = ember.optim.Adam(model.parameters(), lr=1e-3)
+    >>> tape = ember.autograd.Tape()
+    >>> loss = ember.nn.functional.cross_entropy(model(tape.input(a)), labels)
     >>> tape.backward(loss)
     >>> opt.step(); opt.zero_grad(); tape.reset()
 
@@ -37,7 +37,21 @@ with warnings.catch_warnings():
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
     from . import _ext  # compiled from _ext.mojo on the first import
-from ._api import *
+from . import autograd, nn, optim
+from ._api import (
+    StepGraph,
+    Tensor,
+    capture,
+    get_float32_matmul_precision,
+    gpu_count,
+    relu,
+    relu_,
+    run,
+    seed,
+    set_float32_matmul_precision,
+    sigmoid,
+    tanh,
+)
 from ._compile import compile
 
 try:
@@ -45,36 +59,19 @@ try:
 except PackageNotFoundError:  # running from a source tree
     __version__ = "0.0.0"
 
-# The names of _api.__all__ are listed too: docs/gen_bindings.py reads this list.
 __all__ = [
-    "SGD",
-    "Adam",
-    "Conv2d",
-    "Flatten",
-    "Linear",
-    "MaxPool2d",
-    "Module",
-    "Parameter",
-    "ReLU",
-    "Sequential",
-    "Sigmoid",
     "StepGraph",
-    "Tanh",
-    "Tape",
     "Tensor",
-    "Value",
     "__version__",
+    "autograd",
     "capture",
     "compile",
-    "conv2d",
-    "cross_entropy",
     "get_float32_matmul_precision",
     "gpu_count",
-    "linear",
     "matmul",
     "matmul_nt",
-    "max_pool2d",
-    "mse",
+    "nn",
+    "optim",
     "relu",
     "relu_",
     "run",

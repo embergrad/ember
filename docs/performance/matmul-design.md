@@ -1,8 +1,5 @@
 # How the matmul works
 
-> **Historical measurements.** Timings on this page apply to the experiments described here.
-> See [versioned training results](results.md) for comparisons by GPU and build.
-
 The 2D kernel follows the BLIS design [^blis] [^goto]. It started from
 [YichengDWu/matmul.mojo](https://github.com/YichengDWu/matmul.mojo). Batched and 1D products
 call the same 2D kernel for each matrix.
@@ -85,42 +82,20 @@ product, relative to its largest element:
 | `matmul_tn` 128 x 784 x 4096, equal elements | 5.2e-5 | 0 | 0 |
 | `matmul_tn` 128 x 784 x 4096, random in [0, 1) | 3.5e-6 | 3.3e-7 | 3.7e-7 |
 
-The time is the same: the add to C moved from the start of a tile to its end.
-
-A dot product and a matrix-vector product were one scalar sum in the element type. They are
-now four vectors of partial sums, with 16-bit elements multiplied and added in float32:
-
-| | Before | After |
-| - | -----: | ----: |
-| Dot product of 100,000 equal float32 elements, error | 9.0e-5 | 1.2e-6 |
-| The same of random elements, error | 5.5e-6 | 3e-8 |
-| The same in bfloat16, of halves (25,000) | 64 | 24,960, the nearest bfloat16 |
-| Dot product of 100,000, time | 75 us | 3 us |
-| 512 x 1000 times a vector, time | 670 us | 15 us |
-| 3000 x 3000 times a vector, time | 12.1 ms | 1.3 ms |
-
 The calling thread multiplies a matrix of up to 4 million elements row by row. A larger
-matrix goes to the blocked product as a k x 1 matrix, on all cores. The first version
-passed a dot product through the blocked product. That took 625 us for 100,000 elements:
-packing and waking the workers cost more than the sum.
+matrix goes to the blocked product as a k x 1 matrix, on all cores.
 
-`sum_rows` adds 256 rows at a time and then adds that sum to the result. One sum over
-100,000 random rows was off by 4.8e-6. In blocks it is off by 9e-7. The time is the same.
+`sum_rows` adds 256 rows at a time and then adds that sum to the result.
+Adding the partial sums reduces rounding error over long inputs.
 
 Convolutions of 16-bit elements on the CPU, forward and backward, are computed in float32
 and rounded once. In bfloat16 the gradients were sums of rounded sums (one per task and
 step). The bias gradient was a sum in bfloat16, which stops growing at 256 times the size
-of its terms. For 256 images of 28 x 28 it came out 10% short. The float32 pass is also
-faster, since the blocked product widens 16-bit operands anyway. A forward and backward
-pass of 64 x 8 x 28 x 28 to 16 channels takes 1.7 ms, against 8.8 ms.
+of its terms. The blocked product already widens 16-bit operands.
 
-On the GPU, a float32 product whose K is not split is one sum per thread. `matmul_tn`
-128 x 784 x 4096 of random elements was off by 2.8e-6 there, against 4.4e-7 for cuBLAS.
-Block sums inside that kernel were measured and cost 9 to 42% of its speed.
-
-Products with a long K on small tiles now run K in slices instead, as cuBLAS does. They are both
-more accurate and faster. Products on 128 x 128 tiles are unchanged. [Ordered
-slices](gpu-matmul.md#ordered-slices) has the method and the numbers.
+On the GPU, an unsplit float32 product uses one sum per thread. For a long K
+on small tiles, [ordered slices](gpu-matmul.md#ordered-slices) shorten the
+individual sums. Products on 128 x 128 tiles keep one sum per thread.
 
 ## Block sizes from the cache
 
@@ -150,15 +125,10 @@ they are not known, for example on macOS, it uses a 32 KiB 8-way L1d and a 512 K
   An example is the forward matmul of SD19, with C of shape [128, 1024] and 16 workers. With
   5 x 80 tiles, C has 26 x 13 panels. A 4 x 4 grid uses all workers, but 13 column panels do
   not divide by 4. Four workers then pack each column of the 67 MB weight. A 1 x 13
-  grid packs each column once. It is 13 to 18% faster, although three workers have no
-  block.
+  grid packs each column once, although three workers have no block.
 
-  The weight 160 comes from measurements on Zen 5. Smaller values picked tall grids such as 8 x
-  2, which were up to 25% slower on square products.
-- The worker count depends on the size. It costs time to wake the threads: about 40 us for
-  2 workers and 75 us for 8 workers. A 64 x 64 product takes about 3 us on the calling
-  thread. The kernel estimates the time for 1, 2, 4, ... workers and uses the fastest. Large
-  products use one worker for each logical CPU.
+- The kernel estimates the cost for 1, 2, 4, ... workers, including the overhead of
+  waking threads. Large products use one worker for each logical CPU.
 
 ## No zero-fill
 

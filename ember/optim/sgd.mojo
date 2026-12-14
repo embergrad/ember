@@ -1,6 +1,6 @@
 """Plain stochastic gradient descent."""
 
-from std.os import abort
+from std.math import isinf
 from std.sys import has_accelerator
 
 from ember.kernels.cpu.elementwise import axpy
@@ -52,20 +52,25 @@ struct SGD[dtype_: DType](Optimizer):
         var params: List[ParamRef[Self.dtype]],
         *,
         lr: Scalar[Self.state_dtype],
-    ):
+    ) raises:
         """Create the optimizer.
 
         Args:
             params: The parameters to update, from the layers' `parameters()`.
             lr: The learning rate.
+
+        Raises:
+            An error for invalid settings or failed state allocation.
         """
+        if len(params) == 0 or not (lr >= 0) or isinf(lr):
+            raise Error(
+                "sgd: expected parameters and a finite non-negative learning"
+                " rate"
+            )
         self._master = List[Tensor[Self.state_dtype]]()
         comptime if Self.dtype != Self.state_dtype:
-            try:
-                for p in params:
-                    self._master.append(p.tensor().cast[Self.state_dtype]())
-            except e:
-                abort(String("SGD: cannot copy the parameters: ", e))
+            for p in params:
+                self._master.append(p.tensor().cast[Self.state_dtype]())
         self.params = params^
         self.lr = lr
 

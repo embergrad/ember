@@ -1,8 +1,6 @@
 # Roadmap
 
-This page gives the [road to version 1.0](#road-to-10), what is [not planned](#not-planned)
-and the [known limits](#known-limits). [History](history.md) lists the finished work and what
-it showed: autograd, convolutions, CPU scaling and the GPU backend.
+See the [road to version 1.0](#road-to-10), [scope](#not-planned) and [known limits](#known-limits).
 
 ## Road to 1.0
 
@@ -49,9 +47,27 @@ Investigate reproducible slowdowns. Run the full versioned suite for published r
 The inventory covers exported operations in `ember.ops` and `ember.autograd` and
 public tensor operations, excluding metadata and unsafe pointer access. Device
 columns describe Mojo support across those interfaces. The dtype column gives the
-common test baseline. A validation suite names the negative tests for that operation.
+common test baseline. The suite column points to the relevant contract tests.
 `pending` means the safety review is still open. Run `python test/check_operations.py`
 when adding an operation.
+
+#### Current 0.4.0 behavior
+
+- Mojo callers should use `raises` or catch errors when constructing tensors,
+  layers and optimizers, indexing a tensor or calling its arithmetic methods.
+  Element access takes one non-negative index per axis on a CPU tensor.
+  Flat `load` and `store` require contiguous CPU storage. `item()` requires
+  exactly one CPU element.
+- A 2D slice must fit its parent. Empty slices are valid, including a zero-length
+  slice at the end of an axis. Empty sums return zero. Empty means and empty
+  loss batches raise an error.
+- `view(shape)` shares contiguous storage. `clone()` and `reshape(shape)`
+  materialize independent, row-major data on the same device, including for
+  rectangular slices. `copy_from` rejects partial overlap. A matrix product
+  cannot write its result over either input.
+- In Python, cross-entropy takes a vector of integer labels. Host labels are
+  range checked. GPU-resident labels keep the asynchronous kernel contract
+  described below.
 
 ### 0.4.1 — Storage, strides and views
 
@@ -179,20 +195,23 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   refuses a value that a backward function reads.
 - A fused SGD update in the weight-gradient GEMM. It is faster, but only for plain SGD, and it
   goes around the `Optimizer` interface. All optimizers get the gradient.
-- Buffer reuse across steps: the allocator already does it. See the
-  [history](history.md#convolutions-and-memory).
+- The allocator already reuses buffers across steps.
 
 ## Known limits
 
 - Tensor arithmetic requires equal shapes for two tensors. Scalars are accepted
   separately. Tape addition also accepts a bias row. Mojo callers of arithmetic
   and activations must handle errors or propagate them with `raises`.
-- `copy()`, `reshape()` and the elementwise operators do not support strided views.
+- Elementwise operators still require contiguous inputs. GPU copies of strided
+  rectangles currently copy one row at a time.
 - Only stride-1 convolutions that keep the image size use the fast im2col.
-- `gather_rows` requires CPU tensors. Some other unsupported device operations
-  still stop the process. See the [operation inventory](operations.csv) for the
-  current safety review and [GPU tuning](performance/gpu-tuning.md) for precision
-  and device-specific paths.
+- `gather_rows` and `transpose` require CPU tensors. Use `clone()` for recoverable
+  copy errors. Mojo requires a non-throwing copy constructor, so `copy()` can
+  still terminate on a device failure. Accessing GPU memory through the raw
+  CPU `unsafe_ptr()` remains a programming error.
+- For GPU-resident labels outside the class range, cross-entropy returns
+  infinite loss. Validate labels before upload to catch these errors without
+  synchronizing a captured training step.
 - A captured step fixes what its host code decided at the capture: the shapes, the learning
   rate, and which parameters get a gradient. A different batch size needs its own capture.
 - On the GPU, a float32 product on 128 x 128 tiles (1024 x 1024 and larger) is one sum per
@@ -203,18 +222,13 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   takes up to 12 values, in Mojo only. On the tape `map` takes one to
   three inputs in Mojo, and up to seven
   arrays and numbers through `ember.compile` in Python.
-- From Python and in a program made with `mojo build`, a parallel region on the CPU costs
-  12 to 26 µs and not 2 to 5 µs. From Python, the backward pass and the layers of a
-  `Sequential` do not have this cost in a large step. A model with its own `forward`, the
-  optimizer and the loss have it. See
-  [the cost of a parallel region](performance/results/python.md#the-cost-of-a-parallel-region).
+- Starting a parallel region from Python can add overhead. For CPU training, see [the Python guide](getting-started/python.md) for when to use `ember.run`.
+
 - In a captured step, the scalars of a formula keep the values of the capture. An optimizer
   that a user writes as a formula cannot change a scalar from step to step there.
 - A formula of `ember.compile` has one output, does not broadcast and contains no
-  reduction. Each formula compiles for about 5 s at its first call on a machine.
+  reduction. The first call compiles and caches the formula.
 - A formula computes the gradient for a parameter into a new tensor and copies it into
   the parameter's buffer. That is one pass more than for another value. The layers write
   theirs in place.
-- A loop of fewer than 262,144 elements runs on one thread, whatever the formula costs.
-  The focal loss terms take 44 µs for 65,536 elements, against 23 µs under
-  `torch.compile`.
+- CPU parallelism depends on input size and the runtime thread. See [running a CPU training loop](getting-started/python.md).

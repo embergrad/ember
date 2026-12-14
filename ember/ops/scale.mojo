@@ -17,9 +17,7 @@ def _same_device[
     dtype: DType
 ](a: Tensor[dtype], b: Tensor[dtype], name: String) raises:
     if a.device() != b.device():
-        raise Error(
-            name, ": tensors on ", a.device(), " and ", b.device()
-        )
+        raise Error(name, ": tensors on ", a.device(), " and ", b.device())
 
 
 def add_rows[
@@ -66,6 +64,15 @@ def _add_rows_into[
     dtype: DType
 ](mut dst: Tensor[dtype], a: Tensor[dtype], row: Tensor[dtype]) raises:
     _same_device(a, row, "add_rows")
+    if (
+        a.rank() != 2
+        or row.size != a.layout.shape[1]
+        or not a.is_contiguous()
+        or not row.is_contiguous()
+    ):
+        raise Error("add_rows: expected a contiguous matrix and matching bias")
+    if a.size == 0:
+        return
     var rows = a.layout.shape[0]
     var cols = a.layout.shape[1]
     if a.device().is_cpu():
@@ -112,10 +119,14 @@ def scale_by[
     """
     var result = Tensor[dtype].uninitialized(x.layout.shape, x.device())
     _same_device(x, s, "scale_by")
+    if s.size != 1 or not x.is_contiguous():
+        raise Error("scale_by requires a contiguous input and one scale value")
     if x.device().is_cpu():
         var k = Scalar[dtype](Float64(s.load(0)) * factor)
         for i in range(x.size):
-            result.unsafe_ptr().unsafe_store(i, x.unsafe_ptr().unsafe_load(i) * k)
+            result.unsafe_ptr().unsafe_store(
+                i, x.unsafe_ptr().unsafe_load(i) * k
+            )
         return result^
     comptime if has_accelerator():
         gpu_train.scale(
@@ -146,6 +157,8 @@ def scale_by_[
         An error if the tensors are on different devices.
     """
     _same_device(x, s, "scale_by_")
+    if s.size != 1 or not x.is_contiguous():
+        raise Error("scale_by requires a contiguous input and one scale value")
     if x.device().is_cpu():
         var k = Scalar[dtype](Float64(s.load(0)) * factor)
         for i in range(x.size):
@@ -179,6 +192,8 @@ def full_by[
     Raises:
         An error if the GPU launch fails.
     """
+    if s.size != 1:
+        raise Error("full_by: expected one scale value")
     var result = Tensor[dtype].uninitialized(shape, s.device())
     if s.device().is_cpu():
         result.fill(Scalar[dtype](Float64(s.load(0)) * factor))

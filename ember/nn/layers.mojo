@@ -223,13 +223,18 @@ struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):
     var stride: Int
     """The step between windows."""
 
-    def __init__(out self, kernel: Int, stride: Int = 0):
+    def __init__(out self, kernel: Int, stride: Int = 0) raises:
         """Create the layer.
 
         Args:
             kernel: The height and width of each window.
             stride: The step between windows; 0 means `kernel`.
+
+        Raises:
+            An error for a non-positive kernel or negative stride.
         """
+        if kernel <= 0 or stride < 0:
+            raise Error("max_pool2d: invalid kernel or stride")
         self.kernel = kernel
         self.stride = stride if stride > 0 else kernel
 

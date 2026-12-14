@@ -2,7 +2,6 @@
 
 from std.memory import ArcPointer
 from std.memory.alloc import unsafe_alloc
-from std.os import abort
 
 from ember.tensor import Device, Tensor
 
@@ -50,13 +49,18 @@ struct Parameter[dtype: DType](Copyable):
     """The gradient. Read it only if `has_grad()` is True."""
     var _flag: ArcPointer[_GradFlag]
 
-    def __init__(out self, var value: Tensor[Self.dtype]):
+    def __init__(out self, var value: Tensor[Self.dtype]) raises:
         """Wrap a tensor as a parameter, with no gradient yet.
 
         Args:
             value: The initial values.
+
+        Raises:
+            An error for a non-contiguous parameter or failed allocation.
         """
-        self.grad = _zeros_like(value)
+        if not value.is_contiguous():
+            raise Error("Parameter: expected contiguous storage")
+        self.grad = Tensor[Self.dtype].zeros(value.layout.shape, value.device())
         self.value = value^
         self._flag = ArcPointer(_GradFlag(False))
 
@@ -209,11 +213,3 @@ struct ParamRef[dtype: DType](Copyable):
                 is used.
         """
         return self._grad.unsafe_ptr()
-
-
-def _zeros_like[dtype: DType](value: Tensor[dtype]) -> Tensor[dtype]:
-    """Zeros with the shape of `value`, on its device."""
-    try:
-        return Tensor[dtype].zeros(value.layout.shape, value.device())
-    except e:
-        abort(String("cannot allocate a gradient on ", value.device(), ": ", e))

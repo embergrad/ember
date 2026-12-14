@@ -24,12 +24,11 @@ the general v0.3.6 rules. Shape, alignment and memory checks still apply.
 | BF16 1×1 and stride-2 3×3 | Separate forward and weight gradient switches for each |
 
 The source of truth for legal choices is
-[profiles.py](https://github.com/nico-byte/ember/blob/master/experiments/tuning/profiles.py).
+[profiles.py](https://github.com/nico-byte/ember/blob/master/benchmarks/tuning/profiles.py).
 A profile chooses among compiled implementations. Exploiting an instruction or
 memory layout that Ember does not implement requires kernel work and new tests.
 
-See [historical profile measurements](results/profiles.md) for the RTX 5060 Ti
-and A100 microbenchmarks. [Training results](results.md) cover whole models.
+See [training results](results.md) for versioned whole-model comparisons.
 
 ## Measure another GPU
 
@@ -44,9 +43,9 @@ limit and clock settings. Save the JSON files before terminating the instance.
 ```sh
 uv sync
 nvidia-smi
-uv run --no-sync python experiments/tuning/profiles.py --check
-uv run --no-sync python -m unittest discover -s experiments/tuning
-uv run --no-sync python experiments/tuning/tune.py --device 0 --quick --export build/screen.json
+uv run --no-sync python benchmarks/tuning/profiles.py --check
+make test-benchmarks
+uv run --no-sync python benchmarks/tuning/tune.py --device 0 --quick --export build/screen.json
 ```
 
 The device index is relative to `CUDA_VISIBLE_DEVICES`. The tuner compiles
@@ -59,7 +58,7 @@ Use the full sweep for a proposed change. To limit the cost, select
 `--operation matmul` or `--operation conv`. The default covers both.
 
 ```sh
-uv run --no-sync python experiments/tuning/tune.py --device 0 --full --export build/card.json
+uv run --no-sync python benchmarks/tuning/tune.py --device 0 --full --export build/card.json
 ```
 
 With Nsight Compute on PATH and access to performance counters, add `--cold`
@@ -67,7 +66,7 @@ to compare flushed-cache cycles as well as warm timings. This takes longer.
 If profiling is unavailable, state that in the report.
 
 ```sh
-uv run --no-sync python experiments/tuning/tune.py --device 0 --full --cold --export build/card-cold.json
+uv run --no-sync python benchmarks/tuning/tune.py --device 0 --full --cold --export build/card-cold.json
 ```
 
 Each process checks 129 sampled output positions against a CPU calculation
@@ -92,10 +91,10 @@ Repeat the sweep before proposing a profile.
    Replace `my_gpu` with the card name. Run these commands from the repository root.
 
 ```sh
-uv run --no-sync mojo build -I . experiments/tuning/bench.mojo -o build/baseline
-cp build/card.json experiments/tuning/profiles/my_gpu.json
-uv run --no-sync python experiments/tuning/profiles.py
-uv run --no-sync python experiments/tuning/profiles.py --check
+uv run --no-sync mojo build -I . benchmarks/tuning/bench.mojo -o build/baseline
+cp build/card.json benchmarks/tuning/profiles/my_gpu.json
+uv run --no-sync python benchmarks/tuning/profiles.py
+uv run --no-sync python benchmarks/tuning/profiles.py --check
 make test
 make test-python
 make docs
@@ -111,8 +110,8 @@ results with `--rounds 3`. With Nsight Compute, use `--mode cold` or
 path for each comparison. Also verify a representative training workload.
 
 ```sh
-uv run --no-sync mojo build -I . experiments/tuning/bench.mojo -o build/bench
-uv run --no-sync python experiments/tuning/compare.py build/baseline build/bench --export build/comparison.json
+uv run --no-sync mojo build -I . benchmarks/tuning/bench.mojo -o build/bench
+uv run --no-sync python benchmarks/tuning/compare.py build/baseline build/bench --export build/comparison.json
 ```
 
 To isolate the stride-2 forward case from the table, run the following.

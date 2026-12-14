@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import ember
+import ember.nn.functional as F
 
 pytestmark = pytest.mark.skipif(ember.gpu_count() == 0, reason="no GPU")
 
@@ -25,21 +26,21 @@ def rand(*shape):
 
 def mlp(device):
     ember.seed(3)
-    return ember.Sequential(
-        ember.Linear(20, 32, device=device),
-        ember.ReLU(),
-        ember.Linear(32, 5, device=device),
+    return ember.nn.Sequential(
+        ember.nn.Linear(20, 32, device=device),
+        ember.nn.ReLU(),
+        ember.nn.Linear(32, 5, device=device),
     )
 
 
 def cnn(device):
     ember.seed(5)
-    return ember.Sequential(
-        ember.Conv2d(1, 4, 3, padding=1, device=device),
-        ember.ReLU(inplace=True),
-        ember.MaxPool2d(2),
-        ember.Flatten(),
-        ember.Linear(4 * 4 * 4, 5, device=device),
+    return ember.nn.Sequential(
+        ember.nn.Conv2d(1, 4, 3, padding=1, device=device),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Flatten(),
+        ember.nn.Linear(4 * 4 * 4, 5, device=device),
     )
 
 
@@ -92,7 +93,7 @@ def test_tensor_is_not_an_array():
 
 
 def test_mixed_device_arithmetic_recovers():
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     data = rand(2, 3)
     host = tape.input(data)
     gpu = tape.input(ember.Tensor(data, device="gpu"))
@@ -106,6 +107,43 @@ def test_mixed_device_arithmetic_recovers():
     np.testing.assert_array_equal((gpu + gpu).numpy(), data + data)
 
 
+@pytest.mark.parametrize("bad_label", [-1, 3])
+@pytest.mark.parametrize("captured", [False, True])
+def test_invalid_device_label_recovers(bad_label, captured):
+    tape = ember.autograd.Tape()
+    logits = ember.Tensor(np.zeros((2, 3), np.float32), device="gpu")
+    labels = ember.Tensor.zeros((2,), dtype="int32", device="gpu")
+    result = ember.Tensor.zeros((), device="gpu")
+
+    def step():
+        result.copy_from(F.cross_entropy(tape.input(logits), labels))
+        tape.reset()
+
+    run = ember.capture(step).replay if captured else step
+    for label in (bad_label, 2):
+        labels.copy_from(np.array([0, label], dtype=np.int32))
+        run()
+        if label == bad_label:
+            assert np.isposinf(result.item())
+        else:
+            assert result.item() == pytest.approx(np.log(3), abs=1e-6)
+
+
+@pytest.mark.parametrize("square", [False, True])
+def test_cross_entropy_device_seed(square):
+    a = rand(5, 3)
+    labels = np.array([0, 2, 1, 0, 2], dtype=np.int32)
+    tape = ember.autograd.Tape()
+    x = tape.param(ember.nn.Parameter(a, device="gpu")).retain()
+    loss = F.cross_entropy(x, ember.Tensor(labels, device="gpu"))
+    factor = 2 * loss.item() if square else 1
+    (loss * loss if square else loss).backward()
+    expected = np.exp(a - a.max(axis=1, keepdims=True))
+    expected /= expected.sum(axis=1, keepdims=True)
+    expected[np.arange(len(labels)), labels] -= 1
+    np.testing.assert_allclose(x.grad, expected * (factor / len(labels)), atol=1e-6)
+
+
 # --------------------------------------------------------------------------- #
 # Training steps: GPU against CPU
 # --------------------------------------------------------------------------- #
@@ -113,12 +151,12 @@ def test_mixed_device_arithmetic_recovers():
 
 def train(model, opt, x, labels, steps, device, dtype="float32"):
     losses = []
-    tape = ember.Tape(dtype)
+    tape = ember.autograd.Tape(dtype)
     for _ in range(steps):
         opt.zero_grad()
         xi = x if device == "cpu" else ember.Tensor(x, device=device)
         yi = labels if device == "cpu" else ember.Tensor(labels, device=device)
-        loss = ember.cross_entropy(model(tape.input(xi)), yi)
+        loss = F.cross_entropy(model(tape.input(xi)), yi)
         tape.backward(loss)
         opt.step()
         losses.append(loss.item())
@@ -135,9 +173,9 @@ def test_gpu_matches_cpu(make, optimizer):
     for device in ("cpu", "gpu"):
         model = make(device)
         if optimizer == "sgd":
-            opt = ember.SGD(model.parameters(), lr=0.1)
+            opt = ember.optim.SGD(model.parameters(), lr=0.1)
         else:
-            opt = ember.Adam(model.parameters(), lr=1e-2)
+            opt = ember.optim.Adam(model.parameters(), lr=1e-2)
         losses = train(model, opt, x, labels, 4, device)
         results.append((losses, [p.numpy() for p in model.parameters()]))
     (cpu_losses, cpu_params), (gpu_losses, gpu_params) = results
@@ -163,9 +201,9 @@ def test_bfloat16_tracks_float32(make, optimizer):
     for device, dtype in (("cpu", "float32"), ("gpu", "bfloat16")):
         model = make(device)
         if optimizer == "sgd":
-            opt = ember.SGD(model.parameters(), lr=0.1)
+            opt = ember.optim.SGD(model.parameters(), lr=0.1)
         else:
-            opt = ember.Adam(model.parameters(), lr=1e-2)
+            opt = ember.optim.Adam(model.parameters(), lr=1e-2)
         losses = train(model, opt, x, labels, 4, device, dtype)
         results.append((losses, [p.numpy() for p in model.parameters()]))
     (f32_losses, f32_params), (bf_losses, bf_params) = results
@@ -181,7 +219,7 @@ def test_bfloat16_tracks_float32(make, optimizer):
 
 def test_bfloat16_values_are_float32_copies():
     model = mlp("gpu")
-    tape = ember.Tape("bfloat16")
+    tape = ember.autograd.Tape("bfloat16")
     x = rand(4, 20)
     h = model(tape.input(ember.Tensor(x, device="gpu"))).retain()
     tape.backward(h.sum())
@@ -192,16 +230,16 @@ def test_bfloat16_values_are_float32_copies():
     assert model[0].weight.grad.dtype == np.float32
     assert model[0].weight.grad.shape == (32, 20)
     with pytest.raises(ValueError):
-        ember.Tape("float16")
+        ember.autograd.Tape("float16")
 
 
 def test_gradients_and_values_on_gpu():
     model = mlp("gpu")
     assert model[0].weight.device == "gpu:0"
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = tape.input(ember.Tensor(rand(4, 20), device="gpu"))
     h = model(x).retain()
-    loss = ember.mse(h, rand(4, 5))  # an array target is copied to the GPU
+    loss = F.mse_loss(h, rand(4, 5))  # an array target is copied to the GPU
     tape.backward(loss)
     assert h.device == "gpu:0"
     assert h.numpy().shape == (4, 5)
@@ -229,19 +267,19 @@ def test_replay_matches_eager(optimizer, dtype):
 
     def make_opt(model):
         if optimizer == "sgd":
-            return ember.SGD(model.parameters(), lr=0.1)
-        return ember.Adam(model.parameters(), lr=1e-2)
+            return ember.optim.SGD(model.parameters(), lr=0.1)
+        return ember.optim.Adam(model.parameters(), lr=1e-2)
 
     # Eager steps on the GPU.
     model = mlp("gpu")
     opt = make_opt(model)
-    tape = ember.Tape(dtype)
+    tape = ember.autograd.Tape(dtype)
     eager = []
     for xb, yb in batches:
         opt.zero_grad()
         x = ember.Tensor(xb, device="gpu")
         y = ember.Tensor(yb, device="gpu")
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        loss = F.cross_entropy(model(tape.input(x)), y)
         tape.backward(loss)
         opt.step()
         eager.append(loss.item())
@@ -250,14 +288,14 @@ def test_replay_matches_eager(optimizer, dtype):
     # The same steps, captured once and replayed.
     model = mlp("gpu")
     opt = make_opt(model)
-    tape = ember.Tape(dtype)
+    tape = ember.autograd.Tape(dtype)
     x = ember.Tensor.zeros((8, 20), device="gpu")
     y = ember.Tensor.zeros((8,), dtype="int32", device="gpu")
     out = ember.Tensor.zeros((), device="gpu")
 
     def step():
         opt.zero_grad()
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        loss = F.cross_entropy(model(tape.input(x)), y)
         tape.backward(loss)
         opt.step()
         out.copy_from(loss)
@@ -277,18 +315,18 @@ def _replay_long_k_mlp():
     # SD19's first layer selects ordered split-K on the RTX 5060 Ti.
     # The following operations let the graph reuse the lock buffer.
     ember.set_float32_matmul_precision("highest")
-    model = ember.Sequential(
-        ember.Linear(16384, 1024, device="gpu"),
-        ember.ReLU(inplace=True),
-        ember.Linear(1024, 10, device="gpu"),
+    model = ember.nn.Sequential(
+        ember.nn.Linear(16384, 1024, device="gpu"),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.Linear(1024, 10, device="gpu"),
     )
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = ember.Tensor.zeros((128, 16384), device="gpu")
     y = ember.Tensor.zeros((128,), dtype="int32", device="gpu")
     out = ember.Tensor.zeros((), device="gpu")
 
     def step():
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        loss = F.cross_entropy(model(tape.input(x)), y)
         out.copy_from(loss)
         tape.reset()
 
@@ -329,14 +367,14 @@ def test_replay_after_the_model_is_gone(optimizer):
         def build():
             model = mlp("gpu")
             if optimizer == "sgd":
-                opt = ember.SGD(model.parameters(), lr=0.1)
+                opt = ember.optim.SGD(model.parameters(), lr=0.1)
             else:
-                opt = ember.Adam(model.parameters(), lr=1e-2)
-            tape = ember.Tape()
+                opt = ember.optim.Adam(model.parameters(), lr=1e-2)
+            tape = ember.autograd.Tape()
 
             def step():
                 opt.zero_grad()
-                loss = ember.cross_entropy(model(tape.input(x)), y)
+                loss = F.cross_entropy(model(tape.input(x)), y)
                 tape.backward(loss)
                 opt.step()
                 out.copy_from(loss)
@@ -374,15 +412,15 @@ def test_run_on_the_gpu(captured):
     batches = [(rand(8, 20), RNG.integers(0, 5, 8)) for _ in range(4)]
 
     def steps(model):
-        opt = ember.Adam(model.parameters(), lr=1e-2)
-        tape = ember.Tape()
+        opt = ember.optim.Adam(model.parameters(), lr=1e-2)
+        tape = ember.autograd.Tape()
         x = ember.Tensor.zeros((8, 20), device="gpu")
         y = ember.Tensor.zeros((8,), dtype="int32", device="gpu")
         out = ember.Tensor.zeros((), device="gpu")
 
         def step():
             opt.zero_grad()
-            loss = ember.cross_entropy(model(tape.input(x)), y)
+            loss = F.cross_entropy(model(tape.input(x)), y)
             tape.backward(loss)
             opt.step()
             out.copy_from(loss)
@@ -414,7 +452,7 @@ def test_run_on_the_gpu(captured):
 
 def test_capture_rejects_host_copies():
     model = mlp("gpu")
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = ember.Tensor.zeros((2, 20), device="gpu")
 
     def reads_loss():
@@ -461,7 +499,7 @@ def test_float32_matmul_precision():
         # mantissa, so about 1e-3 from the float32 result instead of 1e-6.
         model = mlp("gpu")
         x = rand(64, 20)
-        tape = ember.Tape()
+        tape = ember.autograd.Tape()
         h = model[0](tape.input(ember.Tensor(x, device="gpu")))
         w = model[0].weight.numpy()
         b = model[0].bias.numpy()

@@ -5,14 +5,14 @@ rules, two ways to write a model, and a training step. [Training a network](trai
 explains the tape and the optimizer.
 
 The complete code of this page is in
-[`docs/snippets/cnn.mojo`](https://github.com/nico-byte/ember/blob/master/docs/snippets/cnn.mojo).
+[`examples/cnn.mojo`](https://github.com/nico-byte/ember/blob/master/examples/cnn.mojo).
 
 ## Images and shapes
 
 A batch of images is a tensor of shape `[batch, channels, height, width]`, as in PyTorch.
 
 ```mojo
---8<-- "docs/snippets/cnn.mojo:shapes"
+--8<-- "examples/cnn.mojo:shapes"
 ```
 
 - `Conv2d[F32](in_channels, out_channels, kernel)` has a square kernel. `stride` is 1 and
@@ -33,7 +33,7 @@ A batch of images is a tensor of shape `[batch, channels, height, width]`, as in
 `conv2d` and `max_pool2d` of `ember.ops` take tensors. Use them when you have your own weight:
 
 ```mojo
---8<-- "docs/snippets/cnn.mojo:ops"
+--8<-- "examples/cnn.mojo:ops"
 ```
 
 A third argument of `conv2d` is the bias. The functions of the same names in `ember.autograd`
@@ -42,7 +42,7 @@ take a tape and values.
 ## A model as a `Sequential`
 
 ```mojo
---8<-- "docs/snippets/cnn.mojo:sequential"
+--8<-- "examples/cnn.mojo:sequential"
 ```
 
 Each pooling layer halves the image: 28, then 14, then 7. Thus the first linear layer gets
@@ -58,7 +58,7 @@ each layer has.
 A struct with the `Module` trait lets you write the forward pass yourself:
 
 ```mojo
---8<-- "docs/snippets/cnn.mojo:model"
+--8<-- "examples/cnn.mojo:model"
 ```
 
 `ag.relu_` is the in-place ReLU, and `ag.reshape` does the work of `Flatten`. `ag.relu_`
@@ -72,7 +72,7 @@ gives all cases.
 The step is the same as for an MLP. The example uses 16 random images:
 
 ```mojo
---8<-- "docs/snippets/cnn.mojo:train"
+--8<-- "examples/cnn.mojo:train"
 ```
 
 `tape.summary()` prints the recorded step, and the loss falls:
@@ -110,7 +110,7 @@ For evaluation, call `forward` of each layer. No tape records the operations, an
 stays in memory for a backward pass:
 
 ```mojo
---8<-- "docs/snippets/cnn.mojo:predict"
+--8<-- "examples/cnn.mojo:predict"
 ```
 
 `relu_` of `ember` overwrites a tensor in place. `view` changes the shape without a copy.

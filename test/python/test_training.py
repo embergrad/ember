@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 import ember
+import ember.nn.functional as F
 
 RNG = np.random.default_rng(7)
 TOL = {"rtol": 1e-4, "atol": 1e-5}
@@ -27,7 +28,7 @@ def rand(*shape):
 
 
 def test_invalid_binary_shapes_leave_tape_usable():
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = tape.leaf(np.ones((2, 3), dtype=np.float32))
     wrong = tape.leaf(np.ones((3, 2), dtype=np.float32))
     with pytest.raises(Exception, match="shapes"):
@@ -39,9 +40,75 @@ def test_invalid_binary_shapes_leave_tape_usable():
     np.testing.assert_array_equal(bias.grad, np.full(3, 2))
 
 
+def test_invalid_shapes_and_losses():
+    with pytest.raises(Exception, match="extent"):
+        ember.Tensor.zeros((-1, 3))
+    with pytest.raises(Exception, match="extent"):
+        ember.Tensor.zeros((2**61, 8))
+    with pytest.raises(ValueError, match="matching"):
+        F.mse_loss(rand(2, 3), rand(3))
+    with pytest.raises(ValueError, match="integer"):
+        F.cross_entropy(rand(2, 3), np.array([0.1, 1.0]))
+    with pytest.raises(Exception, match="range"):
+        F.cross_entropy(rand(2, 3), [0, 3])
+    tape = ember.autograd.Tape()
+    empty = tape.input(rand(0, 2))
+    with pytest.raises(Exception, match="non-empty"):
+        empty.mean()
+    with pytest.raises(Exception, match="non-empty"):
+        F.mse_loss(empty, empty)
+    assert empty.sum().item() == 0
+
+
+def test_invalid_layer_arguments():
+    with pytest.raises(Exception, match="dimensions"):
+        ember.nn.Linear(-1, 4)
+    with pytest.raises(Exception, match="dimensions"):
+        ember.nn.Conv2d(1, 4, 0)
+    with pytest.raises(ValueError, match="stride"):
+        ember.nn.Conv2d(1, 4, 3, stride=0)
+    with pytest.raises(ValueError, match="stride"):
+        ember.nn.MaxPool2d(2, stride=-1)
+    with pytest.raises(ValueError, match="bias"):
+        F.linear(rand(2, 3), rand(4, 3), rand(2, 2))
+    tape = ember.autograd.Tape()
+    other = ember.autograd.Tape()
+    with pytest.raises(ValueError, match="different tapes"):
+        F.linear(tape.input(rand(2, 3)), tape.input(rand(4, 3)), other.input(rand(4)))
+
+
+def test_invalid_optimizer_arguments_leave_parameter_unchanged():
+    data = rand(2, 3)
+    p = ember.nn.Parameter(data)
+    for lr in (-1, float("nan"), float("inf")):
+        for optimizer in (ember.optim.SGD, ember.optim.Adam):
+            with pytest.raises(Exception, match="learning rate"):
+                optimizer([p], lr=lr)
+    for betas in ((1.0, 0.9), (0.9, -0.5)):
+        with pytest.raises(Exception, match="betas"):
+            ember.optim.Adam([p], betas=betas)
+    with pytest.raises(Exception, match="epsilon"):
+        ember.optim.Adam([p], eps=0)
+    np.testing.assert_array_equal(p.numpy(), data)
+
+
 def softmax(z):
     e = np.exp(z - z.max(axis=1, keepdims=True))
     return e / e.sum(axis=1, keepdims=True)
+
+
+@pytest.mark.parametrize("square", [False, True])
+def test_cross_entropy_backward_seed(square):
+    logits = rand(5, 3)
+    labels = np.array([0, 1, 2, 1, 2])
+    tape = ember.autograd.Tape()
+    x = tape.leaf(logits)
+    loss = F.cross_entropy(x, labels)
+    factor = 2 * loss.item() if square else 1
+    (loss * loss if square else loss).backward()
+    expected = softmax(logits)
+    expected[np.arange(len(labels)), labels] -= 1
+    np.testing.assert_allclose(x.grad, expected * (factor / len(labels)), **TOL)
 
 
 def conv_reference(x, w, b, stride, padding):
@@ -99,7 +166,7 @@ def test_conv2d_on_arrays(shape, k, stride, padding, bias):
     w = rand(5, shape[1], k, k)
     b = rand(5) if bias else None
     np.testing.assert_allclose(
-        ember.conv2d(x, w, b, stride=stride, padding=padding),
+        F.conv2d(x, w, b, stride=stride, padding=padding),
         conv_reference(x, w, b, stride, padding),
         **TOL,
     )
@@ -107,17 +174,17 @@ def test_conv2d_on_arrays(shape, k, stride, padding, bias):
 
 def test_max_pool2d_on_arrays():
     x = rand(2, 3, 8, 8)
-    np.testing.assert_allclose(ember.max_pool2d(x, 2), pool_reference(x, 2, 2))
-    np.testing.assert_allclose(ember.max_pool2d(x, 3, 1), pool_reference(x, 3, 1))
+    np.testing.assert_allclose(F.max_pool2d(x, 2), pool_reference(x, 2, 2))
+    np.testing.assert_allclose(F.max_pool2d(x, 3, 1), pool_reference(x, 3, 1))
 
 
 def test_losses_on_arrays():
     z = rand(16, 10)
     y = RNG.integers(0, 10, 16)
     expected = -np.mean(np.log(softmax(z.astype(np.float64))[np.arange(16), y]))
-    assert ember.cross_entropy(z, y) == pytest.approx(expected, rel=1e-5)
+    assert F.cross_entropy(z, y) == pytest.approx(expected, rel=1e-5)
     t = rand(16, 10)
-    assert ember.mse(z, t) == pytest.approx(np.mean((z - t) ** 2), rel=1e-5)
+    assert F.mse_loss(z, t) == pytest.approx(np.mean((z - t) ** 2), rel=1e-5)
 
 
 # --------------------------------------------------------------------------- #
@@ -128,9 +195,9 @@ def test_losses_on_arrays():
 def test_linear_cross_entropy_gradients():
     x, w, b = rand(8, 5), rand(3, 5), rand(1, 3)
     y = RNG.integers(0, 3, 8)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     xv, wv, bv = tape.leaf(x), tape.leaf(w), tape.leaf(b)
-    loss = ember.cross_entropy(ember.linear(xv, wv, bv), y)
+    loss = F.cross_entropy(F.linear(xv, wv, bv), y)
     tape.backward(loss)
 
     z = x @ w.T + b
@@ -155,7 +222,7 @@ def test_linear_cross_entropy_gradients():
 )
 def test_activation_gradients(op, derivative):
     x = rand(4, 33)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     xv = tape.leaf(x)
     getattr(ember, op)(xv).sum().backward()
     np.testing.assert_allclose(xv.grad, derivative(x), **TOL)
@@ -163,9 +230,9 @@ def test_activation_gradients(op, derivative):
 
 def test_add_mul_mean_mse_reshape():
     a, b, t = rand(4, 6), rand(4, 6), rand(3, 8)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     av, bv = tape.leaf(a), tape.leaf(b)
-    loss = ember.mse((av * bv + av).reshape(3, -1), t)
+    loss = F.mse_loss((av * bv + av).reshape(3, -1), t)
     tape.backward(loss)
     d = 2 * ((a * b + a).reshape(3, 8) - t) / t.size
     d = d.reshape(4, 6)
@@ -185,10 +252,10 @@ def test_conv_gradients_by_finite_differences():
     r = rand(2, 3, 3, 3)
 
     def run(x_array, w_array):
-        tape = ember.Tape()
+        tape = ember.autograd.Tape()
         xv, wv = tape.leaf(x_array), tape.leaf(w_array)
         loss = (
-            ember.tanh(ember.conv2d(xv, wv, stride=2, padding=1)) * tape.input(r)
+            ember.tanh(F.conv2d(xv, wv, stride=2, padding=1)) * tape.input(r)
         ).sum()
         tape.backward(loss)
         return loss.item(), xv.grad, wv.grad
@@ -210,10 +277,10 @@ def test_conv_gradients_by_finite_differences():
 
 def test_max_pool2d_gradient():
     x = rand(2, 3, 6, 6)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     xv = tape.leaf(x)
     up = rand(2, 3, 3, 3)
-    (ember.max_pool2d(xv, 2) * tape.input(up)).sum().backward()
+    (F.max_pool2d(xv, 2) * tape.input(up)).sum().backward()
     expected = np.zeros_like(x)
     for i in range(3):
         for j in range(3):
@@ -232,9 +299,9 @@ def test_max_pool2d_gradient():
 
 
 def test_freed_and_retained_values():
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = tape.input(rand(4, 5))
-    fc = ember.Linear(5, 3)
+    fc = ember.nn.Linear(5, 3)
     h = fc(x)
     kept = ember.tanh(fc(x)).retain()
     loss = (h + kept).sum()
@@ -251,7 +318,7 @@ def test_freed_and_retained_values():
 def forced_tape(dtype="float32"):
     """A tape that sends every CPU step to a thread of the Mojo runtime.
     Without this, only a step with two or more large values goes there."""
-    tape = ember.Tape(dtype)
+    tape = ember.autograd.Tape(dtype)
     tape._tape.runtime_thread_min(0)
     return tape
 
@@ -260,7 +327,7 @@ def test_runtime_thread_keeps_the_input_array():
     """The layers and the backward pass of a large step run on a thread of
     the Mojo runtime, which does not hold the GIL. They must not release the
     array of an input, also when the backward pass frees a view of it."""
-    model = ember.Sequential(ember.Flatten(), ember.Linear(12, 3))
+    model = ember.nn.Sequential(ember.nn.Flatten(), ember.nn.Linear(12, 3))
     x = rand(2, 3, 4)
     before = sys.getrefcount(x)
     tape = forced_tape()
@@ -280,8 +347,8 @@ def test_runtime_thread_errors_reach_python():
     tape = forced_tape()
     x = tape.input(rand(4, 5))
     with pytest.raises(Exception, match="matmul_nt"):
-        ember.Sequential(ember.Linear(5, 3), ember.ReLU(), ember.Linear(7, 2))(x)
-    loss = ember.Sequential(ember.Linear(5, 3))(x).sum()
+        ember.nn.Sequential(ember.nn.Linear(5, 3), ember.nn.ReLU(), ember.nn.Linear(7, 2))(x)
+    loss = ember.nn.Sequential(ember.nn.Linear(5, 3))(x).sum()
     tape.backward(loss)
     with pytest.raises(Exception, match="already ran"):
         tape.backward(loss)
@@ -294,7 +361,7 @@ def test_runtime_thread_from_a_second_python_thread():
     def work():
         tape = forced_tape()
         xv = tape.leaf(x)
-        (ember.Sequential(ember.Tanh())(xv) * xv).sum().backward()
+        (ember.nn.Sequential(ember.nn.Tanh())(xv) * xv).sum().backward()
         result["grad"] = xv.grad
 
     thread = threading.Thread(target=work)
@@ -304,15 +371,15 @@ def test_runtime_thread_from_a_second_python_thread():
     np.testing.assert_allclose(result["grad"], t + x * (1 - t * t), **TOL)
 
 
-class OwnForward(ember.Module):
+class OwnForward(ember.nn.Module):
     """A model that calls its layers one by one: no `Sequential` path."""
 
     def __init__(self):
-        self.conv = ember.Conv2d(1, 4, 3, padding=1)
-        self.pool = ember.MaxPool2d(2)
-        self.flat = ember.Flatten()
-        self.first = ember.Linear(4 * 4 * 4, 16)
-        self.last = ember.Linear(16, 5)
+        self.conv = ember.nn.Conv2d(1, 4, 3, padding=1)
+        self.pool = ember.nn.MaxPool2d(2)
+        self.flat = ember.nn.Flatten()
+        self.first = ember.nn.Linear(4 * 4 * 4, 16)
+        self.last = ember.nn.Linear(16, 5)
 
     def forward(self, x):
         x = self.flat(self.pool(self.conv(x).relu_()))
@@ -324,17 +391,17 @@ def _train_own_forward(optimizer, steps):
     rng = np.random.default_rng(11)
     model = OwnForward()
     opt = (
-        ember.SGD(model.parameters(), lr=0.05)
+        ember.optim.SGD(model.parameters(), lr=0.05)
         if optimizer == "sgd"
-        else ember.Adam(model.parameters(), lr=1e-2)
+        else ember.optim.Adam(model.parameters(), lr=1e-2)
     )
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = rng.standard_normal((6, 1, 8, 8)).astype(np.float32)
     y = rng.integers(0, 5, 6)
     losses = []
     for _ in range(steps):
         opt.zero_grad()
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        loss = F.cross_entropy(model(tape.input(x)), y)
         tape.backward(loss)
         opt.step()
         losses.append(loss.item())
@@ -371,7 +438,7 @@ def test_run_raises_what_the_function_raises():
     with pytest.raises(Stop, match="from the function"):
         ember.run(fails)
     with pytest.raises(Exception, match="matmul_nt"):
-        ember.run(lambda: ember.Linear(5, 3)(rand(4, 7)))
+        ember.run(lambda: ember.nn.Linear(5, 3)(rand(4, 7)))
     assert ember.run(lambda: 7) == 7  # the next call works
 
 
@@ -469,13 +536,13 @@ def test_run_stops_at_ctrl_c():
 def test_large_values_decide_the_runtime_thread():
     """A value with 262,144 elements or more is large. The count of the last
     step decides where the next one runs."""
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     assert tape._tape.runtime_thread_min(-1) == 2
-    small = ember.Sequential(ember.Linear(8, 8), ember.ReLU())
+    small = ember.nn.Sequential(ember.nn.Linear(8, 8), ember.nn.ReLU())
     small(tape.input(rand(4, 8))).sum().backward()
     assert tape._tape.large_values() == 0
     tape.reset()
-    large = ember.Sequential(ember.Linear(512, 512), ember.ReLU())  # the weight
+    large = ember.nn.Sequential(ember.nn.Linear(512, 512), ember.nn.ReLU())  # the weight
     for _ in range(2):  # the second step runs on a thread of the runtime
         large(tape.input(rand(512, 512))).sum().backward()  # x, product, ReLU
         assert tape._tape.large_values() == 4
@@ -485,12 +552,12 @@ def test_large_values_decide_the_runtime_thread():
     assert tape._tape.large_values() == 0
 
 
-class Twice(ember.Module):
+class Twice(ember.nn.Module):
     def forward(self, x):
         return x + x
 
 
-class OwnLinear(ember.Linear):
+class OwnLinear(ember.nn.Linear):
     def forward(self, x):
         return super().forward(x).tanh()
 
@@ -498,24 +565,24 @@ class OwnLinear(ember.Linear):
 def sequential_models():
     ember.seed(11)
     cnn = [
-        ember.Conv2d(2, 4, 3, padding=1),
-        ember.ReLU(inplace=True),
-        ember.MaxPool2d(2),
-        ember.Conv2d(4, 3, 3, stride=2, padding=1, bias=False),
-        ember.Sigmoid(),
-        ember.MaxPool2d(2, stride=1),
-        ember.Flatten(),
-        ember.Linear(3, 6, bias=False),
-        ember.Tanh(),
-        ember.ReLU(),
-        ember.Linear(6, 2),
+        ember.nn.Conv2d(2, 4, 3, padding=1),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Conv2d(4, 3, 3, stride=2, padding=1, bias=False),
+        ember.nn.Sigmoid(),
+        ember.nn.MaxPool2d(2, stride=1),
+        ember.nn.Flatten(),
+        ember.nn.Linear(3, 6, bias=False),
+        ember.nn.Tanh(),
+        ember.nn.ReLU(),
+        ember.nn.Linear(6, 2),
     ]
     mixed = [
-        ember.Flatten(),
-        ember.Linear(128, 5),
+        ember.nn.Flatten(),
+        ember.nn.Linear(128, 5),
         Twice(),
-        ember.Sequential(ember.ReLU(), OwnLinear(5, 4)),
-        ember.Linear(4, 2),
+        ember.nn.Sequential(ember.nn.ReLU(), OwnLinear(5, 4)),
+        ember.nn.Linear(4, 2),
     ]
     return {"cnn": cnn, "mixed": mixed}
 
@@ -528,15 +595,15 @@ def test_sequential_records_what_its_layers_record(name, dtype, forced):
     one call. The tape, the result and the gradients must be those of the
     layers called one after another."""
     layers = sequential_models()[name]
-    params = ember.Sequential(*layers).parameters()
-    opt = ember.SGD(params, lr=0.1)
+    params = ember.nn.Sequential(*layers).parameters()
+    opt = ember.optim.SGD(params, lr=0.1)
     x = rand(3, 2, 8, 8)
     results = []
     for one_call in (False, True):
-        tape = forced_tape(dtype) if forced else ember.Tape(dtype)
+        tape = forced_tape(dtype) if forced else ember.autograd.Tape(dtype)
         v = tape.input(x)
         if one_call:
-            v = ember.Sequential(*layers)(v)
+            v = ember.nn.Sequential(*layers)(v)
         else:
             for layer in layers:
                 v = layer(v)
@@ -555,22 +622,22 @@ def test_sequential_records_what_its_layers_record(name, dtype, forced):
 
 def test_sequential_on_arrays_and_empty():
     x = rand(2, 5)
-    model = ember.Sequential(ember.Linear(5, 3), ember.ReLU())
-    tape = ember.Tape()
+    model = ember.nn.Sequential(ember.nn.Linear(5, 3), ember.nn.ReLU())
+    tape = ember.autograd.Tape()
     np.testing.assert_allclose(model(tape.input(x)).numpy(), model(x), **TOL)
     xv = tape.input(x)
-    assert ember.Sequential()(xv) is xv
+    assert ember.nn.Sequential()(xv) is xv
 
-    class ToArray(ember.Module):
+    class ToArray(ember.nn.Module):
         def forward(self, x):
             return x.numpy()
 
-    mixed = ember.Sequential(ember.Linear(5, 3), ToArray(), ember.ReLU())
+    mixed = ember.nn.Sequential(ember.nn.Linear(5, 3), ToArray(), ember.nn.ReLU())
     np.testing.assert_allclose(mixed(tape.input(x)), np.maximum(mixed[0](x), 0), **TOL)
 
 
 def test_stale_values_and_mixed_tapes():
-    tape, other = ember.Tape(), ember.Tape()
+    tape, other = ember.autograd.Tape(), ember.autograd.Tape()
     x = tape.input(rand(2, 2))
     with pytest.raises(ValueError, match="different tapes"):
         x + other.input(rand(2, 2))
@@ -580,16 +647,16 @@ def test_stale_values_and_mixed_tapes():
 
 
 def test_relu_inplace_refuses_inputs():
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = tape.input(rand(3, 3))
     with pytest.raises(Exception, match="relu_"):
         x.relu_()
-    y = ember.relu_(ember.Linear(3, 3)(x))
+    y = ember.relu_(ember.nn.Linear(3, 3)(x))
     assert y.shape == (3, 3)
 
 
 def test_input_is_converted():
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = tape.input(np.arange(12, dtype=np.int64).reshape(3, 4)[:, ::2])
     np.testing.assert_array_equal(x.numpy(), [[0, 2], [4, 6], [8, 10]])
 
@@ -601,16 +668,16 @@ def test_input_is_converted():
 
 def test_layers_on_arrays_match_the_tape():
     ember.seed(1)
-    model = ember.Sequential(
-        ember.Conv2d(1, 4, 3, padding=1),
-        ember.ReLU(),
-        ember.MaxPool2d(2),
-        ember.Flatten(),
-        ember.Linear(64, 10),
-        ember.Sigmoid(),
+    model = ember.nn.Sequential(
+        ember.nn.Conv2d(1, 4, 3, padding=1),
+        ember.nn.ReLU(),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Flatten(),
+        ember.nn.Linear(64, 10),
+        ember.nn.Sigmoid(),
     )
     x = rand(3, 1, 8, 8)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     np.testing.assert_allclose(model(x), model(tape.input(x)).numpy(), **TOL)
     assert len(model.parameters()) == 4
     assert [p.shape for p in model.parameters()] == [
@@ -622,7 +689,7 @@ def test_layers_on_arrays_match_the_tape():
 
 
 def test_state_dict_round_trip():
-    a, b = ember.Linear(4, 2), ember.Linear(4, 2)
+    a, b = ember.nn.Linear(4, 2), ember.nn.Linear(4, 2)
     b.load_state_dict(a.state_dict())
     x = rand(5, 4)
     np.testing.assert_array_equal(a(x), b(x))
@@ -634,11 +701,11 @@ def test_state_dict_file_round_trip(tmp_path):
     """The docs' way to save a model: `np.savez` and `np.load`."""
 
     def build():
-        return ember.Sequential(
-            ember.Conv2d(1, 4, 3, padding=1),
-            ember.ReLU(),
-            ember.Flatten(),
-            ember.Linear(4 * 6 * 6, 3),
+        return ember.nn.Sequential(
+            ember.nn.Conv2d(1, 4, 3, padding=1),
+            ember.nn.ReLU(),
+            ember.nn.Flatten(),
+            ember.nn.Linear(4 * 6 * 6, 3),
         )
 
     a, b = build(), build()
@@ -650,16 +717,16 @@ def test_state_dict_file_round_trip(tmp_path):
     np.testing.assert_array_equal(a(x), b(x))
     assert list(a.state_dict()) == ["p0", "p1", "p2", "p3"]
     with pytest.raises(ValueError):
-        ember.Linear(4, 2).load_state_dict(np.load(path))
+        ember.nn.Linear(4, 2).load_state_dict(np.load(path))
 
 
 def test_sgd_step():
-    p = ember.Parameter(rand(3, 4))
+    p = ember.nn.Parameter(rand(3, 4))
     before = p.numpy()
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     x = rand(2, 4)
-    ember.linear(tape.input(x), p).sum().backward()
-    opt = ember.SGD([p], lr=0.1)
+    F.linear(tape.input(x), p).sum().backward()
+    opt = ember.optim.SGD([p], lr=0.1)
     grad = p.grad
     np.testing.assert_allclose(grad, np.tile(x.sum(axis=0), (3, 1)), **TOL)
     opt.step()
@@ -669,21 +736,21 @@ def test_sgd_step():
 
 
 def test_adam_first_step():
-    p = ember.Parameter(rand(5, 3))
+    p = ember.nn.Parameter(rand(5, 3))
     before = p.numpy()
-    tape = ember.Tape()
-    ember.linear(tape.input(rand(4, 3)), p).sum().backward()
+    tape = ember.autograd.Tape()
+    F.linear(tape.input(rand(4, 3)), p).sum().backward()
     g = p.grad
-    ember.Adam([p], lr=0.01).step()
+    ember.optim.Adam([p], lr=0.01).step()
     # After one step m̂ = g and v̂ = g², so the step is lr * g / (|g| + eps).
     np.testing.assert_allclose(p.numpy(), before - 0.01 * g / (np.abs(g) + 1e-8), **TOL)
 
 
 def test_gradients_accumulate_until_zero_grad():
-    fc = ember.Linear(3, 2)
+    fc = ember.nn.Linear(3, 2)
     x = rand(4, 3)
     for _ in range(2):
-        tape = ember.Tape()
+        tape = ember.autograd.Tape()
         fc(tape.input(x)).sum().backward()
     np.testing.assert_allclose(fc.bias.grad, np.full((1, 2), 8.0), **TOL)
 
@@ -692,12 +759,12 @@ def test_training_reduces_the_loss():
     ember.seed(3)
     x = rand(128, 2)
     y = (x[:, 0] * x[:, 1] > 0).astype(np.int64)  # XOR of the signs
-    model = ember.Sequential(ember.Linear(2, 32), ember.Tanh(), ember.Linear(32, 2))
-    opt = ember.Adam(model.parameters(), lr=0.05)
-    tape = ember.Tape()
+    model = ember.nn.Sequential(ember.nn.Linear(2, 32), ember.nn.Tanh(), ember.nn.Linear(32, 2))
+    opt = ember.optim.Adam(model.parameters(), lr=0.05)
+    tape = ember.autograd.Tape()
     losses = []
     for _ in range(150):
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        loss = F.cross_entropy(model(tape.input(x)), y)
         tape.backward(loss)
         losses.append(loss.item())
         opt.step()
@@ -709,9 +776,9 @@ def test_training_reduces_the_loss():
 
 def test_optimizer_errors():
     with pytest.raises(ValueError):
-        ember.SGD([], lr=0.1)
+        ember.optim.SGD([], lr=0.1)
     with pytest.raises(TypeError):
-        ember.SGD([np.zeros(3)], lr=0.1)
+        ember.optim.SGD([np.zeros(3)], lr=0.1)
 
 
 # --------------------------------------------------------------------------- #
@@ -722,14 +789,14 @@ def test_optimizer_errors():
 def test_cnn_matches_torch():
     torch = pytest.importorskip("torch")
     ember.seed(5)
-    model = ember.Sequential(
-        ember.Conv2d(1, 6, 5, padding=2),
-        ember.ReLU(inplace=True),
-        ember.MaxPool2d(2),
-        ember.Conv2d(6, 8, 3, stride=2),
-        ember.ReLU(),
-        ember.Flatten(),
-        ember.Linear(72, 10),
+    model = ember.nn.Sequential(
+        ember.nn.Conv2d(1, 6, 5, padding=2),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Conv2d(6, 8, 3, stride=2),
+        ember.nn.ReLU(),
+        ember.nn.Flatten(),
+        ember.nn.Linear(72, 10),
     )
     ref = torch.nn.Sequential(
         torch.nn.Conv2d(1, 6, 5, padding=2),
@@ -746,11 +813,11 @@ def test_cnn_matches_torch():
     x = rand(4, 1, 14, 14)
     y = RNG.integers(0, 10, 4)
 
-    opt = ember.SGD(model.parameters(), lr=0.1)
+    opt = ember.optim.SGD(model.parameters(), lr=0.1)
     ref_opt = torch.optim.SGD(ref.parameters(), lr=0.1)
     for _ in range(3):
-        tape = ember.Tape()
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        tape = ember.autograd.Tape()
+        loss = F.cross_entropy(model(tape.input(x)), y)
         tape.backward(loss)
         ref_loss = torch.nn.functional.cross_entropy(
             ref(torch.from_numpy(x)), torch.from_numpy(y)

@@ -59,8 +59,9 @@ markdown_extensions:
       check_paths: true
       dedent_subsections: true
 
-not_in_nav: |
-  /snippets/
+exclude_docs: |
+  **/__pycache__/
+  **/*.pyc
 
 nav:
   - Home: index.md
@@ -78,35 +79,6 @@ nav:
       - Save and load a model: guide/save-load.md
       - Showing the graph: guide/visualize.md
       - Testing: guide/testing.md
-  - Experiments:
-      - GPU rental playbook: performance/gpu-playbook.md
-      - Submitting GPU results with a kernel fix: performance/gpu-contributions.md
-      - MNIST: experiments/mnist.md
-      - NIST SD19 digits: experiments/sd19.md
-      - Fused formulas: experiments/fused.md
-  - Performance:
-      - Benchmark results: performance/results.md
-      - A100-SXM4-80GB / Ember 0.3.9 / PyTorch 2.15.0: performance/results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132/index.md
-      - RTX 5060 Ti / Ember 0.3.8 / PyTorch 2.15.0: performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132/index.md
-      - Historical measurements:
-          - CPU training: performance/results/cpu.md
-          - Python overhead: performance/results/python.md
-          - GPU profiles: performance/results/profiles.md
-          - GPU operations: performance/gpu-speed.md
-          - CPU benchmarks: performance/benchmarks.md
-      - How the matmul works: performance/matmul-design.md
-      - GPU kernels:
-          - How the GPU kernels work: performance/gpu-kernels.md
-          - GPU tuning and profiles: performance/gpu-tuning.md
-          - Elementwise, sums and pooling: performance/gpu-elementwise.md
-          - Matrix product: performance/gpu-matmul.md
-          - Tensor cores: performance/gpu-tensor-cores.md
-          - Convolution: performance/gpu-conv.md
-          - Training: performance/gpu-training.md
-          - What was tried and not used: performance/gpu-dead-ends.md
-  - Autograd: autograd/design.md
-  - Roadmap: roadmap.md
-  - History: history.md
   - API reference:
       - reference/index.md
       - ember.tensor: reference/tensor.md
@@ -116,6 +88,29 @@ nav:
       - ember.optim: reference/optim.md
       - ember.autograd: reference/autograd.md
       - "Python: ember": reference/python.md
+  - Examples and experiments:
+      - MNIST: experiments/mnist.md
+      - NIST SD19 digits: experiments/sd19.md
+      - Fused formulas: experiments/fused.md
+  - Performance:
+      - Benchmark results: performance/results.md
+      - A100-SXM4-80GB / Ember 0.3.9 / PyTorch 2.15.0: performance/results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132/index.md
+      - RTX 5060 Ti / Ember 0.3.8 / PyTorch 2.15.0: performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132/index.md
+      - GPU rental playbook: performance/gpu-playbook.md
+      - Submitting GPU results with a kernel fix: performance/gpu-contributions.md
+      - GPU tuning and profiles: performance/gpu-tuning.md
+  - Architecture:
+      - Autograd: autograd/design.md
+      - How the matmul works: performance/matmul-design.md
+      - GPU kernels:
+          - How the GPU kernels work: performance/gpu-kernels.md
+          - Elementwise, sums and pooling: performance/gpu-elementwise.md
+          - Matrix product: performance/gpu-matmul.md
+          - Tensor cores: performance/gpu-tensor-cores.md
+          - Convolution: performance/gpu-conv.md
+          - Training: performance/gpu-training.md
+          - Optimization notes: performance/gpu-dead-ends.md
+  - Roadmap: roadmap.md
   - Contributing: contributing.md
   - Bibliography: bibliography.md
   - Changelog: changelog.md

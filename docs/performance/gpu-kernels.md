@@ -1,17 +1,12 @@
 # How the GPU kernels work
 
-See [GPU tuning and profiles](gpu-tuning.md) for kernel selection, measured
-profile changes and instructions for testing a new device.
+See [GPU tuning and profiles](gpu-tuning.md) for kernel selection and testing a new device.
 See [benchmark results](results.md) for versioned training comparisons.
 
 Ember's GPU kernels are its own Mojo code. They use the low-level GPU API that ships with Mojo
 (`max.gpu`: launches, thread indices, block primitives). They do not use Modular's kernel
 libraries (`max.algorithm`, `linalg`, `nn`), so you can read and tune every kernel here. That
-includes the matrix product and the convolution. The [history](../history.md#the-gpu-backend)
-gives the plan of the work.
-
-The historical kernel studies linked below used an NVIDIA RTX 5060 Ti (Blackwell, sm_120, 16 GB, 448 GB/s)
-under WSL 2. The software is Mojo 1.2 and PyTorch 2.15 (CUDA 13.2).
+includes the matrix product and the convolution.
 
 This page describes how an operation becomes a kernel launch. The other pages describe the
 kernels:
@@ -23,8 +18,7 @@ kernels:
 | [Tensor cores](gpu-tensor-cores.md) | Products in TF32 and in bfloat16, and convolutions in bfloat16. |
 | [Convolution](gpu-conv.md) | Convolutions as matrix products, and direct kernels for few channels. |
 | [Training](gpu-training.md) | The kernels of a training step, step capture and mixed-precision training. |
-| [Speed against PyTorch](gpu-speed.md) | How the kernels were measured, and the tables. |
-| [What was tried and not used](gpu-dead-ends.md) | Ideas that were tested and dropped, with their results. |
+| [Optimization notes](gpu-dead-ends.md) | Tradeoffs to check before changing the kernels. |
 
 The source files:
 
@@ -48,7 +42,7 @@ loop. On the GPU it allocates the output on the same GPU and calls a launcher su
 `ember.kernels.gpu.elementwise.unary`.
 
 Each GPU has one `DeviceContext`, created on first use and shared by all tensors on that GPU.
-Creating one costs about a hundred milliseconds. Mojo 1.2 has no global variables, so the
+Mojo 1.2 has no global variables, so the
 contexts live in a `_Global` of the standard library. A context owns one stream: launches and
 allocations are queued on it in order and return at once. Only operations that need the result
 on the host wait, such as `Tensor.to(Device.cpu())` or `item()`.
@@ -66,17 +60,13 @@ on macOS, Mojo compiles none of it. A GPU operation then raises an error that sa
 
 A launch is `ctx.enqueue_function[kernel](arguments, grid_dim=..., block_dim=...)`. The context
 loads each compiled kernel on its first launch and keeps it, so later launches only look it up.
-A launch with a small grid costs about 6 µs, of which the allocation of the output takes
-0.35 µs. That is a limit for small tensors: PyTorch measured the same 7 to 8 µs per small
-operation on this machine.
+For many small operations the CPU launch overhead can dominate the arithmetic.
 
 ### Why the compiled kernels are not cached by Ember
 
 The Mojo documentation describes a second way to launch: compile a kernel once with
 `ctx.compile_function[kernel]()`, keep the returned `DeviceFunction` and launch it again with
-`ctx.enqueue_function(compiled, ...)`. That skips the lookup. On this machine it saved 0.5 to
-1 µs per launch (5.5 to 7.3 µs instead of 6.4 to 7.5 µs). Ember cannot use it yet, because
-Mojo 1.2 cannot express where to keep the compiled kernels:
+`ctx.enqueue_function(compiled, ...)`. That skips the lookup. Mojo 1.2 limits where Ember can store those compiled kernels.
 
 1. **A cache needs a slot per kernel.** Each compiled kernel has its own type,
    `DeviceFunction[kernel, argument_types]`, so one list cannot hold them all. Without global
@@ -97,5 +87,4 @@ Mojo 1.2 cannot express where to keep the compiled kernels:
 
 One cache for all kernels would need to store the compiled kernels as untyped handles. It would
 cast them back with unsafe bitcasts of a private type, which any Mojo update could break
-silently. That is not worth under 1 µs per launch. Capturing a whole training step and replaying
-it (step 5 of the roadmap) removes the cost of every launch, the lookup included.
+silently. [Step capture](gpu-training.md#step-capture) amortizes the lookup across replays.

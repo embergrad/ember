@@ -18,7 +18,7 @@ from std.sys import (
 )
 from std.sys.defines import get_defined_int
 from ember.kernels.cpu.parallel import parallelize
-from ember.tensor import Tensor
+from ember.tensor import Tensor, TensorLayout
 from ember.tensor._pointer import DataPointer
 from ember.kernels.cpu.intmath import _roundup
 from ember.kernels.cpu.pack import (
@@ -74,7 +74,9 @@ def _matmul_impl[
         # Empty sum: no K-block runs, so write the zeros here.
         for i in range(M):
             for j in range(N):
-                C[i, j] = 0
+                C.unsafe_ptr().unsafe_store(
+                    i * C.layout.strides[0] + j * C.layout.strides[1], 0
+                )
         return
     var workers = 1 if serial else _choose_workers(M, N, K, num_logical_cores())
 
@@ -278,10 +280,15 @@ def _micro_kernel[
 
 def _widen[dtype: DType](x: Tensor[dtype]) -> Tensor[DType.float32]:
     """A row-major float32 copy of a 2D tensor."""
-    var r = Tensor[DType.float32](x.layout.shape.copy())
+    var r = Tensor[DType.float32]._allocate(TensorLayout(x.layout.shape))
     for i in range(x.layout.shape[0]):
         for j in range(x.layout.shape[1]):
-            r[i, j] = x[i, j].cast[DType.float32]()
+            r.unsafe_ptr().unsafe_store(
+                i * r.layout.strides[0] + j,
+                x.unsafe_ptr()
+                .unsafe_load(i * x.layout.strides[0] + j * x.layout.strides[1])
+                .cast[DType.float32](),
+            )
     return r^
 
 
@@ -329,13 +336,18 @@ def gemm[
         comptime if accumulate:
             c32 = _widen(C)
         else:
-            c32 = Tensor[DType.float32](C.layout.shape.copy())
+            c32 = Tensor[DType.float32]._allocate(TensorLayout(C.layout.shape))
         gemm[m, n, k, transpose_a, transpose_b, accumulate, serial](
             c32, a32, b32
         )
         for i in range(C.layout.shape[0]):
             for j in range(C.layout.shape[1]):
-                C[i, j] = c32[i, j].cast[dtype]()
+                C.unsafe_ptr().unsafe_store(
+                    i * C.layout.strides[0] + j * C.layout.strides[1],
+                    c32.unsafe_ptr()
+                    .unsafe_load(i * c32.layout.strides[0] + j)
+                    .cast[dtype](),
+                )
         return
     comptime params = matmul_params[dtype]()
     comptime mr = params[0]

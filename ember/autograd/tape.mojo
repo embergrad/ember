@@ -209,7 +209,7 @@ struct Tape[dtype: DType](Sized):
         self._shapes.append(tensor.layout.shape.copy())
         self._devices.append(tensor.device())
         self._values.append(tensor^)
-        self._grads.append(Tensor[Self.dtype](TensorLayout([0])))
+        self._grads.append(Tensor[Self.dtype]._allocate(TensorLayout([0])))
         self._has_grad.append(False)
         self._uniform.append(False)
         self._uniform_value.append(0)
@@ -234,12 +234,12 @@ struct Tape[dtype: DType](Sized):
         """
         if self._values[v.id].size > 0:
             self._held -= self._values[v.id].size
-            self._values[v.id] = Tensor[Self.dtype](TensorLayout([0]))
+            self._values[v.id] = Tensor[Self.dtype]._allocate(TensorLayout([0]))
 
     def _free_grad(mut self, v: Value):
         if self._grads[v.id].size > 0:
             self._held -= self._grads[v.id].size
-            self._grads[v.id] = Tensor[Self.dtype](TensorLayout([0]))
+            self._grads[v.id] = Tensor[Self.dtype]._allocate(TensorLayout([0]))
         self._has_grad[v.id] = False
         self._uniform[v.id] = False
 
@@ -542,7 +542,7 @@ struct Tape[dtype: DType](Sized):
         ref g = self._grads[v.id]
         if not (self._freeable(v) and g._is_sole_owner() and g.is_contiguous()):
             return g.copy()
-        var taken = Tensor[Self.dtype](TensorLayout([0]))
+        var taken = Tensor[Self.dtype]._allocate(TensorLayout([0]))
         swap(taken, self._grads[v.id])
         self._held -= taken.size
         self._has_grad[v.id] = False

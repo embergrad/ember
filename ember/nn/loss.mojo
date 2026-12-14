@@ -35,6 +35,15 @@ def cross_entropy[
     """
     if logits.rank() != 2:
         raise Error("cross_entropy: logits must be 2D [batch, classes]")
+    if (
+        logits.size == 0
+        or logits.device().is_gpu()
+        or not logits.is_contiguous()
+    ):
+        raise Error(
+            "cross_entropy: expected non-empty contiguous CPU logits for host"
+            " labels"
+        )
     var rows = logits.layout.shape[0]
     var cols = logits.layout.shape[1]
     if len(labels) != rows:
@@ -102,6 +111,17 @@ def cross_entropy[
         raise Error("cross_entropy: logits must be 2D [batch, classes]")
     var rows = logits.layout.shape[0]
     var cols = logits.layout.shape[1]
+    if (
+        logits.size == 0
+        or not logits.device().is_gpu()
+        or labels.device() != logits.device()
+        or labels.rank() != 1
+        or not labels.is_contiguous()
+    ):
+        raise Error(
+            "cross_entropy: expected non-empty GPU logits and a contiguous"
+            " label vector on the same GPU"
+        )
     if labels.size != rows:
         raise Error(
             String(t"cross_entropy: {labels.size} labels for {rows} rows")

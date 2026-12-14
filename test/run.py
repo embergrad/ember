@@ -11,16 +11,16 @@ import argparse
 
 
 def discover_test_files():
-    """Discover all test files in the current directory"""
+    """Discover native test suites under test/mojo."""
     discovered_test_files = []
-    for file in os.listdir("."):
+    for file in sorted(os.listdir("mojo")):
         if file.endswith("_test.mojo") and file != "__init__.mojo":
             # Extract the test name (e.g., matmul_test.mojo -> matmul)
             test_name = file[:-10]  # Remove '_test.mojo'
             module_name = file[:-5]  # Remove '.mojo' to get module name
 
             # Look for test functions in the file
-            test_functions = find_test_functions(file, test_name)
+            test_functions = find_test_functions(os.path.join("mojo", file), test_name)
 
             if test_functions["main_functions"]:
                 # Create an entry for each main test function in the file
@@ -28,7 +28,7 @@ def discover_test_files():
                     discovered_test_files.append(
                         {
                             "file": file,
-                            "module": module_name,
+                            "module": f"mojo.{module_name}",
                             "function": main_function,
                             "individual_tests": test_functions["individual_tests"],
                             "name": f"{test_name}::{main_function}",
@@ -115,8 +115,8 @@ def run_tests(module_name=None, filter_pattern=None):
     print(f"Using module name: {module_name}")
 
     # Check if we're in the test directory
-    if not os.path.exists("./matmul_test.mojo"):
-        print("Error: ./matmul_test.mojo not found")
+    if not os.path.isdir("mojo"):
+        print("Error: native suite directory not found")
         print("Please run this script from the test directory")
         return False
 

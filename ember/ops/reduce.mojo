@@ -31,6 +31,8 @@ def sum[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
     """
     _contiguous(x, "sum")
     var device = x.device()
+    if x.size == 0:
+        return Tensor[dtype].zeros(List[Int](), device)
     if device.is_cpu():
         return Tensor[dtype].scalar(
             Scalar[dtype](cpu_reduce.sum_all(x.unsafe_ptr(), x.size))
@@ -66,6 +68,8 @@ def sum_rows[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
     var rows = x.layout.shape[0]
     var cols = x.layout.shape[1]
     var device = x.device()
+    if x.size == 0:
+        return Tensor[dtype].zeros([cols], device)
     var result = Tensor[dtype].uninitialized([cols], device)
     if device.is_cpu():
         cpu_reduce.sum_rows(result.unsafe_ptr(), x.unsafe_ptr(), rows, cols)

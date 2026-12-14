@@ -1,0 +1,18 @@
+# Ember examples
+
+Run these commands from the repository root after `uv sync`.
+
+| Example | Command |
+| --- | --- |
+| [Tensors, matrix products and layers](quickstart.mojo) | `make run` |
+| [Training with a tape and SGD](training.mojo) | `uv run mojo run -I . examples/training.mojo` |
+| [Convolutional network](cnn.mojo) | `uv run mojo run -I . examples/cnn.mojo` |
+| [GPU tensors and transfers](gpu.mojo) | `uv run mojo run -I . examples/gpu.mojo` |
+| [Capturing a GPU step](training_gpu.mojo) | `uv run mojo run -I . examples/training_gpu.mojo` |
+| [Running a compiled training loop](built.mojo) | `uv run mojo run -I . examples/built.mojo` |
+| [Inspecting an SD19 training graph](visualize.mojo) | `make visualize` |
+
+Open `build/examples/tape.json` in the
+[tape viewer](https://nico-byte.github.io/ember/guide/visualize/).
+The [experiments](../experiments/README.md) train on real datasets.
+Use the [benchmark suite](../benchmarks/README.md) for performance measurements.

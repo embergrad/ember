@@ -1,19 +1,19 @@
 # Quickstart
 
 This page shows the three main parts of Ember: tensors, matrix products and layers. The code
-comes from [`docs/snippets/quickstart.mojo`](https://github.com/nico-byte/ember/blob/master/docs/snippets/quickstart.mojo).
+comes from [`examples/quickstart.mojo`](https://github.com/nico-byte/ember/blob/master/examples/quickstart.mojo).
 The documentation build compiles and runs that file, so the examples stay correct.
 
 Run the full file:
 
 ```sh
-uv run mojo run -I . docs/snippets/quickstart.mojo
+uv run mojo run -I . examples/quickstart.mojo
 ```
 
 ## Tensors
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:tensors"
+--8<-- "examples/quickstart.mojo:tensors"
 ```
 
 A new tensor is zero-initialized. `rand()` fills it with uniform values. You read and write
@@ -23,7 +23,7 @@ and NumPy data.
 ## Matrix products
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:matmul"
+--8<-- "examples/quickstart.mojo:matmul"
 ```
 
 `matmul` follows `torch.matmul`. `matmul_nt(a, w)` calculates `a @ w.T`. Use it when the
@@ -33,7 +33,7 @@ right operand is stored as `[out, in]`, as a layer weight is. The
 ## A layer
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:layer"
+--8<-- "examples/quickstart.mojo:layer"
 ```
 
 `Linear` stores its weight as `[out_features, in_features]`, as `torch.nn.Linear` does. To

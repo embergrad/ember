@@ -2,7 +2,7 @@
 """Make a release commit and tag, and write CHANGELOG.md from the git history.
 
 Usage:
-    ./version.sh                               # interactive: overview, prompt, confirm
+    make release                               # interactive: overview, prompt, confirm
     python scripts/release.py                  # the same
     python scripts/release.py 0.3.0            # release v0.3.0
     python scripts/release.py 0.3.0 --dry-run  # show what would happen
@@ -321,7 +321,7 @@ def release(version: str, dry_run: bool) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Interactive mode (./version.sh)
+# Interactive mode (make release)
 # --------------------------------------------------------------------------- #
 
 

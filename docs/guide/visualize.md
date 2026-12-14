@@ -2,11 +2,14 @@
 
 A tape records each operation of the forward pass. Three functions show what it recorded:
 a summary table, a Graphviz file and a JSON file for the viewer on this page. The code comes
-from [`docs/snippets/visualize.mojo`](https://github.com/nico-byte/ember/blob/master/docs/snippets/visualize.mojo).
-It records one training step of the [SD19](../experiments/sd19.md) network:
+from [`examples/visualize.mojo`](https://github.com/nico-byte/ember/blob/master/examples/visualize.mojo).
+It records one training step of the [SD19](../experiments/sd19.md) network.
+
+Run `make visualize` from the repository root to write `tape.dot` and
+`tape.json` under `build/examples/`.
 
 ```mojo
---8<-- "docs/snippets/visualize.mojo:record"
+--8<-- "examples/visualize.mojo:record"
 ```
 
 `Linear(..., name="fc1")` names the parameters `fc1.weight` and `fc1.bias`. `tape.set_name`

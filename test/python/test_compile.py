@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import ember
+import ember.nn.functional as F
 
 RNG = np.random.default_rng(11)
 TOL = {"rtol": 2e-5, "atol": 2e-6}
@@ -123,7 +124,7 @@ def test_out_array():
     for bad in (np.empty((33, 8), np.float32), np.empty((33, 7)), out.T, [0.0]):
         with pytest.raises(ValueError, match="out must be"):
             gelu(x, out=bad)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     with pytest.raises(TypeError, match="out= with a Value"):
         gelu(tape.input(x), out=out)
 
@@ -283,8 +284,8 @@ def test_errors():
 @pytest.mark.parametrize("device", DEVICES)
 def test_tape_forward_and_gradient(device):
     x = rand(16, 24)
-    layer = ember.Linear(24, 12, device=device)
-    tape = ember.Tape()
+    layer = ember.nn.Linear(24, 12, device=device)
+    tape = ember.autograd.Tape()
     h = layer(tape.input(ember.Tensor(x, device=device))).retain()
     y = gelu(h).retain()
     tape.backward(y.sum())
@@ -301,8 +302,8 @@ def test_tape_gradient_by_differences(device):
     float64, for each input of a formula of four."""
     shape = (6, 7)
     arrays = [rand(*shape) for _ in range(3)] + [np.abs(rand(*shape)) + 0.1]
-    params = [ember.Parameter(a, device=device) for a in arrays]
-    tape = ember.Tape()
+    params = [ember.nn.Parameter(a, device=device) for a in arrays]
+    tape = ember.autograd.Tape()
     out = blend(*[tape.param(p) for p in params])
     assert "blend" in tape.summary()
     tape.backward(out.sum())
@@ -323,8 +324,8 @@ def test_tape_all_operations_gradient(device):
     x = (np.abs(rand(40)) + 0.6) * np.where(RNG.random(40) < 0.5, -1, 1)
     y = (np.abs(rand(40)) + 1.2) * np.where(RNG.random(40) < 0.5, -1, 1)
     x, y = x.astype(np.float32), y.astype(np.float32)
-    px, py = ember.Parameter(x, device=device), ember.Parameter(y, device=device)
-    tape = ember.Tape()
+    px, py = ember.nn.Parameter(x, device=device), ember.nn.Parameter(y, device=device)
+    tape = ember.autograd.Tape()
     tape.backward(many(tape.param(px), tape.param(py)).sum())
     eps = 1e-6
     x64, y64 = x.astype(np.float64), y.astype(np.float64)
@@ -335,9 +336,9 @@ def test_tape_all_operations_gradient(device):
 
 
 def test_tape_mixes_values_arrays_and_scalars():
-    p = ember.Parameter(rand(5, 5))
+    p = ember.nn.Parameter(rand(5, 5))
     target = rand(5, 5)
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     loss = huber(tape.param(p), target, 0.7).mean()
     tape.backward(loss)
     d = p.numpy().astype(np.float64) - target
@@ -345,7 +346,7 @@ def test_tape_mixes_values_arrays_and_scalars():
     np.testing.assert_allclose(p.grad, want, rtol=1e-4, atol=1e-6)
     # A Parameter beside a Value joins the tape.
     tape.reset()
-    q = ember.Parameter(p.numpy())
+    q = ember.nn.Parameter(p.numpy())
     tape.backward(huber(q, tape.input(target), 0.7).mean())
     np.testing.assert_allclose(q.grad, want, rtol=1e-4, atol=1e-6)
     with pytest.raises(TypeError, match="tape.param"):
@@ -360,9 +361,9 @@ def test_compiled_parameter_accumulation(device):
 
     x = rand(1003)
     weights = rand(1003)
-    p = ember.Parameter(x, device=device)
-    opt = ember.SGD([p], lr=0.1)
-    tape = ember.Tape()
+    p = ember.nn.Parameter(x, device=device)
+    opt = ember.optim.SGD([p], lr=0.1)
+    tape = ember.autograd.Tape()
     for step in range(3):
         if step == 2:
             opt.zero_grad()
@@ -383,8 +384,8 @@ def test_compiled_bfloat16_rounds_before_accumulation(device):
     def difference(a, b):
         return 1.003 * b - a
 
-    p = ember.Parameter(rand(37), device=device)
-    tape = ember.Tape(dtype="bfloat16")
+    p = ember.nn.Parameter(rand(37), device=device)
+    tape = ember.autograd.Tape(dtype="bfloat16")
     v = tape.param(p)
     tape.backward(difference(v, v).sum())
     # The second contribution rounds to 1 in bfloat16 before it meets -1.
@@ -399,8 +400,8 @@ def test_compiled_gradient_at_argument_limit(device):
     def scale(x, a, b, c, d, e, f):
         return x * (a + b + c + d + e + f)
 
-    p = ember.Parameter(rand(37), device=device)
-    tape = ember.Tape()
+    p = ember.nn.Parameter(rand(37), device=device)
+    tape = ember.autograd.Tape()
     for factor in (1, 2):
         y = scale(tape.param(p), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
         tape.backward(y.sum())
@@ -413,8 +414,8 @@ def test_relu_slope_at_zero_is_zero():
     def my_relu(x):
         return np.maximum(x, 0)
 
-    p = ember.Parameter(np.array([-1.0, 0.0, 2.0], np.float32))
-    tape = ember.Tape()
+    p = ember.nn.Parameter(np.array([-1.0, 0.0, 2.0], np.float32))
+    tape = ember.autograd.Tape()
     tape.backward(my_relu(tape.param(p)).sum())
     np.testing.assert_array_equal(p.grad, [0.0, 0.0, 1.0])
 
@@ -422,8 +423,8 @@ def test_relu_slope_at_zero_is_zero():
 @pytest.mark.parametrize("device", DEVICES)
 def test_tape_bfloat16(device):
     x = rand(16, 24)
-    layer = ember.Linear(24, 12, device=device)
-    tape = ember.Tape(dtype="bfloat16")
+    layer = ember.nn.Linear(24, 12, device=device)
+    tape = ember.autograd.Tape(dtype="bfloat16")
     h = layer(tape.input(ember.Tensor(x, device=device))).retain()
     y = gelu(h).retain()
     tape.backward(y.sum())
@@ -438,12 +439,12 @@ def test_training_with_a_compiled_activation():
     ember.seed(3)
     x = rand(64, 8)
     target = np.tanh(x @ rand(8, 1))
-    a, b = ember.Linear(8, 16), ember.Linear(16, 1)
-    opt = ember.Adam([*a.parameters(), *b.parameters()], lr=0.02)
-    tape = ember.Tape()
+    a, b = ember.nn.Linear(8, 16), ember.nn.Linear(16, 1)
+    opt = ember.optim.Adam([*a.parameters(), *b.parameters()], lr=0.02)
+    tape = ember.autograd.Tape()
     losses = []
     for _ in range(60):
-        loss = ember.mse(b(gelu(a(tape.input(x)))), tape.input(target))
+        loss = F.mse_loss(b(gelu(a(tape.input(x)))), tape.input(target))
         tape.backward(loss)
         losses.append(loss.item())
         opt.step()
@@ -459,17 +460,17 @@ def test_captured_step_replays_a_compiled_formula():
 
     def model():
         ember.seed(5)
-        return ember.Linear(20, 16, device="gpu"), ember.Linear(16, 1, device="gpu")
+        return ember.nn.Linear(20, 16, device="gpu"), ember.nn.Linear(16, 1, device="gpu")
 
     batches = [(rand(8, 20), rand(8, 1)) for _ in range(4)]
 
     a, b = model()
-    opt = ember.SGD([*a.parameters(), *b.parameters()], lr=0.05)
-    tape = ember.Tape()
+    opt = ember.optim.SGD([*a.parameters(), *b.parameters()], lr=0.05)
+    tape = ember.autograd.Tape()
     eager = []
     for xb, yb in batches:
         opt.zero_grad()
-        loss = ember.mse(
+        loss = F.mse_loss(
             b(gelu(a(tape.input(ember.Tensor(xb, device="gpu"))))),
             tape.input(ember.Tensor(yb, device="gpu")),
         )
@@ -479,14 +480,14 @@ def test_captured_step_replays_a_compiled_formula():
         tape.reset()
 
     a, b = model()
-    opt = ember.SGD([*a.parameters(), *b.parameters()], lr=0.05)
+    opt = ember.optim.SGD([*a.parameters(), *b.parameters()], lr=0.05)
     x = ember.Tensor.zeros((8, 20), device="gpu")
     y = ember.Tensor.zeros((8, 1), device="gpu")
     out = ember.Tensor.zeros((), device="gpu")
 
     def step():
         opt.zero_grad()
-        loss = ember.mse(b(gelu(a(tape.input(x)))), tape.input(y))
+        loss = F.mse_loss(b(gelu(a(tape.input(x)))), tape.input(y))
         tape.backward(loss)
         opt.step()
         out.copy_from(loss)

@@ -9,7 +9,7 @@ Explore the [benchmark results](performance/results.md) or
 [measure a GPU and contribute a profile](performance/gpu-tuning.md).
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:matmul"
+--8<-- "examples/quickstart.mojo:matmul"
 ```
 
 ## What Ember contains
@@ -52,7 +52,7 @@ The [GPU playbook](performance/gpu-playbook.md) explains how to reproduce a run.
 - **[The GPU](guide/gpu.md)**: devices, tensor cores and how to measure time.
 - **[Use Ember from Python](getting-started/python.md)**: training, the GPU and your own formulas.
 - **[How the matmul works](performance/matmul-design.md)**: tiles, packing, caches, threads.
-- **[How the GPU kernels work](performance/gpu-kernels.md)**: the kernels and their speed.
+- **[How the GPU kernels work](performance/gpu-kernels.md)** covers dispatch, memory access and kernel design.
 - **[Roadmap](roadmap.md)**: the road to version 1.0 and the known limits.
 - **[API reference](reference/index.md)**: every public type and function.
 

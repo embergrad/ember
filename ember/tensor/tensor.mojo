@@ -119,45 +119,65 @@ struct Tensor[dtype: DType](Copyable):
     # Construction and lifecycle
     # ===------------------------------------------------------------------=== #
 
-    def __init__(out self, var layout: TensorLayout):
+    def __init__(out self, var layout: TensorLayout) raises:
         """Allocate a zero-initialized tensor with the given layout.
 
         Args:
             layout: The shape and strides.
+
+        Raises:
+            An error for an invalid tensor shape or layout.
         """
+        Self._validate_shape(layout.shape)
+        if layout.strides != TensorLayout(layout.shape).strides:
+            raise Error("allocation requires row-major strides")
         self = Self._allocate(layout^)
         unsafe_memset_zero(self._data, max(self.size, 1))
 
-    def __init__(out self, shape: List[Int]):
+    def __init__(out self, shape: List[Int]) raises:
         """Allocate a zero-initialized row-major tensor.
 
         Args:
             shape: The size of each dimension.
-        """
-        self = Self(TensorLayout(shape))
 
-    def __init__(out self, *dims: Int):
+        Raises:
+            An error for an invalid tensor shape or layout.
+        """
+        Self._validate_shape(shape)
+        self = Self._allocate(TensorLayout(shape))
+        unsafe_memset_zero(self._data, max(self.size, 1))
+
+    def __init__(out self, *dims: Int) raises:
         """Allocate a zero-initialized row-major tensor, e.g. `Tensor[F32](2, 3)`.
 
         Args:
             dims: The size of each dimension.
+
+        Raises:
+            An error for invalid dimensions.
         """
         var shape = List[Int]()
         for dim in dims:
             shape.append(dim)
-        self = Self(TensorLayout(shape))
+        Self._validate_shape(shape)
+        self = Self._allocate(TensorLayout(shape))
+        unsafe_memset_zero(self._data, max(self.size, 1))
 
-    def __init__(out self, shape: List[Int], fill: Scalar[Self.dtype]):
+    def __init__(out self, shape: List[Int], fill: Scalar[Self.dtype]) raises:
         """Allocate a row-major tensor with every element set to one value.
 
         Args:
             shape: The size of each dimension.
             fill: The value of each element.
+
+        Raises:
+            An error for an invalid tensor shape or layout.
         """
         self = Self(shape)
-        self.fill(fill)
+        for i in range(self.size):
+            self._data.unsafe_store(i, fill)
 
-    def __init__(out self, shape: List[Int], fill: IntLiteral[_]):
+    def __init__(out self, shape: List[Int], fill: IntLiteral[_]) raises:
         """Allocate a row-major tensor filled with an integer literal.
 
         Without this overload, Mojo would pick `Tensor(*dims)` for
@@ -167,6 +187,9 @@ struct Tensor[dtype: DType](Copyable):
         Args:
             shape: The size of each dimension.
             fill: The value of each element.
+
+        Raises:
+            An error for an invalid tensor shape or layout.
         """
         self = Self(shape, Scalar[Self.dtype](fill))
 
@@ -176,24 +199,38 @@ struct Tensor[dtype: DType](Copyable):
         Args:
             copy: The tensor to copy.
         """
-        var device = copy.device()
-        if device.is_cpu():
-            self = Self._allocate(copy.layout.copy())
-            unsafe_memcpy(
-                dest=self._data, src=copy._data, count=max(self.size, 1)
+        # Mojo copy constructors cannot raise. Use clone() for fallible copies.
+        try:
+            self = copy.clone()
+        except e:
+            abort(String("tensor copy failed: ", e))
+
+    def clone(self) raises -> Self:
+        """Make an independent contiguous copy on the original device.
+
+        Returns:
+            The copied elements in row-major order.
+
+        Raises:
+            An error if the layout is unsupported or the device copy fails.
+        """
+        var result = Self.uninitialized(self.layout.shape, self.device())
+        if self.size == 0:
+            return result^
+        if self.is_contiguous():
+            result.copy_from(self)
+        elif not self._on_gpu():
+            copy_strided(
+                result._data, self._data, self.layout.shape, self.layout.strides
             )
-            return
-        comptime if not has_accelerator():
-            abort(_NO_GPU)
         else:
-            try:
-                self = Self._allocate_on(copy.layout.copy(), device)
-                var ctx = gpu_context(device)
-                ctx.enqueue_copy(
-                    self._gpu_buffer(ctx), copy._gpu_buffer(ctx).unsafe_ptr()
-                )
-            except e:
-                abort(String("copy of a GPU tensor failed: ", e))
+            if self.rank() != 2 or self.layout.strides[1] != 1:
+                raise Error("clone: unsupported GPU strides")
+            var cols = self.layout.shape[1]
+            for i in range(self.layout.shape[0]):
+                var row = result.slice(i, 0, 1, cols)
+                row.copy_from(self.slice(i, 0, 1, cols))
+        return result^
 
     def __init__(
         out self,
@@ -253,6 +290,7 @@ struct Tensor[dtype: DType](Copyable):
         Raises:
             An error if `device` is a GPU that Ember cannot use.
         """
+        Self._validate_shape(shape)
         if device.is_cpu():
             return Self(shape)
         var tensor = Self._allocate_on(TensorLayout(shape), device)
@@ -260,7 +298,7 @@ struct Tensor[dtype: DType](Copyable):
         return tensor^
 
     @staticmethod
-    def uninitialized(shape: List[Int]) -> Self:
+    def uninitialized(shape: List[Int]) raises -> Self:
         """Allocate a tensor without zeroing it; every element must be written
         before it is read. Used for outputs that a kernel fully overwrites.
 
@@ -269,7 +307,11 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A new row-major tensor with undefined contents.
+
+        Raises:
+            An error for invalid dimensions.
         """
+        Self._validate_shape(shape)
         return Self._allocate(TensorLayout(shape))
 
     @staticmethod
@@ -287,6 +329,7 @@ struct Tensor[dtype: DType](Copyable):
         Raises:
             An error if `device` is a GPU that Ember cannot use.
         """
+        Self._validate_shape(shape)
         return Self._allocate_on(TensorLayout(shape), device)
 
     @staticmethod
@@ -362,31 +405,40 @@ struct Tensor[dtype: DType](Copyable):
         Returns:
             A new tensor with shape [].
         """
-        var tensor = Self(List[Int]())
+        var tensor = Self._allocate(TensorLayout(List[Int]()))
         tensor._data.unsafe_store(0, value)
         return tensor^
 
-    def fill(mut self, value: Scalar[Self.dtype]):
+    def fill(mut self, value: Scalar[Self.dtype]) raises:
         """Set every element to one value, on the tensor's device.
 
         Args:
             value: The new value of each element.
+
+        Raises:
+            An error for a strided tensor or failed device operation.
         """
+        if not self.is_contiguous():
+            raise Error("fill: expected contiguous storage")
+        if self.size == 0:
+            return
         if self._on_gpu():
             comptime if not has_accelerator():
-                abort(_NO_GPU)
+                raise Error(_NO_GPU)
             else:
-                try:
-                    var ctx = gpu_context(self.device())
-                    self._gpu_buffer(ctx).enqueue_fill(value)
-                except e:
-                    abort(String("fill of a GPU tensor failed: ", e))
+                self._gpu_buffer(gpu_context(self.device())).enqueue_fill(value)
             return
         for i in range(self.size):
             self._data.unsafe_store(i, value)
 
-    def rand(mut self):
-        """Fill with uniform random values in [0, 1). CPU only."""
+    def rand(mut self) raises:
+        """Fill with uniform random values in [0, 1).
+
+        Raises:
+            An error unless the tensor is contiguous and on the CPU.
+        """
+        if self._on_gpu() or not self.is_contiguous():
+            raise Error("rand: expected a contiguous CPU tensor")
         random.rand(self._host(), self.size)
 
     # ===------------------------------------------------------------------=== #
@@ -482,6 +534,18 @@ struct Tensor[dtype: DType](Copyable):
             ctx.synchronize()
             return result^
 
+    @always_inline
+    def _overlaps(self, other: Self) -> Bool:
+        """Check two contiguous ranges on the same device."""
+        if self.size == 0 or other.size == 0:
+            return False
+        var distance = Int(other._data) - Int(self._data)
+        return (
+            -other.size * size_of[Self.dtype]()
+            < distance
+            < self.size * size_of[Self.dtype]()
+        )
+
     def copy_from(mut self, src: Self) raises:
         """Overwrite the elements with those of `src`, which may be on another
         device: the way to feed new inputs to a captured step.
@@ -506,6 +570,11 @@ struct Tensor[dtype: DType](Copyable):
             raise Error("copy_from: the tensors must be contiguous")
         var dst_device = self.device()
         var src_device = src.device()
+        if dst_device == src_device:
+            if self._data == src._data:
+                return
+            if self._overlaps(src):
+                raise Error("copy_from: source and destination overlap")
         if dst_device.is_cpu() and src_device.is_cpu():
             unsafe_memcpy(dest=self._data, src=src._data, count=self.size)
             return
@@ -666,7 +735,7 @@ struct Tensor[dtype: DType](Copyable):
         )
 
     @always_inline
-    def slice(self, i: Int, j: Int, rows: Int, cols: Int) -> Self:
+    def slice(self, i: Int, j: Int, rows: Int, cols: Int) raises -> Self:
         """A 2D view of `rows x cols` elements starting at (i, j).
 
         The view keeps the strides of `self`, shares its memory and keeps it
@@ -680,9 +749,26 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             A tensor that shares the memory of `self`.
+
+        Raises:
+            An error for an invalid rank, origin or extent.
         """
+        if self.rank() != 2:
+            raise Error("slice: expected a matrix")
+        if (
+            i < 0
+            or j < 0
+            or rows < 0
+            or cols < 0
+            or i > self.layout.shape[0]
+            or j > self.layout.shape[1]
+            or rows > self.layout.shape[0] - i
+            or cols > self.layout.shape[1] - j
+        ):
+            raise Error("slice: rectangle outside ", self.layout)
+        var offset = 0 if rows == 0 or cols == 0 else self.layout([i, j])
         return Self(
-            _data=self._data.unsafe_offset(self.layout([i, j])),
+            _data=self._data.unsafe_offset(offset),
             _layout=TensorLayout(
                 (rows, cols), (self.layout.strides[0], self.layout.strides[1])
             ),
@@ -704,8 +790,11 @@ struct Tensor[dtype: DType](Copyable):
         """Whether the elements are row-major with no gaps.
 
         Returns:
-            True if the strides are those of a new tensor of this shape.
+            True for an empty tensor or when non-singleton axes have
+            row-major strides.
         """
+        if self.size == 0:
+            return True
         var stride = 1
         for d in reversed(range(self.rank())):
             if self.layout.shape[d] != 1 and self.layout.strides[d] != stride:
@@ -730,6 +819,7 @@ struct Tensor[dtype: DType](Copyable):
             An error if `self` is not contiguous or the number of elements
             differs.
         """
+        Self._validate_shape(shape)
         var layout = TensorLayout(shape)
         if layout.size() != self.size:
             raise Error(
@@ -772,7 +862,7 @@ struct Tensor[dtype: DType](Copyable):
             ),
         )
 
-    def __getitem__(self, *indices: Int) -> Scalar[Self.dtype]:
+    def __getitem__(self, *indices: Int) raises -> Scalar[Self.dtype]:
         """Read one element, e.g. `t[i, j]`.
 
         Args:
@@ -780,26 +870,48 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             The element value.
+
+        Raises:
+            An error for invalid indices or a tensor on a GPU.
         """
+        if self._on_gpu() or len(indices) != self.rank():
+            raise Error(
+                "indexing requires a CPU tensor and one index per dimension"
+            )
         var offset = 0
         for i in range(len(indices)):
+            if indices[i] < 0 or indices[i] >= self.layout.shape[i]:
+                raise Error(
+                    "index ", indices[i], " out of range for dimension ", i
+                )
             offset += indices[i] * self.layout.strides[i]
         return self._host().unsafe_load(offset)
 
-    def __setitem__(mut self, *indices: Int, val: Scalar[Self.dtype]):
+    def __setitem__(mut self, *indices: Int, val: Scalar[Self.dtype]) raises:
         """Write one element, e.g. `t[i, j] = v`.
 
         Args:
             indices: One index for each dimension.
             val: The new value.
+
+        Raises:
+            An error for invalid indices or a tensor on a GPU.
         """
+        if self._on_gpu() or len(indices) != self.rank():
+            raise Error(
+                "indexing requires a CPU tensor and one index per dimension"
+            )
         var offset = 0
         for i in range(len(indices)):
+            if indices[i] < 0 or indices[i] >= self.layout.shape[i]:
+                raise Error(
+                    "index ", indices[i], " out of range for dimension ", i
+                )
             offset += indices[i] * self.layout.strides[i]
         self._host().unsafe_store(offset, val)
 
     @always_inline
-    def load(self, i: Int) -> Scalar[Self.dtype]:
+    def load(self, i: Int) raises -> Scalar[Self.dtype]:
         """Read the element at offset `i` from the first element.
 
         For a contiguous tensor, this is the element at row-major index `i`.
@@ -811,17 +923,43 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             The element value.
+
+        Raises:
+            An error for an invalid flat index or a non-contiguous or GPU tensor.
         """
+        if (
+            self._on_gpu()
+            or i < 0
+            or i >= self.size
+            or not self.is_contiguous()
+        ):
+            raise Error(
+                "flat index requires a contiguous CPU tensor and an in-range"
+                " offset"
+            )
         return self._host().unsafe_load(i)
 
     @always_inline
-    def store(mut self, i: Int, value: Scalar[Self.dtype]):
+    def store(mut self, i: Int, value: Scalar[Self.dtype]) raises:
         """Write the element at offset `i` from the first element.
 
         Args:
             i: The offset in elements.
             value: The new value.
+
+        Raises:
+            An error for an invalid flat index or a non-contiguous or GPU tensor.
         """
+        if (
+            self._on_gpu()
+            or i < 0
+            or i >= self.size
+            or not self.is_contiguous()
+        ):
+            raise Error(
+                "flat index requires a contiguous CPU tensor and an in-range"
+                " offset"
+            )
         self._host().unsafe_store(i, value)
 
     def __len__(self) -> Int:
@@ -832,25 +970,24 @@ struct Tensor[dtype: DType](Copyable):
         """
         return self.size
 
-    def item(self) -> Scalar[Self.dtype]:
-        """Value of a single-element tensor.
-
-        Prints a warning if the tensor has more than one element.
+    def item(self) raises -> Scalar[Self.dtype]:
+        """Value of a single-element CPU tensor.
 
         Returns:
-            The first element.
+            The only element.
+
+        Raises:
+            An error on a GPU or when the tensor does not have one element.
         """
-        if self.size != 1:
-            print(
-                "Warning: item() called on a tensor with", self.size, "elements"
-            )
-        return self._host().unsafe_load(0)
+        if self.size != 1 or self._on_gpu():
+            raise Error("item requires exactly one element on the CPU")
+        return self._data.unsafe_load(0)
 
     # ===------------------------------------------------------------------=== #
     # Comparison
     # ===------------------------------------------------------------------=== #
 
-    def __eq__(self, rhs: Self) -> Bool:
+    def __eq__(self, rhs: Self) raises -> Bool:
         """Compare shapes and all elements exactly.
 
         Args:
@@ -858,9 +995,19 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             True if the shapes and all elements are equal.
+
+        Raises:
+            An error for GPU or non-contiguous operands of equal shape.
         """
         if self.layout.shape != rhs.layout.shape:
             return False
+        if (
+            self._on_gpu()
+            or rhs._on_gpu()
+            or not self.is_contiguous()
+            or not rhs.is_contiguous()
+        ):
+            raise Error("equality requires contiguous CPU tensors")
         var a = self._host()
         var b = rhs._host()
         for i in range(self.size):
@@ -868,7 +1015,7 @@ struct Tensor[dtype: DType](Copyable):
                 return False
         return True
 
-    def __ne__(self, rhs: Self) -> Bool:
+    def __ne__(self, rhs: Self) raises -> Bool:
         """Negation of `__eq__`.
 
         Args:
@@ -876,6 +1023,9 @@ struct Tensor[dtype: DType](Copyable):
 
         Returns:
             True if the shapes or any elements differ.
+
+        Raises:
+            An error for GPU or non-contiguous operands of equal shape.
         """
         return not self == rhs
 
@@ -977,10 +1127,7 @@ struct Tensor[dtype: DType](Copyable):
             or a failed launch.
         """
         if self.device() == other.device() and self._data != other._data:
-            if (
-                abs(Int(self._data) - Int(other._data))
-                < self.size * size_of[Self.dtype]()
-            ):
+            if self._overlaps(other):
                 raise Error("add_: operands partially overlap")
         self._zip_inplace[add[Self.dtype, ...]](other)
 
@@ -1236,6 +1383,14 @@ struct Tensor[dtype: DType](Copyable):
     # Shape manipulation
     # ===------------------------------------------------------------------=== #
 
+    @staticmethod
+    def _validate_shape(shape: List[Int]) raises:
+        var remaining = Int.MAX // size_of[Self.dtype]()
+        for dim in shape:
+            if dim < 0 or dim > remaining:
+                raise Error("invalid tensor extent: ", dim)
+            remaining //= max(dim, 1)
+
     def reshape(self, shape: List[Int]) raises -> Self:
         """Return a contiguous copy with a new shape of the same size.
 
@@ -1248,16 +1403,10 @@ struct Tensor[dtype: DType](Copyable):
         Raises:
             An error if the new shape has a different number of elements.
         """
-        var result = Self(shape)
-        if result.size != self.size:
-            raise Error(
-                "reshape: cannot reshape ",
-                self.size,
-                " elements into a tensor of ",
-                result.size,
-            )
-        unsafe_memcpy(dest=result._data, src=self._host(), count=self.size)
-        return result^
+        Self._validate_shape(shape)
+        if TensorLayout(shape).size() != self.size:
+            raise Error("reshape: element counts differ")
+        return self.clone().view(shape)
 
     def T(self) raises -> Self:
         """Transpose of a 2D tensor, returned as a contiguous tensor.
@@ -1285,6 +1434,8 @@ struct Tensor[dtype: DType](Copyable):
         Raises:
             An error if an axis is out of range.
         """
+        if self._on_gpu():
+            raise Error("transpose: CPU tensors only")
         var rank = self.rank()
         if axis1 < 0 or axis1 >= rank or axis2 < 0 or axis2 >= rank:
             raise Error("transpose: axes out of range for rank ", rank)

@@ -16,7 +16,6 @@ same rows of the input gradient.
 
 from std.algorithm import vectorize
 from std.memory import unsafe_memset_zero
-from std.os import abort
 from std.sys import (
     has_accelerator,
     num_logical_cores,
@@ -87,6 +86,10 @@ def conv_geometry[
             " and weight ",
             weight.layout,
             " must be 4D",
+        )
+    if x.size == 0 or weight.size == 0 or x.device() != weight.device():
+        raise Error(
+            "conv2d: expected non-empty input and weight on the same device"
         )
     if not x.is_contiguous() or not weight.is_contiguous():
         raise Error("conv2d: input and weight must be contiguous")
@@ -253,8 +256,8 @@ def _conv2d[
         imm ow,
         imm band_p,
     }:
-        var cols_buf = Tensor[dtype].uninitialized([k * band_p])
-        var out_buf = Tensor[dtype].uninitialized([oc * band_p])
+        var cols_buf = Tensor[dtype]._allocate(TensorLayout([k * band_p]))
+        var out_buf = Tensor[dtype]._allocate(TensorLayout([oc * band_p]))
         var w2 = Tensor[dtype].unsafe_from_pointer(wp, (oc, k))
         for step in _passes(s, g, t):
             var first = step.first
@@ -395,6 +398,16 @@ def conv2d[
     Raises:
         An error if the shapes do not fit.
     """
+    if (
+        weight.rank() != 4
+        or bias.rank() != 1
+        or not bias.is_contiguous()
+        or bias.device() != x.device()
+    ):
+        raise Error(
+            "conv2d: expected a 4D weight and contiguous bias vector on the"
+            " input device"
+        )
     if bias.size != weight.layout.shape[0]:
         raise Error(
             "conv2d: bias ",
@@ -406,7 +419,7 @@ def conv2d[
     return _conv2d(x, weight, bias, True, stride, padding)
 
 
-def channel_sums[dtype: DType](dy: Tensor[dtype]) -> Tensor[dtype]:
+def channel_sums[dtype: DType](dy: Tensor[dtype]) raises -> Tensor[dtype]:
     """The sum of an NCHW tensor over batch, height and width: the bias
     gradient of a convolution.
 
@@ -418,27 +431,29 @@ def channel_sums[dtype: DType](dy: Tensor[dtype]) -> Tensor[dtype]:
 
     Returns:
         The sums, [channels].
+
+    Raises:
+        An error for an invalid input or failed device operation.
     """
+    if dy.rank() != 4 or not dy.is_contiguous() or dy.size == 0:
+        raise Error("channel_sums: expected a non-empty contiguous NCHW tensor")
     var n = dy.layout.shape[0]
     var oc = dy.layout.shape[1]
     var p = dy.layout.shape[2] * dy.layout.shape[3]
     if dy._on_gpu():
         comptime if not has_accelerator():
-            abort("channel_sums: Ember was compiled without GPU support")
+            raise Error("channel_sums: Ember was compiled without GPU support")
         else:
-            try:
-                var sums = Tensor[dtype].uninitialized([oc], dy.device())
-                gpu_reduce.channel_sums(
-                    gpu_context(dy.device()),
-                    sums._gpu_ptr(),
-                    dy._gpu_ptr(),
-                    n,
-                    oc,
-                    p,
-                )
-                return sums^
-            except e:
-                abort(String("channel_sums on the GPU failed: ", e))
+            var sums = Tensor[dtype].uninitialized([oc], dy.device())
+            gpu_reduce.channel_sums(
+                gpu_context(dy.device()),
+                sums._gpu_ptr(),
+                dy._gpu_ptr(),
+                n,
+                oc,
+                p,
+            )
+            return sums^
     var db = Tensor[dtype].uninitialized([oc])
     var dst = db.unsafe_ptr()
     var src = dy.unsafe_ptr()
@@ -596,13 +611,31 @@ def _conv2d_grads[
         )
     var weight_grad = dw.size > 0
     var bias_grad = db.size > 0
-    if weight_grad and (dw.size != oc * k or not dw.is_contiguous()):
+    if weight_grad and (
+        dw.layout.shape != [oc, g.channels, g.kernel_h, g.kernel_w]
+        or not dw.is_contiguous()
+        or dw.device() != dy.device()
+        or x.layout.shape != [g.batch, g.channels, g.height, g.width]
+        or not x.is_contiguous()
+        or x.device() != dy.device()
+        or dw._overlaps(x)
+        or dw._overlaps(dy)
+    ):
         raise Error(
             "conv2d: the weight gradient ", dw.layout, " does not fit ", g
         )
-    if bias_grad and (db.size != oc or not db.is_contiguous()):
+    if bias_grad and (
+        db.size != oc
+        or not db.is_contiguous()
+        or db.device() != dy.device()
+        or db._overlaps(dy)
+    ):
         raise Error("conv2d: the bias gradient ", db.layout, " does not fit")
-    if input_grad and weight.size != oc * k:
+    if input_grad and (
+        weight.layout.shape != [oc, g.channels, g.kernel_h, g.kernel_w]
+        or not weight.is_contiguous()
+        or weight.device() != dy.device()
+    ):
         raise Error("conv2d: the weight ", weight.layout, " does not fit ", g)
     if dy._on_gpu():
         return _conv2d_grads_gpu(
@@ -697,8 +730,8 @@ def _conv2d_grads[
         imm ow,
         imm band_p,
     }:
-        var dy_buf = Tensor[dtype].uninitialized([oc * band_p])
-        var cols_buf = Tensor[dtype].uninitialized([k * band_p])
+        var dy_buf = Tensor[dtype]._allocate(TensorLayout([oc * band_p]))
+        var cols_buf = Tensor[dtype]._allocate(TensorLayout([k * band_p]))
         var mine = pp.unsafe_offset(t * (part_w + part_b))
         var part = Tensor[dtype].unsafe_from_pointer(mine, (oc, k))
         var part_t = Tensor[dtype].unsafe_from_pointer(mine, (k, oc))
@@ -913,6 +946,8 @@ def pool_geometry[
         raise Error(
             "max_pool2d: the input ", x.layout, " must be 4D and contiguous"
         )
+    if x.size == 0:
+        raise Error("max_pool2d: expected a non-empty input")
     if kernel < 1 or stride < 1:
         raise Error("max_pool2d: kernel and stride must be positive")
     var g = ConvGeometry(
@@ -950,7 +985,7 @@ def max_pool2d[
     Raises:
         An error if the input does not fit.
     """
-    var g = pool_geometry(x, kernel, stride if stride > 0 else kernel)
+    var g = pool_geometry(x, kernel, kernel if stride == 0 else stride)
     var device = x.device()
     var y = Tensor[dtype].uninitialized(
         [g.batch, g.channels, g.out_h(), g.out_w()], device
@@ -990,7 +1025,7 @@ def max_pool2d_backward[
     Raises:
         An error if the shapes do not fit.
     """
-    var g = pool_geometry(x, kernel, stride if stride > 0 else kernel)
+    var g = pool_geometry(x, kernel, kernel if stride == 0 else stride)
     if (
         dy.layout.shape != [g.batch, g.channels, g.out_h(), g.out_w()]
         or not dy.is_contiguous()

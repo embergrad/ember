@@ -64,7 +64,7 @@ struct MLP(Module):
     var fc1: Linear[F32]
     var fc2: Linear[F32]
 
-    def __init__(out self):
+    def __init__(out self) raises:
         self.fc1 = Linear[F32](784, HIDDEN, name="fc1")
         self.fc2 = Linear[F32](HIDDEN, 10, name="fc2")
 

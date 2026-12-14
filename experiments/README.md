@@ -1,31 +1,6 @@
 # Experiments
 
-## GPU benchmark suite 1.0
-
-Run `make benchmark-list` to see the case IDs and
-`make benchmark-verify RESULTS=build/results` to check a rental run.
-Use `SECTION=training` for a standalone training report. These commands
-need uv and NumPy and run without a GPU.
-
-The [registry](benchmark_suite.py) uses the model specifications in
-[train_gpu.py](train_gpu.py) and the [kernel cases](tuning/cases.py)
-shared by the tuner and the comparison script. See the
-[coverage checklist](../docs/performance/gpu-playbook.md#benchmark-inventory)
-for expected files, optional tuning and how to extend the suite.
-
-If the published wheel fails on a new GPU, follow the
-[kernel fix and benchmark submission workflow](../docs/performance/gpu-contributions.md).
-
-Use the [GPU rental playbook](../docs/performance/gpu-playbook.md) for paired
-MNIST and SD19 training runs, fused benchmarks and results collection.
-The GPU runner is [train_gpu.py](train_gpu.py), with [a Bash driver](run_gpu_training.sh) for the full matrix.
-The [summary tool](summarize_gpu_training.py) compares the fastest eligible Ember
-mode to the best of PyTorch eager, CUDA graphs and three `torch.compile` modes
-(`default`, `reduce-overhead` and `max-autotune`). It records compiler time
-separately and ranks steady training throughput at matched precision.
-
-[GPU tuning](../docs/performance/gpu-tuning.md) compares kernel choices on one
-NVIDIA device. Use it to measure a GPU and contribute settings.
+See [benchmarks](../benchmarks/README.md) for the GPU suite and diagnostics.
 
 ## Training comparisons
 
@@ -37,13 +12,6 @@ match) and how fast it is and how much memory it needs.
 | ---------- | ---- | ------ |
 | [`mnist/`](mnist) | Handwritten digits, 28 x 28 pixels, 60,000 training and 10,000 test images | An MLP and a CNN |
 | [`sd19/`](sd19) | The same task at 128 x 128 pixels: digits from [NIST Special Database 19](https://www.nist.gov/srd/nist-special-database-19), with no writer in both sets | An MLP and a CNN |
-
-[`fused/`](fused) is not a training run. It times long elementwise formulas (activations,
-loss terms, a normalization, an AdamW step) as tensor operators and as one `map` call, in
-Ember and in PyTorch. See [Fused formulas](#fused-formulas) below.
-
-SD19 is there because MNIST's matrices are small. At 28 x 28, starting threads costs about as
-much as the arithmetic. At 128 x 128, the matmul and convolution kernels do the work.
 
 ## Files
 
@@ -103,25 +71,6 @@ linear layers, and zero biases.
 
 ## Results
 
-The [results index](../docs/performance/results.md) lists versioned GPU runs
-and the [historical CPU comparison](../docs/performance/results/cpu.md).
+The [results index](../docs/performance/results.md) lists versioned GPU runs.
 Follow the [publication instructions](../docs/performance/gpu-playbook.md#publishing-results)
 to add a report.
-
-## Fused formulas
-
-```sh
-make fused                                             # all sizes, CPU and GPU
-uv run mojo run -I . -D N=1048576 experiments/fused/fused.mojo
-uv run python experiments/fused/fused_torch.py          # or with the element count
-uv run python experiments/fused/fused_compile.py        # needs the installed package
-```
-
-A formula written with tensor operators runs one loop and writes one temporary tensor for
-each operator. `map` compiles the formula into one loop, or one GPU kernel, and takes up to
-eight tensors and run-time scalars. From Python, `ember.compile` turns a function of NumPy
-operations into such a formula, with its derivative: `fused_compile.py` times four of them
-against NumPy.
-
-The tables for the CPU and the GPU, against PyTorch and `torch.compile`, and the accuracy are
-in [the docs](../docs/experiments/fused.md).

@@ -1,11 +1,5 @@
 # Convolution on the GPU
 
-> **Historical measurements.** Timings on this page apply to the experiments described here.
-> See [versioned training results](results.md) for comparisons by GPU and build.
-
-The numbers on this page are from the machine and the software that the
-[overview](gpu-kernels.md) names.
-
 The three products of a convolution are matrix products whose operands are gathered from the
 images, so no im2col matrix is written to memory:
 
@@ -34,10 +28,6 @@ The tile shapes for gathers were chosen by a sweep over the benchmark layers, no
 | 17 to 32 | 32 x 128, 8 x 4, 2 stages | 32 x 64, 8 x 4, 3 stages |
 | up to 16 | 16 x 128, 4 x 4, 4 stages | (as above) |
 
-More threads per block mattered more than fewer reads per multiplication. 64 x 128 tiles with 8
-x 8 results per thread took 30% longer on a 64-channel forward pass. 32-row tiles with 3 or 4
-stages took 3 to 10% longer than with 2.
-
 ## Few channels: direct kernels
 
 With 1 to 4 input channels the input gradient is a product with 1 to 4 rows, and the smallest
@@ -45,7 +35,7 @@ GEMM tile has 16. `_input_grad_direct_kernel` skips the GEMM. For all input chan
 neighbouring positions of a row, a thread sums the output gradients of the windows that contain
 them. It loads the 6 output gradients that a 3 x 3 kernel row covers once and slides over them
 in registers. When there are few positions, 2 to 8 neighbouring lanes split the output channels
-and add their sums with warp shuffles. On MNIST's first layer 8 lanes halved the time.
+and add their sums with warp shuffles.
 
 The weight gradient of a 3 x 3, stride-1 convolution with 1 to 3 input channels has 9 to 27
 columns. `_weight_grad_direct_kernel` gives each lane of a warp one output channel.

@@ -172,7 +172,7 @@ def max_pool2d[
     Raises:
         An error if the input does not fit.
     """
-    var s = stride if stride > 0 else kernel
+    var s = kernel if stride == 0 else stride
     return tape.record(
         "max_pool2d",
         [x],

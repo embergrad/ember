@@ -60,7 +60,7 @@ dev = [
     "torch>=2.9.0; python_version < '3.11'",
     "torch==2.15.0; python_version >= '3.11'",
     "matplotlib>=3.10.7",
-    # Controls numpy's BLAS thread count in benchmark_matmul.mojo.
+    # Controls numpy's BLAS thread count in benchmarks/matmul/cpu.mojo.
     "threadpoolctl>=3.5.0",
 ]
 # Documentation site (MkDocs). Includes Mojo and max to build the snippets, but not torch,

@@ -32,6 +32,9 @@ def mse[
     ref t = tape[target]
     if p.layout.shape != t.layout.shape:
         raise Error("mse: shapes ", p.layout, " and ", t.layout, " differ")
+    if p.size == 0:
+        raise Error("mse: expected a non-empty prediction")
+    p._check_binary(t)
     if p.device().is_gpu():
         var d = p - t
         return tape.record(
@@ -41,13 +44,7 @@ def mse[
             _mse_backward[dtype],
             keeps=[prediction, target],
         )
-    var total = Float64(0)
-    if p.is_contiguous() and t.is_contiguous():
-        total = sum_squared_diff(p.unsafe_ptr(), t.unsafe_ptr(), p.size)
-    else:
-        for k in range(p.size):
-            var d = Float64(p.load(k)) - Float64(t.load(k))
-            total += d * d
+    var total = sum_squared_diff(p.unsafe_ptr(), t.unsafe_ptr(), p.size)
     var loss = Tensor[dtype].scalar(Scalar[dtype](total / Float64(p.size)))
     return tape.record(
         "mse",

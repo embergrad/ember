@@ -24,7 +24,7 @@ a missing dimension repeats. For example, [8, 1, 64, 32] @ [5, 32, 16] gives
 [8, 5, 64, 16].
 
 ```mojo
---8<-- "docs/snippets/quickstart.mojo:matmul"
+--8<-- "examples/quickstart.mojo:matmul"
 ```
 
 ## When to use `matmul_nt`

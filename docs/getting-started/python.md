@@ -8,6 +8,10 @@ training with layers, a tape for the gradients and optimizers. The
 pip install ember-mojo
 ```
 
+The training examples require **Ember 0.4.0 or later**. See
+[Moving from 0.3.x](#moving-from-03x) for the import changes.
+To install a local checkout, run `pip install .` from the repository root.
+
 ```python
 import numpy as np
 import ember
@@ -41,18 +45,18 @@ y = ember.matmul_nt(a, w)  # a @ w.T, with no copy of w.T
 import numpy as np
 import ember
 
-model = ember.Sequential(
-    ember.Conv2d(1, 32, 3, padding=1),
-    ember.ReLU(inplace=True),
-    ember.MaxPool2d(2),
-    ember.Flatten(),
-    ember.Linear(32 * 14 * 14, 10),
+model = ember.nn.Sequential(
+    ember.nn.Conv2d(1, 32, 3, padding=1),
+    ember.nn.ReLU(inplace=True),
+    ember.nn.MaxPool2d(2),
+    ember.nn.Flatten(),
+    ember.nn.Linear(32 * 14 * 14, 10),
 )
-opt = ember.SGD(model.parameters(), lr=0.05)
-tape = ember.Tape()
+opt = ember.optim.SGD(model.parameters(), lr=0.05)
+tape = ember.autograd.Tape()
 
 for images, labels in batches:  # float32 [64, 1, 28, 28] and int labels [64]
-    loss = ember.cross_entropy(model(tape.input(images)), labels)
+    loss = ember.nn.functional.cross_entropy(model(tape.input(images)), labels)
     tape.backward(loss)
     opt.step()
     opt.zero_grad()
@@ -61,23 +65,50 @@ for images, labels in batches:  # float32 [64, 1, 28, 28] and int labels [64]
 predictions = model(test_images).argmax(axis=1)  # on arrays: no tape
 ```
 
-The training API follows PyTorch, on a tape as in the Mojo library (see
-[How autograd works](../autograd/design.md)). Every Python name wraps a Mojo name of the
-same name, for example `ember.Sequential` wraps `ember.nn.Sequential` and `ember.Tape`
-wraps `ember.autograd.Tape`. The [Python bindings](../python-bindings.md) page lists them.
-Everything is float32.
+## Moving from 0.3.x
+
+Use `from ember import nn` and `import ember.nn.functional as F`. Python and
+Mojo share the same training namespaces. In Mojo, pass the tape as the first
+argument to functions such as `F.linear(tape, x, w, b)`. In Python, the input
+value carries the tape. See [How autograd works](../autograd/design.md) and
+[Python bindings](../python-bindings.md).
+
+| 0.3.x Python | 0.4.0 Python | PyTorch |
+| --- | --- | --- |
+| `ember.Linear`, `ember.Parameter` | `nn.Linear`, `nn.Parameter` | `torch.nn.Linear`, `torch.nn.Parameter` |
+| `ember.linear`, `ember.cross_entropy` | `F.linear`, `F.cross_entropy` | `torch.nn.functional.linear`, `torch.nn.functional.cross_entropy` |
+| `ember.mse` | `F.mse_loss` | `torch.nn.functional.mse_loss` |
+| `ember.Adam`, `ember.SGD` | `ember.optim.Adam`, `ember.optim.SGD` | `torch.optim.Adam`, `torch.optim.SGD` |
+| `ember.Tape`, `ember.Value` | `ember.autograd.Tape`, `ember.autograd.Value` | PyTorch records operations implicitly. |
+
+The old training names are removed. Tensor operations such as `ember.matmul`
+and `ember.relu` stay at the top level. Use a layer to own the parameters or
+pass them directly to a function. These calls use the same weights and bias.
+
+```python
+import numpy as np
+from ember import nn
+import ember.nn.functional as F
+
+x = np.ones((2, 128), dtype=np.float32)
+layer = nn.Linear(128, 10)
+np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
+```
+
+## Training API
 
 | Name | What it is |
 | --- | --- |
-| `Tape(dtype="float32")` | Records the operations of one step. `"bfloat16"` computes it in bfloat16 with float32 parameters, as `torch.autocast`. `input(array)` adds data, `leaf(array)` a value that gets a gradient, `backward(loss)` calculates the gradients, `reset()` clears the tape for the next step. `summary()` and `memory()` describe the step. |
-| `Value` | A tensor on a tape. `x + y`, `x * y`, `x.sum()`, `x.mean()`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`, `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
-| `relu`, `relu_`, `sigmoid`, `tanh`, `linear`, `conv2d`, `max_pool2d` | The tape records them on a `Value`. On an array they run directly and return an array. |
-| `cross_entropy(logits, labels)`, `mse(prediction, target)` | Losses. On arrays they return a float. |
-| `Linear`, `Conv2d` | Layers with the initialization of the Mojo layers: Xavier-uniform and He-uniform weights, zero biases. `weight` and `bias` are `Parameter`s. |
-| `ReLU`, `Sigmoid`, `Tanh`, `MaxPool2d`, `Flatten`, `Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
-| `Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
-| `Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
-| `SGD(params, lr)`, `Adam(params, lr, betas, eps)` | Optimizers. `step()` and `zero_grad()`. |
+| `ember.autograd.Tape(dtype="float32")` | Records the operations of one step. `"bfloat16"` computes it in bfloat16 with float32 parameters, as `torch.autocast`. `input(array)` adds data, `leaf(array)` a value that gets a gradient, `backward(loss)` calculates the gradients, `reset()` clears the tape for the next step. `summary()` and `memory()` describe the step. |
+| `ember.autograd.Value` | A tensor on a tape. `x + y`, `x * y`, `x.sum()`, `x.mean()`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`, `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
+| `F.relu`, `F.sigmoid`, `F.tanh`, `F.linear`, `F.conv2d`, `F.max_pool2d` | The tape records them on a `Value`. On an array they run directly and return an array. |
+| `F.relu_` | Applies ReLU in place to a value on a tape. |
+| `F.cross_entropy(logits, labels)`, `F.mse_loss(prediction, target)` | Losses. On arrays they return a float. |
+| `nn.Linear`, `nn.Conv2d` | Layers with the initialization of the Mojo layers: Xavier-uniform and He-uniform weights, zero biases. `weight` and `bias` are `Parameter`s. |
+| `nn.ReLU`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
+| `nn.Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
+| `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
+| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |
 | `Tensor(array, device)`, `Tensor.zeros(shape, dtype, device)` | Data on the CPU or a GPU, float32 or int32. `numpy()`, `item()`, `to(device)`, `copy_from(src)`, `shape`, `dtype`, `device`. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
@@ -99,18 +130,18 @@ Create the layers with `device="gpu"` and put the batches in `ember.Tensor`s on 
 The rest of the step stays as above:
 
 ```python
-model = ember.Sequential(
-    ember.Linear(784, 128, device="gpu"),
-    ember.ReLU(),
-    ember.Linear(128, 10, device="gpu"),
+model = ember.nn.Sequential(
+    ember.nn.Linear(784, 128, device="gpu"),
+    ember.nn.ReLU(),
+    ember.nn.Linear(128, 10, device="gpu"),
 )
-opt = ember.Adam(model.parameters(), lr=1e-3)
-tape = ember.Tape()
+opt = ember.optim.Adam(model.parameters(), lr=1e-3)
+tape = ember.autograd.Tape()
 
 for images, labels in batches:  # float32 [64, 784] and int labels [64]
     x = ember.Tensor(images, device="gpu")
     y = ember.Tensor(labels, device="gpu")  # integer arrays become int32
-    loss = ember.cross_entropy(model(tape.input(x)), y)
+    loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
     tape.backward(loss)
     opt.step()
     opt.zero_grad()
@@ -132,7 +163,7 @@ for images, labels in batches:  # float32 [64, 784] and int labels [64]
   results. The setting also covers the forward pass of convolutions with at least
   256 inputs per output (channels x kernel). A captured step keeps the
   precision it was recorded with.
-- `ember.Tape("bfloat16")` computes the step in bfloat16, as `torch.autocast` does. The
+- `ember.autograd.Tape("bfloat16")` computes the step in bfloat16, as `torch.autocast` does. The
   layers, their gradients and the optimizer stay float32. The tape rounds parameters and
   inputs as they enter it, and products sum in float32. `numpy()`, `item()` and `grad`
   return float32. Matrix products run on bfloat16 tensor cores. See
@@ -140,8 +171,8 @@ for images, labels in batches:  # float32 [64, 784] and int labels [64]
 
 ### Capturing the step
 
-Each operation launches GPU kernels, and each launch costs a few microseconds of Python and
-driver time. For small models that takes longer than the kernels. `ember.capture(step)` calls
+Each GPU kernel launch involves Python and driver work. For small models
+that overhead can dominate the step. `ember.capture(step)` calls
 `step()` once and records its GPU work instead of running it. `replay()` then runs all of it
 with one call, without Python:
 
@@ -150,15 +181,13 @@ x = ember.Tensor.zeros((64, 784), device="gpu")
 y = ember.Tensor.zeros((64,), dtype="int32", device="gpu")
 loss_out = ember.Tensor.zeros((), device="gpu")
 
-
 def step():
     opt.zero_grad()
-    loss = ember.cross_entropy(model(tape.input(x)), y)
+    loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
     tape.backward(loss)
     opt.step()
     loss_out.copy_from(loss)  # a copy on the GPU, recorded with the step
     tape.reset()
-
 
 graph = ember.capture(step)
 for images, labels in batches:
@@ -194,17 +223,14 @@ derivative:
 import numpy as np
 import ember
 
-
 @ember.compile
 def gelu(x):
     return 0.5 * x * (1 + np.tanh(0.7978845608 * (x + 0.044715 * x**3)))
-
 
 @ember.compile
 def huber(prediction, target, delta=1.0):
     d = abs(prediction - target)
     return np.where(d < delta, 0.5 * d * d, delta * (d - 0.5 * delta))
-
 
 y = gelu(array)                               # a float32 array
 loss = huber(model(tape.input(x)), targets, 0.5).mean()   # on the tape
@@ -236,7 +262,7 @@ tape.backward(loss)
   A new version of the package compiles the formulas again.
 - `fn.source(*args)` returns the Mojo code that a call compiles.
 
-See the [formula benchmarks](../performance/results/python.md#fused-formulas) for array and tape measurements.
+See [fused formulas](../experiments/fused.md) for the benchmark workloads.
 
 How it works: `compile` calls the function once with objects that record each operation
 instead of computing it. From that expression `compile` writes a Mojo module with the
@@ -271,8 +297,7 @@ not C-contiguous or does not have the result dtype. The result is a new array, u
 
 ## Speed
 
-See the [results index](../performance/results.md) for training comparisons and
-[Python benchmarks](../performance/results/python.md) for the cost of parallel regions.
+See the [results index](../performance/results.md) for training comparisons.
 
 ### Run a whole CPU training loop on a runtime thread
 
@@ -282,10 +307,10 @@ loss and optimizer. For example, given a model, optimizer and batches:
 
 ```python
 def train(batches):
-    tape = ember.Tape()
+    tape = ember.autograd.Tape()
     for x, y in batches:
         opt.zero_grad()
-        loss = ember.cross_entropy(model(tape.input(x)), y)
+        loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
         tape.backward(loss)
         opt.step()
         tape.reset()
@@ -308,8 +333,6 @@ the same formula directly keeps the usual threshold of 262,144 elements.
 Measure the whole loop with and without the wrapper. Small models often have
 too little parallel work to benefit. For GPU training, see [capturing the
 step](#capturing-the-step).
-
-See [CPU loop timings](../performance/results/python.md#cpu-loop-timings).
 
 ## Requirements
 

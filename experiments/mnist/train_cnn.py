@@ -47,20 +47,20 @@ def main() -> None:
     train_x, train_y = load("train")
     test_x, test_y = load("test")
 
-    model = ember.Sequential(
-        ember.Conv2d(1, 32, 3, padding=1),
-        ember.ReLU(inplace=True),
-        ember.MaxPool2d(2),
-        ember.Conv2d(32, 64, 3, padding=1),
-        ember.ReLU(inplace=True),
-        ember.MaxPool2d(2),
-        ember.Flatten(),
-        ember.Linear(64 * 7 * 7, 128),
-        ember.ReLU(inplace=True),
-        ember.Linear(128, 10),
+    model = ember.nn.Sequential(
+        ember.nn.Conv2d(1, 32, 3, padding=1),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Conv2d(32, 64, 3, padding=1),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.MaxPool2d(2),
+        ember.nn.Flatten(),
+        ember.nn.Linear(64 * 7 * 7, 128),
+        ember.nn.ReLU(inplace=True),
+        ember.nn.Linear(128, 10),
     )
-    opt = ember.SGD(model.parameters(), lr=LR)
-    tape = ember.Tape()
+    opt = ember.optim.SGD(model.parameters(), lr=LR)
+    tape = ember.autograd.Tape()
     n = len(train_y)
     steps = n // BATCH  # drop the last partial batch
     print(f"ember {ember.__version__}")
@@ -70,7 +70,7 @@ def main() -> None:
         total_loss = 0.0
         for step in range(steps):
             idx = order[step * BATCH : (step + 1) * BATCH]
-            loss = ember.cross_entropy(model(tape.input(batch(train_x, idx))), train_y[idx])
+            loss = ember.nn.functional.cross_entropy(model(tape.input(batch(train_x, idx))), train_y[idx])
             tape.backward(loss)
             opt.step()
             opt.zero_grad()

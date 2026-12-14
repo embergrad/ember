@@ -7,7 +7,7 @@ wheels/
 *.egg-info
 .ruff_cache/
 kgen**
-main
+/test/temp_*_test.mojo
 
 # Virtual environments
 .venv

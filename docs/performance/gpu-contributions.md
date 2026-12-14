@@ -37,9 +37,9 @@ export EMBER_BENCH_BASE=0.3.9
 export EMBER_BENCH_PR=42  # replace with your PR number or omit this line
 install_ember_wheel
 run=build/results/portability
-CASE_TIMEOUT=600 KEEP_GOING=1 bash experiments/run_gpu_training.sh "$run" --epochs 3
-python experiments/summarize_gpu_training.py "$run" --verify
-python experiments/summarize_gpu_training.py "$run" --publish build/review
+CASE_TIMEOUT=600 KEEP_GOING=1 bash benchmarks/run_gpu_training.sh "$run" --epochs 3
+python benchmarks/summarize_gpu_training.py "$run" --verify
+python benchmarks/summarize_gpu_training.py "$run" --publish build/review
 ```
 
 The runner checks the installed Python and Mojo sources against the supplied
@@ -70,8 +70,8 @@ objects and artifacts without importing the submitted package or applying
 the patch.
 
 ```bash
-python experiments/summarize_gpu_training.py build/incoming --verify
-python experiments/summarize_gpu_training.py build/incoming --publish build/review
+python benchmarks/summarize_gpu_training.py build/incoming --verify
+python benchmarks/summarize_gpu_training.py build/incoming --publish build/review
 ```
 
 Check the commit against the PR, inspect `source.patch`, review the regression
@@ -89,11 +89,15 @@ rerun gets a separate report under `docs/performance/results/`.
 
 ## Registering a new release
 
-Maintainers add a version entry to `experiments/gpu_releases.json` after
+Maintainers add a version entry to `benchmarks/gpu_releases.json` after
 checking the tag commit and comparing the wheel SHA-256 on GitHub and PyPI.
 Record the installed release's `ember_source_sha256` and the tagged
-`experiments/train_gpu.py` SHA-256 as `source` and `runner`. Review changes
-to the registry independently of contributor submissions. The validator
+`benchmarks/train_gpu.py` SHA-256 as `source` and `runner`. Review changes
+to the registry independently of contributor submissions. For a runner that
+only adapts import paths, verify the workload, seeds and timing protocol are
+unchanged before listing its SHA-256 under `compatible_runners`. The validator
+checks the runner against the actual file at the measured commit, including
+the original `experiments/train_gpu.py` path for older releases. It
 also checks the reference dataset hashes. Investigate differences before
-changing that baseline. Run `python experiments/gpu_submission.py --check-site`
+changing that baseline. Run `python benchmarks/gpu_submission.py --check-site`
 before adding a report to the site.

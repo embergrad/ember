@@ -59,7 +59,9 @@ def matmul[
 
     if a_rank == 0 or b_rank == 0:
         raise Error("matmul: both arguments need at least 1 dimension")
-    if input._on_gpu() or other._on_gpu():
+    if input.device() != other.device():
+        raise Error("matmul: inputs must be on the same device")
+    if input._on_gpu():
         return _gpu_matmul(input, other)
 
     if a_rank == 1 and b_rank == 1:
@@ -98,11 +100,34 @@ def matmul_nt[
     """
     if a.rank() != 2 or b.rank() != 2:
         raise Error("matmul_nt: both arguments must be 2D")
+    if a.layout.shape[1] != b.layout.shape[1] or a.device() != b.device():
+        raise Error(
+            "matmul_nt: incompatible inputs ",
+            a.layout,
+            " on ",
+            a.device(),
+            " and ",
+            b.layout,
+            " on ",
+            b.device(),
+        )
     var c = Tensor[dtype].uninitialized(
         [a.layout.shape[0], b.layout.shape[0]], a.device()
     )
     matmul_nt_into(c, a, b)
     return c^
+
+
+@always_inline
+def _check_destination[
+    dtype: DType
+](c: Tensor[dtype], a: Tensor[dtype], b: Tensor[dtype]) raises:
+    if c.device() != a.device() or c.device() != b.device():
+        raise Error("matmul: all operands must be on the same device")
+    if not (c.is_contiguous() and a.is_contiguous() and b.is_contiguous()):
+        raise Error("matmul: output and inputs must be contiguous")
+    if c._overlaps(a) or c._overlaps(b):
+        raise Error("matmul: output overlaps an input")
 
 
 def matmul_into[
@@ -157,7 +182,8 @@ def matmul_into[
             c.layout.shape[1],
             "]",
         )
-    if c._on_gpu() or a._on_gpu() or b._on_gpu():
+    _check_destination(c, a, b)
+    if c._on_gpu():
         if accumulate:
             _gpu_product[False, False, True](c, a, b, m, n, k, "matmul_into")
         else:
@@ -221,7 +247,8 @@ def matmul_nt_into[
             c.layout.shape[1],
             "]",
         )
-    if c._on_gpu() or a._on_gpu() or b._on_gpu():
+    _check_destination(c, a, b)
+    if c._on_gpu():
         if accumulate:
             _gpu_product[False, True, True](c, a, b, m, n, k, "matmul_nt")
         else:
@@ -279,6 +306,17 @@ def matmul_tn[
     """
     if a.rank() != 2 or b.rank() != 2:
         raise Error("matmul_tn: both arguments must be 2D")
+    if a.layout.shape[0] != b.layout.shape[0] or a.device() != b.device():
+        raise Error(
+            "matmul_tn: incompatible inputs ",
+            a.layout,
+            " on ",
+            a.device(),
+            " and ",
+            b.layout,
+            " on ",
+            b.device(),
+        )
     var c = Tensor[dtype].uninitialized(
         [a.layout.shape[1], b.layout.shape[1]], a.device()
     )
@@ -338,7 +376,8 @@ def matmul_tn_into[
             c.layout.shape[1],
             "]",
         )
-    if c._on_gpu() or a._on_gpu() or b._on_gpu():
+    _check_destination(c, a, b)
+    if c._on_gpu():
         if accumulate:
             _gpu_product[True, False, True](c, a, b, m, n, k, "matmul_tn")
         else:
@@ -502,7 +541,7 @@ def _broadcast_batch_shape(
         var db = b[len(b) - rank + i] if i >= rank - len(b) else 1
         if da != db and da != 1 and db != 1:
             raise Error("matmul: cannot broadcast batch dims ", da, " and ", db)
-        result[i] = max(da, db)
+        result[i] = db if da == 1 else da
     return result^
 
 
@@ -639,6 +678,13 @@ def _gpu_product[
         )
     if not (a.is_contiguous() and b.is_contiguous() and c.is_contiguous()):
         raise Error(name, ": on the GPU, the tensors must be contiguous")
+    if c.size == 0:
+        return
+    if k == 0:
+        comptime if not accumulate:
+            var output = c.view()
+            output.fill(0)
+        return
     comptime if not has_accelerator():
         raise Error(name, ": Ember was compiled without GPU support")
     else:

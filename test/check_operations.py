@@ -46,7 +46,8 @@ def check():
         assert row["autograd"] == ("yes" if name in tape else "no"), name
         suite = row["validation_suite"]
         if suite != "pending":
-            assert (ROOT / "test" / f"{suite}_test.mojo").is_file(), name
+            path = f"{suite}.py" if suite.startswith("python/") else f"mojo/{suite}_test.mojo"
+            assert (ROOT / "test" / path).is_file(), name
     print(f"Checked {len(rows)} operations")
 
 

@@ -2,6 +2,10 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.4.4](https://github.com/nico-byte/ember/releases/tag/v0.4.4) - 2026-12-15
+
+- Add axis reductions, broadcast arithmetic and gradients for expanded views ([511d59c](https://github.com/nico-byte/ember/commit/511d59c366045a7480865a8cdfbb169c27081bb9))
+
 ## [0.4.3](https://github.com/nico-byte/ember/releases/tag/v0.4.3) - 2026-12-15
 
 - Validate tape handles and saved tensors, differentiate views and add gradient controls and gradcheck ([057f817](https://github.com/nico-byte/ember/commit/057f817bbfb21a9866ed2da7dfc3a6f928d6da55))

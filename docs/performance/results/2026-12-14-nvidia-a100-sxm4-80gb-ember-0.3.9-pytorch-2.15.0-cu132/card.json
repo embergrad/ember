@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "device": {
+    "name": "NVIDIA A100-SXM4-80GB",
+    "sm": 80,
+    "sms": 108
+  },
+  "settings": {
+    "pointwise_forward": 1,
+    "pointwise_wgrad": 1,
+    "stride2_forward": 1,
+    "stride2_wgrad": 1,
+    "fp32_ordered_min_k": 2048,
+    "tf32_wave_eighths": 7,
+    "tf32_projection_splits": 8,
+    "bf16_fill_percent": 150,
+    "conv3_wide_blocks": 8,
+    "conv5_rows": 32,
+    "wgrad_blocks_per_sm": 2,
+    "wgrad_min_tiles": 8
+  }
+}

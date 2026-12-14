@@ -86,6 +86,7 @@ nav:
       - Fused formulas: experiments/fused.md
   - Performance:
       - Benchmark results: performance/results.md
+      - A100-SXM4-80GB / Ember 0.3.9 / PyTorch 2.15.0: performance/results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132/index.md
       - RTX 5060 Ti / Ember 0.3.8 / PyTorch 2.15.0: performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132/index.md
       - Historical measurements:
           - CPU training: performance/results/cpu.md

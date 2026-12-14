@@ -502,6 +502,81 @@ def _strided_kernel[
     dst.unsafe_store(a, src.unsafe_load(b))
 
 
+def _offsets[
+    n: Int
+](shape: List[Int], ds: List[Int], ss: List[Int]) raises -> Tuple[
+    Int64, Array[Int64, n], Array[Int64, n], Array[Int64, n]
+]:
+    # Pass metadata by value so captured graphs never borrow host pointers.
+    var dims = Array[Int64, n](fill=1)
+    var out_steps = Array[Int64, n](fill=0)
+    var in_steps = Array[Int64, n](fill=0)
+    var rank = 0
+    for d in reversed(range(len(shape))):
+        if shape[d] == 1:
+            continue
+        if rank == n:
+            raise Error("too many non-singleton axes")
+        dims[rank] = Int64(shape[d])
+        out_steps[rank] = Int64(ds[d])
+        in_steps[rank] = Int64(ss[d])
+        rank += 1
+    return (Int64(rank), dims^, out_steps^, in_steps^)
+
+
+def _broadcast_kernel[
+    dtype: DType, n: Int, f: BinaryFn[dtype]
+](
+    dst: GpuPointer[dtype],
+    a: GpuPointer[dtype],
+    b: GpuPointer[dtype],
+    size: Int64,
+    rank: Int64,
+    shape: Array[Int64, n],
+    sa: Array[Int64, n],
+    sb: Array[Int64, n],
+):
+    var i = Int(global_idx.x)
+    if i >= Int(size):
+        return
+    var flat = i
+    var ia = 0
+    var ib = 0
+    for d in range(Int(rank)):
+        var coord = flat % Int(shape[d])
+        flat //= Int(shape[d])
+        ia += coord * Int(sa[d])
+        ib += coord * Int(sb[d])
+    dst.unsafe_store(i, f[1](a.unsafe_load(ia), b.unsafe_load(ib)))
+
+
+def _broadcast[
+    dtype: DType, //, n: Int, f: BinaryFn[dtype]
+](
+    ctx: DeviceContext,
+    dst: GpuPointer[dtype],
+    a: GpuPointer[dtype],
+    b: GpuPointer[dtype],
+    size: Int,
+    shape: List[Int],
+    sa: List[Int],
+    sb: List[Int],
+) raises:
+    var layout = _offsets[n](shape, sa, sb)
+    ctx.enqueue_function[_broadcast_kernel[dtype, n, f]](
+        dst,
+        a,
+        b,
+        Int64(size),
+        layout[0],
+        layout[1],
+        layout[2],
+        layout[3],
+        grid_dim=ceildiv(size, _BLOCK),
+        block_dim=_BLOCK,
+    )
+
+
 def _copy_strided[
     dtype: DType, //, n: Int
 ](
@@ -513,28 +588,15 @@ def _copy_strided[
     ds: List[Int],
     ss: List[Int],
 ) raises:
-    # Pass metadata by value so captured graphs never borrow host pointers.
-    var dims = Array[Int64, n](fill=1)
-    var out_steps = Array[Int64, n](fill=0)
-    var in_steps = Array[Int64, n](fill=0)
-    var rank = 0
-    for d in reversed(range(len(shape))):
-        if shape[d] == 1:
-            continue
-        if rank == n:
-            raise Error("copy_from: too many non-singleton axes")
-        dims[rank] = Int64(shape[d])
-        out_steps[rank] = Int64(ds[d])
-        in_steps[rank] = Int64(ss[d])
-        rank += 1
+    var layout = _offsets[n](shape, ds, ss)
     ctx.enqueue_function[_strided_kernel[dtype, n]](
         dst,
         src,
         Int64(size),
-        Int64(rank),
-        dims,
-        out_steps,
-        in_steps,
+        layout[0],
+        layout[1],
+        layout[2],
+        layout[3],
         grid_dim=ceildiv(size, _BLOCK),
         block_dim=_BLOCK,
     )

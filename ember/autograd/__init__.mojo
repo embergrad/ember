@@ -36,5 +36,6 @@ from .reshape import (
     T,
 )
 from .sigmoid import sigmoid
-from .sum import mean, sum
+from .sum import mean, sum, max, min, variance, stddev
+from .broadcast import expand, broadcast_to
 from .tanh import tanh

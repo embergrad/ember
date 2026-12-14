@@ -100,7 +100,7 @@ np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
 | Name | What it is |
 | --- | --- |
 | `ember.autograd.Tape(dtype="float32")` | Records the operations of one step. `"bfloat16"` computes it in bfloat16 with float32 parameters, as `torch.autocast`. `input(array)` adds data, `leaf(array)` a value that gets a gradient, `backward(loss)` calculates the gradients, `reset()` clears the tape for the next step. `summary()` and `memory()` describe the step. |
-| `ember.autograd.Value` | A tensor on a tape. `x + y`, `x * y`, `x.sum()`, `x.mean()`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`, `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
+| `ember.autograd.Value` | A tensor on a tape. Supports broadcast `x + y` and `x * y`, [axis reductions](../guide/tensors.md#reductions), `x.expand(...)`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`, `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
 | `F.relu`, `F.sigmoid`, `F.tanh`, `F.linear`, `F.conv2d`, `F.max_pool2d` | The tape records them on a `Value`. On an array they run directly and return an array. |
 | `F.relu_` | Applies ReLU in place to a value on a tape. |
 | `F.cross_entropy(logits, labels)`, `F.mse_loss(prediction, target)` | Losses. On arrays they return a float. |

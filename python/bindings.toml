@@ -200,6 +200,30 @@ note = "`x.reshape(...)` on `ember.autograd.Value`."
 status = "bound"
 python = "nn.functional.sigmoid"
 
+["ember.autograd.max"]
+status = "skip"
+note = "Available as `Value.max(...)`."
+
+["ember.autograd.min"]
+status = "skip"
+note = "Available as `Value.min(...)`."
+
+["ember.autograd.variance"]
+status = "skip"
+note = "Available as `Value.var(...)`."
+
+["ember.autograd.stddev"]
+status = "skip"
+note = "Available as `Value.std(...)`."
+
+["ember.autograd.expand"]
+status = "skip"
+note = "Available as `Value.expand(...)`."
+
+["ember.autograd.broadcast_to"]
+status = "skip"
+note = "Available as `Value.broadcast_to(...)`."
+
 ["ember.autograd.sum"]
 status = "skip"
 note = "`x.sum()` on `ember.autograd.Value`."
@@ -350,9 +374,37 @@ python = "seed"
 status = "skip"
 note = "A tuning constant of the CPU convolution."
 
+["ember.ops.mean"]
+status = "skip"
+note = "Available as `Tensor.mean(...)`."
+
+["ember.ops.max"]
+status = "skip"
+note = "Available as `Tensor.max(...)`."
+
+["ember.ops.min"]
+status = "skip"
+note = "Available as `Tensor.min(...)`."
+
+["ember.ops.variance"]
+status = "skip"
+note = "Available as `Tensor.var(...)`."
+
+["ember.ops.stddev"]
+status = "skip"
+note = "Available as `Tensor.std(...)`."
+
+["ember.ops.argmax"]
+status = "skip"
+note = "Available as `Tensor.argmax(...)`."
+
+["ember.ops.sum_to_shape"]
+status = "skip"
+note = "Available as `Tensor.sum_to_shape(...)`."
+
 ["ember.ops.sum"]
 status = "skip"
-note = "On arrays, `x.sum()` in NumPy; on a tape, `Value.sum()`."
+note = "Available as `Tensor.sum(...)` and `Value.sum(...)`."
 
 ["ember.ops.sum_rows"]
 status = "skip"

@@ -106,9 +106,15 @@ established the storage rules used by the autograd work below.
 
 ### 0.4.4 — Reductions and broadcasting
 
-Implement axis reductions with negative axes and `keepdim` for `sum`, `mean`, `max`,
-`min`, `var`, `std` and `argmax`. Use reduction to the input shape for gradients of
-`expand` and broadcast operations. Test singleton, missing and empty dimensions.
+1. Share axis normalization and shape rules for reductions and broadcasting.
+2. Run [axis reductions](guide/tensors.md#reductions) on CPU and GPU with
+   negative axes and `keepdim`. Keep the whole-tensor and row sum kernels.
+3. Add zero-stride `expand` and `broadcast_to` views. Reject overlapping writes.
+4. Broadcast binary arithmetic across singleton and missing leading axes.
+5. Sum gradients back to the original operand shapes. Define tied extrema
+   and zero standard deviation. Keep `argmax` outside the gradient graph.
+6. Compare outputs and gradients with PyTorch and numerical checks, including
+   empty shapes and non-contiguous views.
 
 ### 0.4.5 — Mathematical primitives
 
@@ -222,11 +228,12 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 
 ## Known limits
 
-- Tensor arithmetic requires equal shapes for two tensors. Scalars are accepted
-  separately. Tape addition also accepts a bias row. Mojo callers of arithmetic
-  and activations must handle errors or propagate them with `raises`.
-- Out-of-place tensor arithmetic and activations pack strided inputs into
-  contiguous temporaries. In-place arithmetic still requires contiguous inputs.
+- Binary tensor arithmetic broadcasts on one device. In-place arithmetic and
+  formulas still require equal tensor shapes. Tape arithmetic supports
+  addition and multiplication. Other tape operators are planned for 0.4.5.
+- Axis reductions may pack non-contiguous data. Empty sums return zero.
+  Other reductions reject empty groups and undefined degrees of freedom.
+  `argmax` produces int32 indices.
 - Only stride-1 convolutions that keep the image size use the fast im2col.
 - `gather_rows` requires CPU tensors. Use `clone()` for recoverable
   copy errors. Mojo requires a non-throwing copy constructor, so `copy()` can

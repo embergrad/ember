@@ -27,6 +27,7 @@ from max.algorithm import parallelize
 from ember import Tensor, matmul_into, matmul_nt_into
 from ember.tensor import Device, StepGraph, capture, gpu_count
 import ember.autograd as ag
+import ember.ops as ops
 from ember.autograd import Tape, Value
 from ember.interop import from_numpy, numpy_view
 from ember.kernels.cpu.parallel import PARALLEL_GRAIN, _POOL_OWNER
@@ -105,6 +106,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyTensor.strides]("strides")
             .def_method[PyTensor.storage_offset]("storage_offset")
             .def_method[PyTensor.is_contiguous]("is_contiguous")
+            .def_method[PyTensor.reduce]("reduce")
+            .def_method[PyTensor.binary]("binary")
             .def_method[PyTensor.transform]("transform")
             .def_method[PyTensor.dtype]("dtype")
             .def_method[PyTensor.device]("device")
@@ -200,6 +203,7 @@ def _register_tape[
         .def_method[PyTape[dtype].linear]("linear")
         .def_method[PyTape[dtype].conv2d]("conv2d")
         .def_method[PyTape[dtype].max_pool2d]("max_pool2d")
+        .def_method[PyTape[dtype].reduce]("reduce")
         .def_method[PyTape[dtype].transform]("transform")
         .def_method[PyTape[dtype].needs_grad]("needs_grad")
         .def_method[PyTape[dtype].grad_mode]("grad_mode")
@@ -516,6 +520,10 @@ comptime I32 = DType.int32
 def _transform[
     dtype: DType
 ](t: Tensor[dtype], op: String, dims: List[Int]) raises -> Tensor[dtype]:
+    if op == "expand":
+        return t.expand(dims)
+    if op == "broadcast_to":
+        return t.broadcast_to(dims)
     if op == "alias":
         return t.view()
     if op == "view":
@@ -570,6 +578,60 @@ struct PyTensor(Movable, Writable):
 
     def write_repr_to(self, mut writer: Some[Writer]):
         self.write_to(writer)
+
+    @staticmethod
+    def binary(
+        py_self: PythonObject, op: PythonObject, rhs: PythonObject
+    ) raises -> PythonObject:
+        ref a = py_self.downcast_value_ptr[Self]()[]
+        ref b = rhs.downcast_value_ptr[Self]()[]
+        if a.is_int or b.is_int:
+            raise Error("arithmetic requires float32 tensors")
+        var name = String(op)
+        if name == "add":
+            return PythonObject(alloc=Self(a.f + b.f))
+        if name == "sub":
+            return PythonObject(alloc=Self(a.f - b.f))
+        if name == "mul":
+            return PythonObject(alloc=Self(a.f * b.f))
+        if name == "div":
+            return PythonObject(alloc=Self(a.f / b.f))
+        if name == "pow":
+            return PythonObject(alloc=Self(a.f**b.f))
+        raise Error("unknown arithmetic operation")
+
+    @staticmethod
+    def reduce(
+        py_self: PythonObject, op: PythonObject, settings: PythonObject
+    ) raises -> PythonObject:
+        var name = String(op)
+        var dims = _ints(settings[0])
+        var keep = Bool(py=settings[1])
+        var correction = Int(py=settings[2])
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.is_int:
+            raise Error("reduction requires a float32 tensor")
+        if name == "argmax":
+            return PythonObject(alloc=Self(ops.argmax(s.f, dims, keep)))
+        if name == "sum_to_shape":
+            return PythonObject(alloc=Self(ops.sum_to_shape(s.f, dims)))
+        if name == "sum":
+            return PythonObject(alloc=Self(ops.sum(s.f, dims, keep)))
+        if name == "mean":
+            return PythonObject(alloc=Self(ops.mean(s.f, dims, keep)))
+        if name == "max":
+            return PythonObject(alloc=Self(ops.max(s.f, dims, keep)))
+        if name == "min":
+            return PythonObject(alloc=Self(ops.min(s.f, dims, keep)))
+        if name == "var":
+            return PythonObject(
+                alloc=Self(ops.variance(s.f, dims, keep, correction))
+            )
+        if name == "std":
+            return PythonObject(
+                alloc=Self(ops.stddev(s.f, dims, keep, correction))
+            )
+        raise Error("unknown reduction")
 
     @staticmethod
     def transform(
@@ -1188,6 +1250,35 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         return PythonObject(None)
 
     @staticmethod
+    def reduce(
+        py_self: PythonObject,
+        x: PythonObject,
+        op: PythonObject,
+        settings: PythonObject,
+    ) raises -> PythonObject:
+        var name = String(op)
+        var dims = _ints(settings[0])
+        var keep = Bool(py=settings[1])
+        var correction = Int(py=settings[2])
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        var v = t._handle(Int(py=x))
+        if name == "argmax":
+            return PythonObject(alloc=PyTensor(ops.argmax(t[v], dims, keep)))
+        if name == "sum":
+            return _id(ag.sum(t, v, dims, keep))
+        if name == "mean":
+            return _id(ag.mean(t, v, dims, keep))
+        if name == "max":
+            return _id(ag.max(t, v, dims, keep))
+        if name == "min":
+            return _id(ag.min(t, v, dims, keep))
+        if name == "var":
+            return _id(ag.variance(t, v, dims, keep, correction))
+        if name == "std":
+            return _id(ag.stddev(t, v, dims, keep, correction))
+        raise Error("unknown reduction")
+
+    @staticmethod
     def transform(
         py_self: PythonObject,
         x: PythonObject,
@@ -1198,6 +1289,10 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         var v = t._handle(Int(py=x))
         var op = String(operation)
         var dims = _ints(shape)
+        if op == "expand":
+            return _id(ag.expand(t, v, dims))
+        if op == "broadcast_to":
+            return _id(ag.broadcast_to(t, v, dims))
         if op == "alias":
             return _id(ag.view(t, v))
         if op == "detach":

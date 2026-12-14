@@ -54,7 +54,8 @@ def _f32(x) -> np.ndarray:
             "an ember.Tensor runs on a tape: pass it to tape.input(), or use"
             " tensor.numpy() for an array"
         )
-    return np.ascontiguousarray(x, dtype=np.float32)
+    # ascontiguousarray promotes scalars to vectors, changing broadcast gradients.
+    return np.asarray(x, dtype=np.float32, order="C")
 
 
 def _device(device) -> str:
@@ -98,6 +99,11 @@ def _dimensions(args):
 _LayoutType = TypeVar("_LayoutType", bound="_Layout")
 
 
+def _settings(dim, keepdim, correction=0):
+    dims = [] if dim is None else _dimensions((dim,))
+    return dims, bool(keepdim), operator.index(correction)
+
+
 class _Layout:
     """Shape operations shared by tensors and differentiable values."""
 
@@ -116,6 +122,46 @@ class _Layout:
         if math.prod(dims) != size:
             raise ValueError("shape must preserve the element count")
         return dims
+
+    def expand(self: _LayoutType, *shape) -> _LayoutType:
+        """Expand singleton axes as a shared view. Use -1 to keep a size."""
+        return self._transform("expand", *shape)
+
+    def broadcast_to(self: _LayoutType, shape) -> _LayoutType:
+        """Share storage with a compatible explicit shape."""
+        return self._transform("broadcast_to", shape)
+
+    def sum(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
+        """Sum over the given axes or all elements."""
+        return self._reduce("sum", _settings(dim, keepdim))
+
+    def mean(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
+        """Average over the given axes or all elements."""
+        return self._reduce("mean", _settings(dim, keepdim))
+
+    def max(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
+        """Maximum values. Tied elements share gradients equally."""
+        return self._reduce("max", _settings(dim, keepdim))
+
+    def min(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
+        """Minimum values. Tied elements share gradients equally."""
+        return self._reduce("min", _settings(dim, keepdim))
+
+    def var(
+        self: _LayoutType, dim=None, keepdim: bool = False, *, correction: int = 1
+    ) -> _LayoutType:
+        """Variance with divisor N minus correction."""
+        return self._reduce("var", _settings(dim, keepdim, correction))
+
+    def std(
+        self: _LayoutType, dim=None, keepdim: bool = False, *, correction: int = 1
+    ) -> _LayoutType:
+        """Standard deviation with divisor N minus correction."""
+        return self._reduce("std", _settings(dim, keepdim, correction))
+
+    def argmax(self: _LayoutType, dim=None, keepdim: bool = False) -> Tensor:
+        """First maximum index along one axis or in flattened order, as int32."""
+        return self._reduce("argmax", _settings(dim, keepdim))
 
     def view(self: _LayoutType, *shape) -> _LayoutType:
         """Share storage, optionally giving a contiguous tensor a new shape."""
@@ -238,6 +284,38 @@ class Tensor(_Layout):
     def is_contiguous(self) -> bool:
         """Whether the tensor is row-major without gaps."""
         return self._t.is_contiguous()
+
+    def _reduce(self, op, settings):
+        return Tensor(self._t.reduce(op, settings))
+
+    def sum_to_shape(self, shape) -> Tensor:
+        """Sum over axes introduced or repeated by broadcasting."""
+        return self._reduce("sum_to_shape", _settings(shape, False))
+
+    def _binary(self, op, other):
+        if not isinstance(other, Tensor):
+            return NotImplemented
+        return Tensor(self._t.binary(op, other._t))
+
+    def __add__(self, other: Tensor) -> Tensor:
+        """`x + y` on broadcastable float32 tensors."""
+        return self._binary("add", other)
+
+    def __sub__(self, other: Tensor) -> Tensor:
+        """`x - y` on broadcastable float32 tensors."""
+        return self._binary("sub", other)
+
+    def __mul__(self, other: Tensor) -> Tensor:
+        """`x * y` on broadcastable float32 tensors."""
+        return self._binary("mul", other)
+
+    def __truediv__(self, other: Tensor) -> Tensor:
+        """`x / y` on broadcastable float32 tensors."""
+        return self._binary("div", other)
+
+    def __pow__(self, other: Tensor) -> Tensor:
+        """`x ** y` on broadcastable float32 tensors."""
+        return self._binary("pow", other)
 
     def _transform(self, op, *dims):
         return Tensor(self._t.transform(op, _dimensions(dims)))
@@ -569,13 +647,12 @@ class Value(_Layout):
         """The hyperbolic tangent of each element."""
         return self._op1("tanh")
 
-    def sum(self) -> Value:
-        """The sum of all elements, as a value with one element."""
-        return self._op1("sum")
-
-    def mean(self) -> Value:
-        """The mean of all elements, as a value with one element."""
-        return self._op1("mean")
+    def _reduce(self, op, settings):
+        if op in ("sum", "mean") and settings == ([], False, 0):
+            return self._op1(op)
+        self._tape._check(self)
+        result = self._tape._tape.reduce(self._id, op, settings)
+        return Tensor(result) if op == "argmax" else Value(self._tape, result)
 
     @property
     def requires_grad(self) -> bool:
@@ -598,7 +675,7 @@ class Value(_Layout):
         return self.reshape(self.shape[0], -1)
 
     def __add__(self, other: Value) -> Value:
-        """`x + y` for two values of one shape on one tape."""
+        """`x + y` for broadcastable values on one tape."""
         return self._op2("add", other)
 
     def __mul__(self, other: Value) -> Value:

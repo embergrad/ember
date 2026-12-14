@@ -26,6 +26,7 @@ import ember.kernels.gpu.elementwise as gpu_elementwise
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 from ember.tensor.layout import TensorLayout
+from ember.tensor._shape import _broadcast_shape
 from ember.kernels.cpu.elementwise import (
     BinaryFn,
     UnaryFn,
@@ -708,6 +709,7 @@ struct Tensor[dtype: DType](Copyable):
                 "copy_from: shape ", src.layout, " does not match ", self.layout
             )
         if not self.is_contiguous() or not src.is_contiguous():
+            self._check_expanded_write()
             if self.rank() == 2:
                 self._copy_rectangle(src)
             else:
@@ -1102,6 +1104,7 @@ struct Tensor[dtype: DType](Copyable):
                     "index ", indices[i], " out of range for dimension ", i
                 )
             offset += indices[i] * self.layout.strides[i]
+        self._check_expanded_write()
         self._mark_write()
         self._host().unsafe_store(offset, val)
 
@@ -1280,10 +1283,62 @@ struct Tensor[dtype: DType](Copyable):
     @always_inline
     def _zip[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
         """f(a, b) for each pair of elements, into a new tensor."""
-        self._check_pair(rhs)
-        if not self.is_contiguous() or not rhs.is_contiguous():
-            return self.contiguous()._zip_dense[f](rhs.contiguous())
-        return self._zip_dense[f](rhs)
+        if self.device() != rhs.device():
+            raise Error(
+                "elementwise devices differ: ",
+                self.device(),
+                " and ",
+                rhs.device(),
+            )
+        if (
+            self.shape() == rhs.shape()
+            and self.is_contiguous()
+            and rhs.is_contiguous()
+        ):
+            return self._zip_dense[f](rhs)
+        var shape = _broadcast_shape(self.shape(), rhs.shape())
+        var a = self.broadcast_to(shape)
+        var b = rhs.broadcast_to(shape)
+        var out = Self.uninitialized(shape, self.device())
+        if out.size == 0:
+            return out^
+        if not self._on_gpu():
+            for i in range(out.size):
+                out._data.unsafe_store(
+                    i,
+                    f[1](
+                        a._data.unsafe_load(a._flat_offset(i)),
+                        b._data.unsafe_load(b._flat_offset(i)),
+                    ),
+                )
+        else:
+            comptime if has_accelerator():
+                var ctx = gpu_context(self.device())
+                if len(shape) <= 8:
+                    gpu_elementwise._broadcast[8, f](
+                        ctx,
+                        out._gpu_ptr(),
+                        a._gpu_ptr(),
+                        b._gpu_ptr(),
+                        out.size,
+                        shape,
+                        a.layout.strides,
+                        b.layout.strides,
+                    )
+                else:
+                    gpu_elementwise._broadcast[64, f](
+                        ctx,
+                        out._gpu_ptr(),
+                        a._gpu_ptr(),
+                        b._gpu_ptr(),
+                        out.size,
+                        shape,
+                        a.layout.strides,
+                        b.layout.strides,
+                    )
+            else:
+                raise Error(_NO_GPU)
+        return out^
 
     @always_inline
     def _zip_dense[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
@@ -1430,14 +1485,14 @@ struct Tensor[dtype: DType](Copyable):
         return self._zip_scalar[f](rhs)
 
     def __add__(self, rhs: Self) raises -> Self:
-        """Add elementwise. Both tensors must have the same shape
-        and device.
+        """Add elementwise. Both tensors must have broadcastable shapes
+        and the same device.
 
         Args:
             rhs: The right operand.
 
         Returns:
-            A new tensor with the shape of `self`.
+            A new tensor with the broadcast shape.
 
         Raises:
             An error for incompatible shapes, layouts, devices or a failed launch.
@@ -1445,14 +1500,14 @@ struct Tensor[dtype: DType](Copyable):
         return self._binary[add[Self.dtype, ...]](rhs)
 
     def __sub__(self, rhs: Self) raises -> Self:
-        """Subtract elementwise. Both tensors must have the same shape
-        and device.
+        """Subtract elementwise. Both tensors must have broadcastable shapes
+        and the same device.
 
         Args:
             rhs: The right operand.
 
         Returns:
-            A new tensor with the shape of `self`.
+            A new tensor with the broadcast shape.
 
         Raises:
             An error for incompatible shapes, layouts, devices or a failed launch.
@@ -1460,14 +1515,14 @@ struct Tensor[dtype: DType](Copyable):
         return self._binary[sub[Self.dtype, ...]](rhs)
 
     def __mul__(self, rhs: Self) raises -> Self:
-        """Multiply elementwise. Both tensors must have the same shape
-        and device.
+        """Multiply elementwise. Both tensors must have broadcastable shapes
+        and the same device.
 
         Args:
             rhs: The right operand.
 
         Returns:
-            A new tensor with the shape of `self`.
+            A new tensor with the broadcast shape.
 
         Raises:
             An error for incompatible shapes, layouts, devices or a failed launch.
@@ -1475,14 +1530,14 @@ struct Tensor[dtype: DType](Copyable):
         return self._binary[mul[Self.dtype, ...]](rhs)
 
     def __truediv__(self, rhs: Self) raises -> Self:
-        """Divide elementwise. Both tensors must have the same shape
-        and device.
+        """Divide elementwise. Both tensors must have broadcastable shapes
+        and the same device.
 
         Args:
             rhs: The right operand.
 
         Returns:
-            A new tensor with the shape of `self`.
+            A new tensor with the broadcast shape.
 
         Raises:
             An error for incompatible shapes, layouts, devices or a failed launch.
@@ -1490,14 +1545,14 @@ struct Tensor[dtype: DType](Copyable):
         return self._binary[div[Self.dtype, ...]](rhs)
 
     def __pow__(self, rhs: Self) raises -> Self:
-        """Raise to the power of elementwise. Both tensors must have the same shape
-        and device.
+        """Raise to the power of elementwise. Both tensors must have broadcastable shapes
+        and the same device.
 
         Args:
             rhs: The right operand.
 
         Returns:
-            A new tensor with the shape of `self`.
+            A new tensor with the broadcast shape.
 
         Raises:
             An error for incompatible shapes, layouts, devices or a failed launch.
@@ -1620,6 +1675,60 @@ struct Tensor[dtype: DType](Copyable):
         if axis < -rank or axis >= rank:
             raise Error("axis ", axis, " out of range for rank ", rank)
         return axis + rank if axis < 0 else axis
+
+    def _check_expanded_write(self) raises:
+        if self.size > 0:
+            for d in range(self.rank()):
+                if self.layout.shape[d] > 1 and self.layout.strides[d] == 0:
+                    raise Error("cannot write overlapping expanded elements")
+
+    def _expand(self, shape: List[Int], infer: Bool) raises -> Self:
+        var lead = len(shape) - self.rank()
+        if lead < 0:
+            raise Error("expand: cannot remove axes")
+        var dims = shape.copy()
+        var strides = List[Int](length=len(shape), fill=0)
+        for i in range(len(shape)):
+            var j = i - lead
+            if j < 0:
+                continue
+            var size = self.layout.shape[j]
+            if infer and dims[i] == -1:
+                dims[i] = size
+            if dims[i] == size:
+                strides[i] = self.layout.strides[j]
+            elif size != 1:
+                raise Error("expand: incompatible shapes at axis ", i)
+        Self._validate_shape(dims)
+        return self._layout_view(dims, strides)
+
+    def expand(self, shape: List[Int]) raises -> Self:
+        """Expand singleton or missing leading axes without copying.
+
+        Args:
+            shape: Target dimensions. Use -1 to preserve an existing dimension.
+
+        Returns:
+            A shared view with zero strides along expanded axes.
+
+        Raises:
+            An error for an incompatible target.
+        """
+        return self._expand(shape, True)
+
+    def broadcast_to(self, shape: List[Int]) raises -> Self:
+        """Share storage with an explicit broadcast shape.
+
+        Args:
+            shape: Nonnegative target dimensions.
+
+        Returns:
+            A view that repeats elements without allocating data.
+
+        Raises:
+            An error for an incompatible target.
+        """
+        return self._expand(shape, False)
 
     def permute(self, axes: List[Int]) raises -> Self:
         """Reorder axes without copying any data.

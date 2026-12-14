@@ -20,4 +20,14 @@ from .precision import (
     get_float32_matmul_precision,
     set_float32_matmul_precision,
 )
-from .reduce import sum, sum_rows
+from .reduce import (
+    sum,
+    sum_rows,
+    sum_to_shape,
+    mean,
+    max,
+    min,
+    variance,
+    stddev,
+    argmax,
+)

@@ -245,6 +245,18 @@ feature never changes the core.
    branch does not block backward. Writes outside Ember, including through NumPy
    and unsafe pointers, bypass the counter. Keep borrowed data unchanged through reset.
 
+### Reductions and broadcasting
+
+For a sum, backward restores reduced axes of size one and expands the upstream
+gradient to the input shape. A mean also divides by the group size. Minima
+and maxima split the gradient among ties. Variance and standard deviation
+recompute the group statistics from saved inputs. See the [reduction rules](../guide/tensors.md#reductions).
+
+Broadcast addition, multiplication, `expand` and `broadcast_to` use
+`sum_to_shape` to sum repeated contributions before accumulating gradients.
+For `[2, 1, 3] * [4, 1]`, the first operand receives a sum over axis 1, and
+the second receives a sum over axes 0 and 2, restored to shape `[4, 1]`.
+
 ### Gradient controls
 
 Gradients from multiple paths add. Parameter gradients also accumulate across
@@ -384,7 +396,7 @@ output for the SD19 network.
 
 ### Gradients that are one number
 
-`sum` and `mean` give every element of their input the same gradient. The backward
+Whole-tensor `sum` and `mean` give every element of their input the same gradient. The backward
 function of `sum` used to write it as a tensor (`full_by`), which the next backward
 function read. That is 64 MB each way for 16.8 million float32 elements, more than the
 formula between them.

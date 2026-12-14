@@ -54,8 +54,7 @@ for measurements, supported settings and instructions for testing another card.
 
 ## What's in it
 
-- `Tensor[dtype]`: an N-D row-major tensor with elementwise arithmetic, transposes, reshapes,
-  2D views. NumPy arrays come in through `ember.interop`: `from_numpy` copies, `numpy_view`
+- `Tensor[dtype]`: an N-D tensor with broadcasting, strided views and axis reductions. NumPy arrays come in through `ember.interop`: `from_numpy` copies, `numpy_view`
   does not.
 - `map`: a formula over the elements of up to eight tensors and scalars, compiled into one
   loop or one GPU kernel, with no temporary tensors.

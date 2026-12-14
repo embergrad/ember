@@ -1,10 +1,8 @@
 """Addition on the tape, with a bias broadcast over rows."""
 
 from ember.autograd.tape import Tape, Value
-from ember.kernels.cpu.reduce import sum_rows
-from ember.ops.reduce import sum_rows as sum_rows_on_device
+from ember.ops.reduce import sum_to_shape
 from ember.ops.scale import add_rows
-from ember.tensor import Tensor
 
 
 def _is_row_broadcast(a: List[Int], b: List[Int]) -> Bool:
@@ -22,8 +20,7 @@ def add[
 ](mut tape: Tape[dtype], a: Value, b: Value) raises -> Value:
     """Elementwise sum a + b.
 
-    The shapes must be equal, or `a` is 2D [m, n] and `b` is a row of shape
-    [n] or [1, n]. Then `b` is added to each row of `a`, as for a bias.
+    Singleton axes and missing leading axes broadcast.
 
     Parameters:
         dtype: The element type.
@@ -34,32 +31,23 @@ def add[
         b: The second operand.
 
     Returns:
-        The sum, with the shape of `a`.
+        The sum in the broadcast shape.
 
     Raises:
         An error if the shapes are not compatible.
     """
     ref sa = tape[a].layout.shape
     ref sb = tape[b].layout.shape
-    if sa == sb:
+    if (
+        sa != sb
+        and _is_row_broadcast(sa, sb)
+        and tape[a].is_contiguous()
+        and tape[b].is_contiguous()
+    ):
         return tape.record(
-            "add", [a, b], tape[a] + tape[b], _add_backward[dtype]
+            "add", [a, b], add_rows(tape[a], tape[b]), _add_backward[dtype]
         )
-    if not _is_row_broadcast(sa, sb):
-        raise Error(
-            "add: shapes ",
-            tape[a].layout,
-            " and ",
-            tape[b].layout,
-            " are not equal, and the second is not a row of the first",
-        )
-    tape[a]._check_elementwise()
-    tape[b]._check_elementwise()
-    if tape[a].device() != tape[b].device():
-        raise Error("add: tensors on different devices")
-    return tape.record(
-        "add", [a, b], add_rows(tape[a], tape[b]), _add_backward[dtype]
-    )
+    return tape.record("add", [a, b], tape[a] + tape[b], _add_backward[dtype])
 
 
 def _add_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
@@ -70,19 +58,11 @@ def _add_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
         if tape.shape(b) == tape.shape(y):
             tape.accumulate(b, tape.grad(y).copy())
         else:
-            # The forward pass added b to each row: sum the rows.
-            if tape.grad(y).device().is_gpu():
-                var sums = sum_rows_on_device(tape.grad(y))
-                tape.accumulate(b, sums.view(tape.shape(b).copy()))
-                tape.accumulate(a, tape.take_grad(y))
-                return
-            var db = Tensor[dtype].uninitialized(tape.shape(b))
-            ref dy = tape.grad(y)
-            sum_rows(
-                db.unsafe_ptr(),
-                dy.unsafe_ptr(),
-                dy.layout.shape[0],
-                dy.layout.shape[1],
-            )
+            var db = sum_to_shape(tape.grad(y), tape.shape(b))
             tape.accumulate(b, db^)
-    tape.accumulate(a, tape.take_grad(y))
+    if tape.needs_grad(a):
+        if tape.shape(a) == tape.shape(y):
+            tape.accumulate(a, tape.take_grad(y))
+        else:
+            var da = sum_to_shape(tape.grad(y), tape.shape(a))
+            tape.accumulate(a, da^)

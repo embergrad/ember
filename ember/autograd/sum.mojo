@@ -1,13 +1,16 @@
-"""Sum and mean of all elements on the tape."""
+"""Whole-tensor and axis reductions on the tape."""
 
 from ember.autograd.tape import Tape, Value
 from ember.kernels.cpu.reduce import sum_all
-from ember.ops.reduce import sum as sum_on_device
+from ember.ops.reduce import _sum_all as sum_on_device
 from ember.ops.scale import full_by
 from ember.tensor import Tensor
+from ember.tensor._shape import _Reduction
+from ember.ops._axis import _SUM, _MEAN, _MAX, _MIN, _VAR, _STD, _backward
+from ember.ops.reduce import _reduce
 
 
-def sum[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
+def _all_sum[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
     """The sum of all elements.
 
     Parameters:
@@ -44,7 +47,9 @@ def sum[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
     )
 
 
-def mean[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
+def _all_mean[
+    dtype: DType, //
+](mut tape: Tape[dtype], x: Value) raises -> Value:
     """The mean of all elements.
 
     Parameters:
@@ -100,3 +105,372 @@ def _sum_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
         tape.accumulate_uniform(x, known.value() * scale)
         return
     tape.accumulate(x, full_by(tape.shape(x).copy(), tape.grad(y), scale))
+
+
+def _record[
+    dtype: DType
+](
+    mut tape: Tape[dtype],
+    x: Value,
+    name: String,
+    op: Int,
+    dims: List[Int],
+    keepdim: Bool,
+    correction: Int,
+) raises -> Value:
+    if len(dims) == 0 and not keepdim:
+        if op == _SUM:
+            return _all_sum(tape, x)
+        if op == _MEAN:
+            return _all_mean(tape, x)
+    var y = _reduce(tape[x], op, dims, keepdim, correction)
+    var keeps = List[Value]()
+    if op != _SUM and op != _MEAN:
+        keeps.append(x)
+    return tape.record(
+        name,
+        [x],
+        y^,
+        _axes_backward[dtype],
+        int_attrs=dims.copy(),
+        attrs=[Float64(op), Float64(correction)],
+        keeps=keeps^,
+    )
+
+
+def _axes_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
+    ref node = tape.nodes[i]
+    var x = node.inputs[0]
+    var y = node.output
+    var op = Int(node.attrs[0])
+    var correction = Int(node.attrs[1])
+    var plan = _Reduction(tape.shape(x), node.int_attrs, True)
+    if op == _SUM or op == _MEAN:
+        var dy = tape.take_grad(y)
+        if op == _MEAN:
+            dy = dy * Scalar[dtype](1.0 / Float64(plan.width))
+        var dx = dy.view(plan.result).broadcast_to(tape.shape(x))
+        tape.accumulate(x, dx^)
+    else:
+        var dx = _backward(tape[x], tape.grad(y), plan, op, correction)
+        tape.accumulate(x, dx^)
+
+
+def sum[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dims: List[Int] = [], keepdim: Bool = False
+) raises -> Value:
+    """Compute the sum over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dims: Distinct axes, or an empty list for all dimensions.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced sum on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "sum", _SUM, dims, keepdim, 0)
+
+
+def sum[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dim: Int, keepdim: Bool = False
+) raises -> Value:
+    """Compute the sum over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dim: Axis, counting negative indices from the end.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced sum on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "sum", _SUM, [dim], keepdim, 0)
+
+
+def mean[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dims: List[Int] = [], keepdim: Bool = False
+) raises -> Value:
+    """Compute the arithmetic mean over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dims: Distinct axes, or an empty list for all dimensions.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced arithmetic mean on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "mean", _MEAN, dims, keepdim, 0)
+
+
+def mean[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dim: Int, keepdim: Bool = False
+) raises -> Value:
+    """Compute the arithmetic mean over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dim: Axis, counting negative indices from the end.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced arithmetic mean on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "mean", _MEAN, [dim], keepdim, 0)
+
+
+def max[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dims: List[Int] = [], keepdim: Bool = False
+) raises -> Value:
+    """Compute the maximum value over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dims: Distinct axes, or an empty list for all dimensions.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced maximum value on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "max", _MAX, dims, keepdim, 0)
+
+
+def max[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dim: Int, keepdim: Bool = False
+) raises -> Value:
+    """Compute the maximum value over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dim: Axis, counting negative indices from the end.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced maximum value on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "max", _MAX, [dim], keepdim, 0)
+
+
+def min[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dims: List[Int] = [], keepdim: Bool = False
+) raises -> Value:
+    """Compute the minimum value over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dims: Distinct axes, or an empty list for all dimensions.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced minimum value on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "min", _MIN, dims, keepdim, 0)
+
+
+def min[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], x: Value, dim: Int, keepdim: Bool = False
+) raises -> Value:
+    """Compute the minimum value over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dim: Axis, counting negative indices from the end.
+        keepdim: Retain reduced axes with extent one.
+
+    Returns:
+        The reduced minimum value on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "min", _MIN, [dim], keepdim, 0)
+
+
+def variance[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype],
+    x: Value,
+    dims: List[Int] = [],
+    keepdim: Bool = False,
+    correction: Int = 1,
+) raises -> Value:
+    """Compute the variance over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dims: Distinct axes, or an empty list for all dimensions.
+        keepdim: Retain reduced axes with extent one.
+        correction: Subtract this from the sample count.
+
+    Returns:
+        The reduced variance on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "variance", _VAR, dims, keepdim, correction)
+
+
+def variance[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype],
+    x: Value,
+    dim: Int,
+    keepdim: Bool = False,
+    correction: Int = 1,
+) raises -> Value:
+    """Compute the variance over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dim: Axis, counting negative indices from the end.
+        keepdim: Retain reduced axes with extent one.
+        correction: Subtract this from the sample count.
+
+    Returns:
+        The reduced variance on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "variance", _VAR, [dim], keepdim, correction)
+
+
+def stddev[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype],
+    x: Value,
+    dims: List[Int] = [],
+    keepdim: Bool = False,
+    correction: Int = 1,
+) raises -> Value:
+    """Compute the standard deviation over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dims: Distinct axes, or an empty list for all dimensions.
+        keepdim: Retain reduced axes with extent one.
+        correction: Subtract this from the sample count.
+
+    Returns:
+        The reduced standard deviation on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "stddev", _STD, dims, keepdim, correction)
+
+
+def stddev[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype],
+    x: Value,
+    dim: Int,
+    keepdim: Bool = False,
+    correction: Int = 1,
+) raises -> Value:
+    """Compute the standard deviation over selected axes.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        x: The input.
+        dim: Axis, counting negative indices from the end.
+        keepdim: Retain reduced axes with extent one.
+        correction: Subtract this from the sample count.
+
+    Returns:
+        The reduced standard deviation on the input device.
+
+    Raises:
+        An error for an invalid axis or undefined reduction.
+    """
+    return _record(tape, x, "stddev", _STD, [dim], keepdim, correction)

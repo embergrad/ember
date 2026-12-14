@@ -1,12 +1,13 @@
 """Elementwise multiplication on the tape."""
 
 from ember.autograd.tape import Tape, Value
+from ember.ops.reduce import sum_to_shape
 
 
 def mul[
     dtype: DType, //
 ](mut tape: Tape[dtype], a: Value, b: Value) raises -> Value:
-    """Elementwise product a * b. The shapes must be equal.
+    """Elementwise product a * b. Singleton and missing leading axes broadcast.
 
     Parameters:
         dtype: The element type.
@@ -17,15 +18,11 @@ def mul[
         b: The second operand.
 
     Returns:
-        The product, with the shape of `a`.
+        The product, in the broadcast shape.
 
     Raises:
-        An error if the shapes differ.
+        An error if the shapes cannot broadcast.
     """
-    if tape[a].layout.shape != tape[b].layout.shape:
-        raise Error(
-            "mul: shapes ", tape[a].layout, " and ", tape[b].layout, " differ"
-        )
     return tape.record(
         "mul", [a, b], tape[a] * tape[b], _mul_backward[dtype], keeps=[a, b]
     )
@@ -36,6 +33,12 @@ def _mul_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
     var b = tape.nodes[i].inputs[1]
     var y = tape.nodes[i].output
     if tape.needs_grad(a):
-        tape.accumulate(a, tape.grad(y) * tape[b])
+        var da = tape.grad(y) * tape[b]
+        if tape.shape(a) != tape.shape(y):
+            da = sum_to_shape(da, tape.shape(a))
+        tape.accumulate(a, da^)
     if tape.needs_grad(b):
-        tape.accumulate(b, tape.grad(y) * tape[a])
+        var db = tape.grad(y) * tape[a]
+        if tape.shape(b) != tape.shape(y):
+            db = sum_to_shape(db, tape.shape(b))
+        tape.accumulate(b, db^)

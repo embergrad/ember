@@ -18,7 +18,7 @@ comptime T = Tensor[DType.float32]
 def _check_device(mut results: TensorTestResults, device: Device) raises:
     var a = T([2, 3], 2).to(device)
     var wrong = T([3, 2], 1).to(device)
-    var small = T([3], 1).to(device)
+    var small = T([4], 1).to(device)
     var storage = T([2, 4], 3).to(device)
     var gaps = storage.slice(0, 0, 2, 3)
     var left = storage.slice(0, 0, 1, 3)
@@ -167,7 +167,7 @@ def _check_storage(mut results: TensorTestResults, device: Device) raises:
             elif i == 15:
                 left.copy_from(right)  # overlap
             elif i == 16:
-                _ = sum(gaps)  # sum layout
+                _ = sum(gaps, dims=[1, -1])  # duplicate axis
             elif i == 17:
                 _ = sum_rows(vector)  # sum rows rank
             elif i == 18:

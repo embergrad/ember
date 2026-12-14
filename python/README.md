@@ -168,6 +168,12 @@ Both accept float32 and float64 arrays. The result is float64 if an operand is f
 `out=` writes the result into an array you give, which saves the page faults of a new
 array for a large result.
 
+## Reductions and broadcasting
+
+Float32 tensors support broadcast arithmetic and reductions over one or
+more axes. On the tape, addition, multiplication and expanded views sum
+gradients back to each input shape. See the [reduction rules](https://nico-byte.github.io/ember/guide/tensors/#reductions).
+
 ## Performance
 
 See the [versioned benchmark results](https://nico-byte.github.io/ember/performance/results/) for training speed and accuracy by model,

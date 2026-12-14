@@ -50,12 +50,55 @@ call.
 
 ## Arithmetic
 
-`+`, `-`, `*`, `/` and `**` operate elementwise on two tensors, or on a tensor and a scalar.
-The loops use SIMD.
+Binary `+`, `-`, `*`, `/` and `**` on Mojo tensors and Python float32
+tensors align dimensions from the right. Missing leading dimensions and
+dimensions of size one can repeat. The two tensors must be on the same
+device. Mojo also supports a scalar right operand. The tape currently
+supports broadcast addition and multiplication.
 
-!!! warning "No broadcasting"
-    Tensor arithmetic checks shapes and devices before running. For example,
-    `[2, 3] + [3]` raises a shape error.
+For example, adding shapes `[2, 1, 3]` and `[4, 1]` produces `[2, 4, 3]`.
+A singleton paired with zero gives a zero extent. Use `expand` or
+`broadcast_to` to make the view explicit. Repeated dimensions have stride
+zero and share the original data. Clone before writing to repeated elements.
+Use `-1` in `expand` to preserve an existing dimension.
+
+## Reductions
+
+Use `dim` for one axis and `dims` for a list in Mojo. In Python, `dim` accepts
+an integer or a sequence. Negative axes count from the end. An omitted or
+empty axis list reduces all dimensions. `keepdim=True` retains each reduced
+axis with extent one. Duplicate axes and out-of-range axes raise errors.
+
+| Mojo in `ember.ops` | Python tensor or value | Behavior |
+| --- | --- | --- |
+| `sum`, `mean` | `.sum()`, `.mean()` | Sum or arithmetic mean |
+| `max`, `min` | `.max()`, `.min()` | Values only, with gradients divided equally among ties |
+| `variance`, `stddev` | `.var()`, `.std()` | Divide by N minus `correction` (default 1). Use 0 for population statistics. |
+| `argmax` | `.argmax()` | First maximum along one axis or a flattened input, returned as int32 without gradients |
+
+```mojo
+import ember.ops as ops
+
+var totals = ops.sum(x, dims=[0, -1], keepdim=True)
+var spread = ops.stddev(x, dim=-1, correction=0)
+```
+
+```python
+import ember
+import numpy as np
+
+x = ember.Tensor(np.arange(24, dtype=np.float32).reshape(2, 3, 4))
+centered = x - x.mean(dim=-1, keepdim=True)
+assert centered.sum(dim=(0, 2)).shape == (3,)
+```
+
+Empty groups sum to zero. Other reductions require at least one element per
+group. Statistics require an integer `0 <= correction < N`. The standard
+deviation gradient of a constant group is zero. Python reductions accept
+float32 tensors and float32 or bfloat16 tape values. For non-contiguous
+groups the implementation may pack the reduced axes together before reading them.
+
+## Elementwise formulas
 
 ### A formula in one pass
 
@@ -147,6 +190,7 @@ activations to an AdamW step, against PyTorch and `torch.compile`.
 | --- | --- |
 | `view()` | Shares the buffer and preserves the layout. |
 | `view(shape)` | Shares contiguous storage. The element count must stay the same. |
+| `expand(shape)`, `broadcast_to(shape)` | Share storage with zero strides for repeated elements. Clone before writing. |
 | `slice(i, j, rows, cols)` | Shares a rectangular region and preserves both strides. |
 | `permute(axes)` | Shares storage and reorders the shape and strides. Each axis must appear once. |
 | `squeeze()`, `squeeze(axis)` | Shares storage and removes all singleton axes or a selected singleton. |
@@ -167,13 +211,14 @@ keeps its parent's offset. Tensors made with `unsafe_from_pointer` have no
 tracked base and raise an error when queried for their storage offset.
 
 A single row can be contiguous even when a multi-row slice has gaps.
-Out-of-place tensor arithmetic and activations accept strided reads. They
-pack strided operands into contiguous temporaries on the same device.
+Binary tensor operators read strided and broadcast inputs directly.
+Activations may pack strided inputs into contiguous temporaries on the same device.
 In-place arithmetic still requires contiguous operands.
 Use `clone()` when writes to the result must leave the source unchanged.
 
 `copy_from` accepts equal shapes, including permuted views on CPU and GPU.
-Copying an identical layout at the same address does nothing.
+Copying an identical non-overlapping layout at the same address does nothing.
+An expanded destination with repeated elements is rejected before any write.
 Other overlaps raise an error before any write, including when a destination
 row overlaps a different source row. Disjoint slices of one buffer can
 copy directly between each other.

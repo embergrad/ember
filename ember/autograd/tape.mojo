@@ -361,12 +361,13 @@ struct Tape[dtype: DType](Sized):
             if i < 0 or not self._has_grad[v]:
                 continue
             ref p = self._cast_params[i]
-            var wide = self._grads[v].cast[DType.float32]()
             var dst = p.grad_tensor()
             if p.has_grad():
+                var wide = self._grads[v].cast[DType.float32]()
                 dst.add_(wide)
             else:
-                dst.copy_from(wide)
+                # The first contribution owns the whole parameter gradient.
+                self._grads[v]._cast_into(dst)
             p.set_has_grad(True)
 
     def __getitem__(

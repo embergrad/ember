@@ -624,8 +624,23 @@ struct Tensor[dtype: DType](Copyable):
         var result = Tensor[dst]._allocate_on(
             TensorLayout(self.layout.shape), device
         )
+        self._cast_into(result)
+        return result^
+
+    def _cast_into[dst: DType](self, mut result: Tensor[dst]) raises:
+        """Convert into independent storage owned by the caller."""
+        var device = self.device()
+        if (
+            self.layout.shape != result.layout.shape
+            or device != result.device()
+            or not self.is_contiguous()
+            or not result.is_contiguous()
+        ):
+            raise Error(
+                "cast: expected contiguous tensors with matching shape and device"
+            )
         if self.size == 0:
-            return result^
+            return
         if device.is_gpu():
             comptime if not has_accelerator():
                 raise Error(_NO_GPU)
@@ -636,7 +651,7 @@ struct Tensor[dtype: DType](Copyable):
                     self._gpu_ptr(),
                     self.size,
                 )
-            return result^
+            return
         var src = self._data
         var out_ = result._data
         comptime W = 8
@@ -647,7 +662,6 @@ struct Tensor[dtype: DType](Copyable):
         while i < self.size:
             out_.unsafe_store(i, src.unsafe_load(i).cast[dst]())
             i += 1
-        return result^
 
     def cpu(self) raises -> Self:
         """This tensor in host memory: `to(Device.cpu())`.

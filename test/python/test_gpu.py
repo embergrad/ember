@@ -233,6 +233,31 @@ def test_bfloat16_values_are_float32_copies():
         ember.autograd.Tape("float16")
 
 
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_bfloat16_shared_weight_gradient_overwrite_and_accumulate(device):
+    layer = ember.nn.Linear(3, 3, device=device)
+    layer.weight.assign(np.eye(3, dtype=np.float32))
+    layer.bias.assign(np.zeros(layer.bias.shape, dtype=np.float32))
+    opt = ember.optim.SGD(layer.parameters(), lr=0.1)
+    tape = ember.autograd.Tape("bfloat16")
+    batch = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
+    x = ember.Tensor(batch, device=device)
+
+    def backward():
+        tape.backward(layer(layer(tape.input(x))).sum())
+        tape.reset()
+
+    # Each use of the identity contributes the same gradient.
+    expected = np.tile(2 * batch.sum(axis=0), (3, 1))
+    backward()
+    np.testing.assert_array_equal(layer.weight.grad, expected)
+    backward()
+    np.testing.assert_array_equal(layer.weight.grad, 2 * expected)
+    opt.zero_grad()
+    backward()
+    np.testing.assert_array_equal(layer.weight.grad, expected)
+
+
 def test_gradients_and_values_on_gpu():
     model = mlp("gpu")
     assert model[0].weight.device == "gpu:0"

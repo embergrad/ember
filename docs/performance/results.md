@@ -7,10 +7,11 @@ memory. Each report covers one machine. [GPU profiles](gpu-tuning.md) describe k
 
 | GPU | Started (UTC) | Ember | PyTorch | Coverage |
 | --- | --- | --- | --- | --- |
+| [GeForce RTX 5060 Ti, 16 GB](results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.0-pytorch-2.15.0-cu132/index.md) | 2026-12-14 | 0.4.0 | 2.15.0+cu132 | 84 of 84 cases |
 | [A100-SXM4-80GB](results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132/index.md) | 2026-12-14 | 0.3.9 | 2.15.0+cu132 | 84 of 84 cases |
 | [GeForce RTX 5060 Ti, 16 GB](results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132/index.md) | 2026-12-13 | 0.3.8 | 2.15.0+cu132 | 84 of 84 cases |
 
-Both reports cover MNIST and SD19 with MLP and CNN models in FP32, TF32
+All reports cover MNIST and SD19 with MLP and CNN models in FP32, TF32
 and BF16. The hosts, drivers and package versions differ. The timed loop
 includes CPU work, so these results cannot isolate the effect of GPU hardware.
 
@@ -22,6 +23,7 @@ It predates the suite version field. Check the original epoch records locally
 without modifying the report.
 
 ```bash
+make benchmark-verify RESULTS=docs/performance/results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.0-pytorch-2.15.0-cu132
 make benchmark-verify SECTION=training RESULTS=docs/performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132
 make benchmark-verify RESULTS=docs/performance/results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132
 ```

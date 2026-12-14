@@ -2,6 +2,13 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.4.1](https://github.com/nico-byte/ember/releases/tag/v0.4.1) - 2026-12-14
+
+- Separate captured convolution gradient timings and report paired ratios ([4b369ce](https://github.com/nico-byte/ember/commit/4b369ce348f772ffd65678201001f2f0e710e11e))
+- Widen mixed-precision gradients directly into fresh parameter buffers ([2c15ec2](https://github.com/nico-byte/ember/commit/2c15ec27d4f8d4c8c61f1c0fcf6ce0666ad04e58))
+- Report Ember 0.4.0 RTX 5060 Ti benchmarks and paired release checks ([40f1969](https://github.com/nico-byte/ember/commit/40f19690892fd197b15a9abd01c5741a280e925d))
+- Register the verified Ember 0.4.0 wheel and training runner ([6f39b1a](https://github.com/nico-byte/ember/commit/6f39b1a36d3d65b0f66c0cef77245a432b12cd8e))
+
 ## [0.4.0](https://github.com/nico-byte/ember/releases/tag/v0.4.0) - 2026-12-14
 
 - Validate tensor and training operations, namespace Python APIs and unify benchmark tooling ([1e8c700](https://github.com/nico-byte/ember/commit/1e8c700c38f45d5e07e612a04e2840e8c85bfcb1))

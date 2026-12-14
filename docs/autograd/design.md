@@ -1,13 +1,9 @@
 # Autograd: a tape of nodes, run in reverse
 
-!!! info "Status: complete"
-    `ember.autograd` has the tape core and these operations: `linear`, `conv2d`, `max_pool2d`,
-    `relu`, `sigmoid`, `tanh`, `add` (with a bias broadcast over rows), `mul`, `map`, `sum`,
-    `mean`, `reshape`, `mse` and `cross_entropy`. A test compares the output and the gradients
-    of each operation with `torch.autograd`. The layers and models with the `Module` trait
-    record on the tape, and the optimizers read the gradients from the parameters. MNIST and
-    SD19 train this way. `summary()`, `write_dot` and `write_json`
-    [show the graph](../guide/visualize.md).
+The [operation inventory](../operations.csv) tracks gradient support and the
+Python interface. Layers record on the tape and optimizers read gradients from
+parameters. Use `summary()`, `write_dot` and `write_json` to
+[inspect the graph](../guide/visualize.md).
 
 The forward pass records each operation as a small node on a flat tape. Each node holds a
 pointer to its own backward function. The `backward()` function runs the nodes in reverse
@@ -233,9 +229,8 @@ feature never changes the core.
 
 ### Rules that the core enforces
 
-1. A recorded value does not change until `tape.reset()`. The backward functions read the
-   values again. After `backward()`, the tape refuses new records and a second backward
-   pass until the reset.
+1. A handle belongs to one tape step. Reset invalidates every handle, even if a new
+   value gets the same index. After one backward pass, reset before recording again.
 2. Parameters are leaf values that share memory with the module. Their gradients go
    directly into `param.grad`. A parameter that is on the tape twice is one value.
 3. The `needs_grad` flag propagates from the leaves. If no input of an operation needs a
@@ -244,7 +239,36 @@ feature never changes the core.
 4. The first gradient that reaches a value becomes its gradient without a copy. Later
    gradients add to it. Thus no gradient buffer needs zeros first. A backward function can
    also write into `tape.grad_buffer(v)` itself. `linear` does this for the weight gradient.
-5. Each operation has a test that compares its gradients with `torch.autograd`.
+5. Before writing any gradients, backward checks the storage versions of the
+   values saved by reachable nodes. A write through an Ember view of the same
+   allocation invalidates the saved value, even for disjoint slices. An unrelated
+   branch does not block backward. Writes outside Ember, including through NumPy
+   and unsafe pointers, bypass the counter. Keep borrowed data unchanged through reset.
+
+### Gradient controls
+
+Gradients from multiple paths add. Parameter gradients also accumulate across
+steps until `zero_grad()`. Reset discards the tape's other gradients. Call
+`retain()` before backward to keep a particular intermediate and its gradient.
+
+On the tape, `view`, `squeeze`, `unsqueeze`, `permute` and rectangular `slice` share
+storage. Backward inverts the axis order or writes the slice gradient into an
+otherwise zero tensor. Overlapping slices contribute separately. Tape `reshape`
+can share contiguous storage. Tensor `reshape`, `clone` and `transpose` copy.
+Use `contiguous()` before an operation that needs dense input.
+
+- `detach` shares data and stops the gradient at that edge.
+- Call `requires_grad_(False)` on a parameter between steps to clear its gradient
+  and freeze it. Gradients can still pass through the layer to earlier inputs.
+  Call `requires_grad_()` to resume tracking on a new step.
+- Mojo's `tape.no_grad(body)` calls a function taking the tape and returning a
+  value. Python's `with ember.no_grad():` disables recording in the current
+  context. Both restore the previous mode on exit, including on errors.
+
+For small deterministic objectives, `ember.autograd.gradcheck[f](input)` in
+Mojo compares the gradient of a scalar function of one float32 CPU leaf with
+central differences. Python also accepts a tuple of inputs. Use smooth points
+and avoid parameters with external state, since the checker runs many forwards.
 
 ### The core types
 
@@ -256,6 +280,7 @@ comptime BackwardFn[dtype: DType] = def(mut Tape[dtype], Int) raises thin -> Non
 
 struct Value(Equatable, ImplicitlyCopyable, Writable):
     var id: Int                     # index into the storage of its tape
+    var _step: Int64                # unique to the recording step
 
 struct Node[dtype: DType](Copyable):
     var name: String                # "linear", for summaries and graphs
@@ -271,7 +296,7 @@ struct Tape[dtype: DType](Sized):
 
     def input(mut self, var tensor, *, name="") -> Value   # needs no gradient
     def leaf(mut self, var tensor, *, name="") -> Value    # needs a gradient
-    def __getitem__(self, v) -> ref Tensor                 # the value
+    def __getitem__(self, v) raises -> ref Tensor                 # the value
     def grad(self, v) raises -> ref Tensor                 # its gradient
     def record(mut self, name, var inputs, var output, backward,
                *, var attrs=[], var int_attrs=[]) raises -> Value

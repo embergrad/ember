@@ -151,6 +151,7 @@ struct Adam[dtype_: DType](Optimizer):
             ref p = self.params[i]
             if not p.has_grad() or p.device().is_gpu():
                 continue
+            p._value._mark_write()
             var master: MutPointer[Scalar[Self.state_dtype], MutAnyOrigin]
             comptime if Self.dtype != Self.state_dtype:
                 master = self._master[i]._gpu_ptr()
@@ -190,6 +191,7 @@ struct Adam[dtype_: DType](Optimizer):
                 ref p = self.params[i]
                 if not p.has_grad() or p.device().is_cpu():
                     continue
+                p._value._mark_write()
                 if p.device() != device:
                     raise Error("Adam: parameters on two GPUs")
                 var master: MutPointer[Scalar[Self.state_dtype], MutAnyOrigin]

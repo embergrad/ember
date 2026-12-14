@@ -195,8 +195,10 @@ packed = y.contiguous()
 assert packed.is_contiguous()
 ```
 
-These are storage operations on tensors. Gradients through views on a tape
-are planned for 0.4.3.
+On a tape, the same layout operations propagate gradients to the input.
+Tape `reshape` can share contiguous storage. Use `clone()` for an independent
+copy and `detach()` to stop the gradient while sharing data. See
+[gradient controls](../autograd/design.md#gradient-controls).
 
 ## NumPy
 

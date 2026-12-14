@@ -148,6 +148,50 @@ note = "`a * b` on `ember.autograd.Value`."
 status = "bound"
 python = "nn.functional.relu"
 
+["ember.autograd.clone"]
+status = "skip"
+note = "`x.clone(...)` on `ember.autograd.Value`."
+
+["ember.autograd.contiguous"]
+status = "skip"
+note = "`x.contiguous(...)` on `ember.autograd.Value`."
+
+["ember.autograd.view"]
+status = "skip"
+note = "`x.view(...)` on `ember.autograd.Value`."
+
+["ember.autograd.permute"]
+status = "skip"
+note = "`x.permute(...)` on `ember.autograd.Value`."
+
+["ember.autograd.squeeze"]
+status = "skip"
+note = "`x.squeeze(...)` on `ember.autograd.Value`."
+
+["ember.autograd.unsqueeze"]
+status = "skip"
+note = "`x.unsqueeze(...)` on `ember.autograd.Value`."
+
+["ember.autograd.slice"]
+status = "skip"
+note = "`x.slice(...)` on `ember.autograd.Value`."
+
+["ember.autograd.transpose"]
+status = "skip"
+note = "`x.transpose(...)` on `ember.autograd.Value`."
+
+["ember.autograd.detach"]
+status = "skip"
+note = "`x.detach(...)` on `ember.autograd.Value`."
+
+["ember.autograd.T"]
+status = "skip"
+note = "`x.T` on `ember.autograd.Value`."
+
+["ember.autograd.gradcheck"]
+status = "bound"
+python = "autograd.gradcheck"
+
 ["ember.autograd.reshape"]
 status = "skip"
 note = "`x.reshape(...)` on `ember.autograd.Value`."
@@ -380,6 +424,9 @@ note = "The Mojo type of a formula of 7 values. Python has no such value: `ember
 ["ember.ops.Formula8"]
 status = "skip"
 note = "The Mojo type of a formula of 8 values. Python has no such value: `ember.compile` writes the formulas."
+
+[python_only.no_grad]
+note = "Python context manager for the recording mode controlled by Tape.no_grad in Mojo."
 
 [python_only.run]
 note = "Runs a Python function on a Mojo runtime thread to reduce the overhead of repeated parallel regions."

@@ -124,6 +124,30 @@ Rules of the tape:
 - After `reset()`, the values of the step can no longer be used.
 - Parameter gradients add up over steps until `opt.zero_grad()`.
 
+### Controlling and checking gradients
+
+```python
+import ember
+import numpy as np
+
+a = np.array([[0.2, 0.3], [0.4, -0.5]], dtype=np.float32)
+tape = ember.autograd.Tape()
+x = tape.leaf(a)
+with ember.no_grad():
+    target = x.tanh()
+loss = (x.T * target).sum()
+loss.backward()
+np.testing.assert_allclose(x.grad, np.tanh(a).T, atol=1e-6)
+
+assert ember.autograd.gradcheck(lambda v: (v.T * v).mean(), a)
+```
+
+Use `x.detach()` to stop gradients through a single value. To freeze a layer
+between steps, call `layer.requires_grad_(False)`. This clears its accumulated
+gradients. Call `layer.requires_grad_()` before the next step to unfreeze it.
+See [gradient controls](../autograd/design.md#gradient-controls) for the
+storage and mutation rules.
+
 ## Training on a GPU
 
 Create the layers with `device="gpu"` and put the batches in `ember.Tensor`s on the GPU.

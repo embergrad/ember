@@ -687,7 +687,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
                     "",
                 ]
 
-    load_x = [f"    var x{i} = Value(Int(py=ids[{i}]))" for i in range(tensors)]
+    load_x = [f"    var x{i} = tape._handle(Int(py=ids[{i}]))" for i in range(tensors)]
     load_s = [f"    var s{j} = Float64(py=scalars[{j}])" for j in range(scalars)]
     values = [(f"tape[x{i}]", False) for i in range(tensors)]
     values += [(s, True) for s in ss]

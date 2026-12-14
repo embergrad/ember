@@ -82,6 +82,8 @@ def gather_rows[
     var d = dst.unsafe_ptr()
     var s = src.unsafe_ptr()
 
+    dst._mark_write()
+
     def copy_row(
         i: Int,
     ) {imm d, imm s, imm rows, imm cols, imm scale, imm shift}:

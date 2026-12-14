@@ -92,6 +92,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyParameter.grad]("grad")
             .def_method[PyParameter.has_grad]("has_grad")
             .def_method[PyParameter.shape]("shape")
+            .def_method[PyParameter.trainable]("trainable")
+            .def_method[PyParameter.set_trainable]("set_trainable")
             .def_method[PyParameter.assign]("assign")
             .def_method[PyParameter.device]("device")
         )
@@ -198,7 +200,9 @@ def _register_tape[
         .def_method[PyTape[dtype].linear]("linear")
         .def_method[PyTape[dtype].conv2d]("conv2d")
         .def_method[PyTape[dtype].max_pool2d]("max_pool2d")
-        .def_method[PyTape[dtype].reshape]("reshape")
+        .def_method[PyTape[dtype].transform]("transform")
+        .def_method[PyTape[dtype].needs_grad]("needs_grad")
+        .def_method[PyTape[dtype].grad_mode]("grad_mode")
         .def_method[PyTape[dtype].cross_entropy]("cross_entropy")
         .def_method[PyTape[dtype].cross_entropy_tensor]("cross_entropy_tensor")
         .def_method[PyTape[dtype].backward]("backward")
@@ -404,6 +408,21 @@ struct PyParameter(Movable, Writable):
         )
 
     @staticmethod
+    def trainable(py_self: PythonObject) raises -> PythonObject:
+        return PythonObject(
+            py_self.downcast_value_ptr[Self]()[].param.requires_grad()
+        )
+
+    @staticmethod
+    def set_trainable(
+        py_self: PythonObject, enabled: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].param.requires_grad_(
+            Bool(py=enabled)
+        )
+        return PythonObject(None)
+
+    @staticmethod
     def assign(
         py_self: PythonObject, array: PythonObject
     ) raises -> PythonObject:
@@ -494,9 +513,9 @@ def conv2d_parameters(
 comptime I32 = DType.int32
 
 
-def _transform[dtype: DType](
-    t: Tensor[dtype], op: String, dims: List[Int]
-) raises -> Tensor[dtype]:
+def _transform[
+    dtype: DType
+](t: Tensor[dtype], op: String, dims: List[Int]) raises -> Tensor[dtype]:
     if op == "alias":
         return t.view()
     if op == "view":
@@ -776,9 +795,15 @@ def run_on_runtime(call: PythonObject) raises -> PythonObject:
     var failed_ptr = Pointer(to=failed)
     var message_ptr = Pointer(to=message)
 
-    def task(i: Int) {
-        imm call, imm thread, imm failed_ptr, imm message_ptr,
-        imm ensure, imm release
+    def task(
+        i: Int,
+    ) {
+        imm call,
+        imm thread,
+        imm failed_ptr,
+        imm message_ptr,
+        imm ensure,
+        imm release,
     }:
         if i != 0:
             return
@@ -868,7 +893,7 @@ comptime _MAX_POOL2D = 6
 comptime _FLATTEN = 7
 
 
-def _large_values[dtype: DType](t: Tape[dtype]) -> Int:
+def _large_values[dtype: DType](t: Tape[dtype]) raises -> Int:
     """How many values of a tape, parameters included, have
     `PARALLEL_GRAIN` elements or more, or -1 if a value is on a GPU.
 
@@ -877,9 +902,9 @@ def _large_values[dtype: DType](t: Tape[dtype]) -> Int:
     stays on the thread that made the launches before it."""
     var large = 0
     for i in range(len(t)):
-        if t[Value(i)].device().is_gpu():
+        if t[t._handle(i)].device().is_gpu():
             return -1
-        if t[Value(i)].size >= PARALLEL_GRAIN:
+        if t[t._handle(i)].size >= PARALLEL_GRAIN:
             large += 1
     return large
 
@@ -945,10 +970,6 @@ def _run_layers[
         else:
             raise Error("Tape.chain: unknown layer kind ", l.kind)
     return v
-
-
-def _v(id: PythonObject) raises -> Value:
-    return Value(Int(py=id))
 
 
 def _id(v: Value) -> PythonObject:
@@ -1017,13 +1038,13 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         ref s = dst.downcast_value_ptr[PyTensor]()[]
         if s.is_int:
             raise Error("Tensor.copy_from: the tensor must be float32")
-        s.f.copy_from(_wide(t[_v(v)]))
+        s.f.copy_from(_wide(t[t._handle(Int(py=v))]))
         return PythonObject(None)
 
     @staticmethod
     def device(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return PythonObject(String(t[_v(v)].device()))
+        return PythonObject(String(t[t._handle(Int(py=v))].device()))
 
     @staticmethod
     def leaf(
@@ -1053,7 +1074,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         mean."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var name = String(op)
-        var v = _v(x)
+        var v = t._handle(Int(py=x))
         if name == "relu":
             return _id(ag.relu(t, v))
         if name == "relu_":
@@ -1079,11 +1100,11 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var name = String(op)
         if name == "add":
-            return _id(ag.add(t, _v(a), _v(b)))
+            return _id(ag.add(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         if name == "mul":
-            return _id(ag.mul(t, _v(a), _v(b)))
+            return _id(ag.mul(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         if name == "mse":
-            return _id(ag.mse(t, _v(a), _v(b)))
+            return _id(ag.mse(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         raise Error("Tape.op2: unknown operation ", name)
 
     @staticmethod
@@ -1094,8 +1115,12 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var bias = Int(py=b)
         if bias < 0:
-            return _id(ag.linear(t, _v(x), _v(w)))
-        return _id(ag.linear(t, _v(x), _v(w), Value(bias)))
+            return _id(ag.linear(t, t._handle(Int(py=x)), t._handle(Int(py=w))))
+        return _id(
+            ag.linear(
+                t, t._handle(Int(py=x)), t._handle(Int(py=w)), t._handle(bias)
+            )
+        )
 
     @staticmethod
     def conv2d(
@@ -1112,8 +1137,25 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         var p = Int(py=geometry[1])
         var bias = Int(py=b)
         if bias < 0:
-            return _id(ag.conv2d(t, _v(x), _v(w), stride=s, padding=p))
-        return _id(ag.conv2d(t, _v(x), _v(w), Value(bias), stride=s, padding=p))
+            return _id(
+                ag.conv2d(
+                    t,
+                    t._handle(Int(py=x)),
+                    t._handle(Int(py=w)),
+                    stride=s,
+                    padding=p,
+                )
+            )
+        return _id(
+            ag.conv2d(
+                t,
+                t._handle(Int(py=x)),
+                t._handle(Int(py=w)),
+                t._handle(bias),
+                stride=s,
+                padding=p,
+            )
+        )
 
     @staticmethod
     def max_pool2d(
@@ -1123,14 +1165,64 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         stride: PythonObject,
     ) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return _id(ag.max_pool2d(t, _v(x), Int(py=kernel), Int(py=stride)))
+        return _id(
+            ag.max_pool2d(
+                t, t._handle(Int(py=x)), Int(py=kernel), Int(py=stride)
+            )
+        )
 
     @staticmethod
-    def reshape(
-        py_self: PythonObject, x: PythonObject, shape: PythonObject
+    def needs_grad(
+        py_self: PythonObject, x: PythonObject
     ) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return _id(ag.reshape(t, _v(x), _ints(shape)))
+        return PythonObject(t.needs_grad(t._handle(Int(py=x))))
+
+    @staticmethod
+    def grad_mode(
+        py_self: PythonObject, enabled: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].tape._grad_enabled = Bool(
+            py=enabled
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def transform(
+        py_self: PythonObject,
+        x: PythonObject,
+        operation: PythonObject,
+        shape: PythonObject,
+    ) raises -> PythonObject:
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        var v = t._handle(Int(py=x))
+        var op = String(operation)
+        var dims = _ints(shape)
+        if op == "alias":
+            return _id(ag.view(t, v))
+        if op == "detach":
+            return _id(ag.detach(t, v))
+        if op == "view":
+            return _id(ag.view(t, v, dims^))
+        if op == "reshape":
+            return _id(ag.reshape(t, v, dims))
+        if op == "permute":
+            return _id(ag.permute(t, v, dims))
+        if op == "squeeze" and len(dims) == 0:
+            return _id(ag.squeeze(t, v))
+        if op == "squeeze" and len(dims) == 1:
+            return _id(ag.squeeze(t, v, dims[0]))
+        if op == "unsqueeze" and len(dims) == 1:
+            return _id(ag.unsqueeze(t, v, dims[0]))
+        if op == "transpose" and len(dims) == 2:
+            return _id(ag.transpose(t, v, dims[0], dims[1]))
+        if op == "slice" and len(dims) == 4:
+            return _id(ag.slice(t, v, dims[0], dims[1], dims[2], dims[3]))
+        if op == "contiguous":
+            return _id(ag.contiguous(t, v))
+        if op == "clone":
+            return _id(ag.clone(t, v))
+        raise Error("Invalid tensor transform: ", op)
 
     @staticmethod
     def cross_entropy(
@@ -1145,7 +1237,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         for i in range(n):
             list.append(Int(src.unsafe_load(i)))
         _ = labels
-        return _id(ag.cross_entropy(t, _v(logits), list))
+        return _id(ag.cross_entropy(t, t._handle(Int(py=logits)), list))
 
     @staticmethod
     def cross_entropy_tensor(
@@ -1157,7 +1249,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         ref s = labels.downcast_value_ptr[PyTensor]()[]
         if not s.is_int:
             raise Error("cross_entropy: the labels must be an int32 tensor")
-        return _id(ag.cross_entropy(t, _v(logits), s.i.view()))
+        return _id(ag.cross_entropy(t, t._handle(Int(py=logits)), s.i.view()))
 
     @staticmethod
     def backward(
@@ -1165,7 +1257,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     ) raises -> PythonObject:
         ref s = py_self.downcast_value_ptr[Self]()[]
         ref t = s.tape
-        var v = _v(loss)
+        var v = t._handle(Int(py=loss))
         s.large = _large_values(t)
         if s.large < s.runtime_min:
             t.backward(v)
@@ -1224,7 +1316,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         do not exist yet."""
         ref s = py_self.downcast_value_ptr[Self]()[]
         ref t = s.tape
-        var v = _v(x)
+        var v = t._handle(Int(py=x))
         var list = List[_Layer]()
         var params = List[ParamRef[F32]]()
         var on_cpu = t[v].device().is_cpu()
@@ -1256,7 +1348,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
             on_cpu = on_cpu and params[i].device().is_cpu()
         if not on_cpu or s.large < s.runtime_min:
             return _id(_run_layers(t, v, list, params))
-        var out = Value(0)
+        var out = Value(0, 0)
         var tape = UnsafePointer(to=t)
         var out_ptr = UnsafePointer(to=out)
 
@@ -1271,7 +1363,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         """A copy of a value; it raises an error if the backward pass freed
         the value."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = _v(v)
+        var id = t._handle(Int(py=v))
         if t[id].size == 0 and t.shape(id).__len__() > 0:
             var n = 1
             for d in t.shape(id):
@@ -1288,7 +1380,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     def grad(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         """A copy of a gradient, or None."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = _v(v)
+        var id = t._handle(Int(py=v))
         if not t.has_grad(id):
             return PythonObject(None)
         return _to_numpy(_wide(t.grad(id)))
@@ -1296,17 +1388,17 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     @staticmethod
     def has_grad(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return PythonObject(t.has_grad(_v(v)))
+        return PythonObject(t.has_grad(t._handle(Int(py=v))))
 
     @staticmethod
     def shape(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return _shape(t.shape(_v(v)))
+        return _shape(t.shape(t._handle(Int(py=v))))
 
     @staticmethod
     def item(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = _v(v)
+        var id = t._handle(Int(py=v))
         if t[id].size != 1:
             raise Error(
                 "Value.item: ", t.name(id), " has ", t[id].size, " elements"
@@ -1315,7 +1407,8 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
 
     @staticmethod
     def retain(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].tape.retain(_v(v))
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        t.retain(t._handle(Int(py=v)))
         return PythonObject(None)
 
     @staticmethod

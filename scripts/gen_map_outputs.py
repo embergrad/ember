@@ -197,6 +197,7 @@ def function(n: int, k: int) -> str:
         f'    _add_slot("map_", a, {k + j}, {name}, addresses, constants)'
         for j, name in enumerate(rest)
     ]
+    lines += [f"    {name}._mark_write()" for name in outputs]
     lines += [
         f"    _run_outputs[{n}, {k}, {mask}, _pack{n}to{k}[dtype, f, ...]](",
         "        a, addresses, constants",

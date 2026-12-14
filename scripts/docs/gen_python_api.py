@@ -33,9 +33,10 @@ from python_exports import python_exports
 MODULE_GROUPS = {
     "__init__": "Matrix products",
     "_compile": "Compiled formulas",
+    "autograd/__init__": "Tape and values",
 }
 # The order of the modules on the page.
-MODULES = ["__init__", "_api", "_compile"]
+MODULES = ["__init__", "_api", "autograd/__init__", "_compile"]
 SKIPPED_METHODS = {"__init__", "__repr__"}
 WIDTH = 88
 
@@ -151,6 +152,16 @@ class Source:
         for module in MODULES:
             text = (package / f"{module}.py").read_text(encoding="utf-8")
             tree = ast.parse(text)
+            # Inline public methods from private mixins in the classes that
+            # expose them. Keep implementation-only base types out of the API.
+            mixins = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)
+                      and n.name.startswith("_")}
+            for cls in tree.body:
+                if isinstance(cls, ast.ClassDef):
+                    for base in cls.bases.copy():
+                        if parent := mixins.get(ast.unparse(base)):
+                            cls.bases.remove(base)
+                            cls.body.extend(parent.body)
             banners = [] if module in MODULE_GROUPS else self._banners(text)
             if module == "__init__":
                 self.summary = doc(tree)
@@ -230,7 +241,7 @@ def member_md(cls: ast.ClassDef, fn: ast.FunctionDef) -> list[str]:
         out += code(f"{name}{kind}  # a property")
     else:
         out += code(signature(name, fn, drop_first=not is_static(fn)))
-    return out + [doc(fn), ""]
+    return [line.replace("_LayoutType", cls.name) for line in out] + [doc(fn), ""]
 
 
 def class_md(src: Source, cls: ast.ClassDef, missing: list[str]) -> list[str]:

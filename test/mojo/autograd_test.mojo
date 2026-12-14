@@ -1,6 +1,7 @@
 from std.python import Python, PythonObject
 
 from ember import Tensor
+from ember import autograd as ag
 from ember.autograd import Tape, Value
 from ember.interop import from_numpy
 from test.utils.compare import check_tensor, to_numpy
@@ -159,12 +160,56 @@ def check_leaf_view(mut results: TensorTestResults) raises:
     results.assert_close(Float64(tape[v].load(0)), 5, "leaf shares memory")
 
 
+def _square(mut tape: Tape[F32], x: Value) raises -> Value:
+    return ag.sum(tape, ag.mul(tape, x, x))
+
+
+def _wrong(mut tape: Tape[F32], x: Value) raises -> Value:
+    return ag.sum(tape, ag.mul(tape, x, ag.detach(tape, x)))
+
+
+def check_reliability(mut results: TensorTestResults) raises:
+    var tape = Tape[F32]()
+    var other = Tape[F32]()
+    var data = Tensor[F32]([2, 2], 0.25)
+    var old = tape.leaf(data.view())
+    var foreign = other.leaf(data.view())
+    tape.reset()
+    var x = tape.leaf(data.view())
+    for invalid in [old, foreign]:
+        var rejected = False
+        try:
+            _ = tape[invalid].size
+        except:
+            rejected = True
+        results.assert_close(Float64(rejected), 1, "invalid handle")
+
+    def forward(mut t: Tape[F32]) raises {imm x} -> Value:
+        return _square(t, x)
+
+    var stopped = tape.no_grad(forward)
+    results.assert_close(Float64(tape.needs_grad(stopped)), 0, "no grad")
+    var loss = _square(tape, x)
+    var valid = ag.sum(tape, x)
+    var alias = data.slice(0, 0, 1, 1)
+    alias.store(0, 1)
+    results.assert_close(Float64(_raises(tape, loss)), 1, "mutated alias")
+    results.assert_close(Float64(tape.has_grad(loss)), 0, "no partial gradient")
+    tape.backward(valid)
+    results.assert_close(Float64(tape.grad(x).load(0)), 1, "independent branch")
+    results.assert_close(Float64(ag.gradcheck[_square](data)), 1, "gradcheck")
+    results.assert_close(
+        Float64(ag.gradcheck[_wrong](data)), 0, "wrong derivative"
+    )
+
+
 def autograd_test() raises:
     var results = TensorTestResults()
     check_chain_against_torch(results)
     check_needs_grad(results)
     check_errors_and_reset(results)
     check_leaf_view(results)
+    check_reliability(results)
     results.print_summary()
     if results.failed > 0:
         raise Error(String(results.failed) + " autograd checks failed")

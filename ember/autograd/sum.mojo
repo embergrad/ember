@@ -23,18 +23,17 @@ def sum[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
     Raises:
         An error if the tape already ran its backward pass.
     """
-    if not tape[x].is_contiguous():
-        raise Error("sum: expected a contiguous tensor")
+    var data = tape[x].contiguous()
     if tape[x].device().is_gpu():
         return tape.record(
             "sum",
             [x],
-            sum_on_device(tape[x]),
+            sum_on_device(data),
             _sum_backward[dtype],
             attrs=[1.0],
             takes_uniform=True,
         )
-    var total = sum_all(tape[x].unsafe_ptr(), tape[x].size)
+    var total = sum_all(data.unsafe_ptr(), tape[x].size)
     return tape.record(
         "sum",
         [x],
@@ -61,11 +60,12 @@ def mean[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
     Raises:
         An error if the tape already ran its backward pass.
     """
-    if not tape[x].is_contiguous() or tape[x].size == 0:
-        raise Error("mean: expected a non-empty contiguous tensor")
+    var data = tape[x].contiguous()
+    if data.size == 0:
+        raise Error("mean: expected a non-empty tensor")
     var scale = 1.0 / Float64(tape[x].size)
     if tape[x].device().is_gpu():
-        var total = sum_on_device(tape[x])
+        var total = sum_on_device(data)
         return tape.record(
             "mean",
             [x],
@@ -74,7 +74,7 @@ def mean[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
             attrs=[scale],
             takes_uniform=True,
         )
-    var total = sum_all(tape[x].unsafe_ptr(), tape[x].size)
+    var total = sum_all(data.unsafe_ptr(), tape[x].size)
     return tape.record(
         "mean",
         [x],

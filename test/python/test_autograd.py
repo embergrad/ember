@@ -1,0 +1,143 @@
+"""Step lifetime, saved storage, gradient controls and numerical checks."""
+
+import numpy as np
+import pytest
+
+import ember
+from ember.autograd import Tape, gradcheck
+
+
+@pytest.fixture(params=["cpu", "gpu"])
+def device(request):
+    if request.param == "gpu" and not ember.gpu_count():
+        pytest.skip("GPU unavailable")
+    return request.param
+
+
+def test_accumulate_and_reset(device):
+    p = ember.nn.Parameter(np.array([2.0, 3.0]), device=device)
+    tape = Tape()
+    for step in (1, 2):
+        x = tape.param(p)
+        loss = (x * x + x).sum()
+        loss.backward()
+        with pytest.raises(Exception, match="already ran"):
+            loss.backward()
+        np.testing.assert_array_equal(p.grad, np.array([5, 7]) * step)
+        tape.reset()
+        tape.param(p)
+        with pytest.raises(ValueError, match="reset"):
+            x.sum()
+        with pytest.raises(ValueError, match="different tapes"):
+            Tape().backward(tape.param(p))
+
+
+def test_saved_alias_and_unreachable_branch(device):
+    data = ember.Tensor(np.ones((3, 4), dtype=np.float32), device=device)
+    p = ember.nn.Parameter(np.ones((2, 2)), device=device)
+    tape = Tape()
+    x = tape.param(p)
+    y = tape.input(data).slice(1, 1, 2, 2)
+    loss = (x * y).sum()
+    other = x.sum()
+    data.permute(1, 0).copy_from(np.zeros((4, 3), dtype=np.float32))
+    with pytest.raises(Exception, match="modified"):
+        loss.backward()
+    assert p.grad is None and loss.grad is None
+    other.backward()
+    np.testing.assert_array_equal(p.grad, np.ones((2, 2)))
+
+
+def test_views_against_torch(device):
+    torch = pytest.importorskip("torch")
+    a = np.arange(20, dtype=np.float32).reshape(4, 5) / 10
+    tape = Tape()
+    p = ember.nn.Parameter(a, device=device)
+    x = tape.param(p)
+    y = x.slice(1, 1, 3, 3).unsqueeze(-1).permute(-1, 1, 0).squeeze(0)
+    z = y.contiguous().view(1, -1).clone().reshape(3, 3).T
+    ((y * z).sum() + y.mean()).backward()
+    ref = torch.tensor(a, requires_grad=True)
+    v = ref[1:, 1:4].T
+    ((v * v.T).sum() + v.mean()).backward()
+    np.testing.assert_allclose(p.grad, ref.grad.numpy(), atol=1e-6)
+
+
+def test_overlapping_slices_and_empty(device):
+    tape = Tape()
+    p = ember.nn.Parameter(np.ones((3, 3)), device=device)
+    x = tape.param(p)
+    loss = x.slice(0, 0, 2, 3).sum() + x.slice(1, 0, 2, 3).sum()
+    (loss + x.slice(3, 0, 0, 3).sum()).backward()
+    np.testing.assert_array_equal(p.grad, np.array([[1] * 3, [2] * 3, [1] * 3]))
+
+
+def test_detach_and_no_grad(device):
+    tape = Tape()
+    p = ember.nn.Parameter(np.array([2.0, 3.0]), device=device)
+    x = tape.param(p)
+    with pytest.raises(LookupError):
+        with ember.no_grad():
+            with ember.no_grad():
+                y = x * x
+            assert not y.requires_grad and not y.sum().requires_grad
+            raise LookupError
+    assert x.requires_grad and not x.detach().requires_grad
+    (x * x.detach() + y).sum().backward()
+    np.testing.assert_array_equal(p.grad, [2, 3])
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_frozen_layer_still_propagates(device, dtype):
+    layer = ember.nn.Linear(3, 2, device=device)
+    layer.weight.assign(np.ones((2, 3)))
+    layer.requires_grad_(False)
+    tape = Tape(dtype=dtype)
+    p = ember.nn.Parameter(np.ones((1, 3)), device=device)
+    layer(tape.param(p)).sum().backward()
+    np.testing.assert_array_equal(p.grad, [[2, 2, 2]])
+    assert all(not q.requires_grad and q.grad is None for q in layer.parameters())
+    tape.reset()
+    layer.requires_grad_()
+    layer(tape.param(p)).sum().backward()
+    assert layer.weight.grad is not None
+    layer.requires_grad_(False)
+    assert layer.weight.grad is None
+
+
+def test_gradcheck():
+    a = np.array([[0.2, 0.3], [0.4, -0.5]], dtype=np.float32)
+    assert gradcheck(lambda x, y: (x.T * y).tanh().mean(), (a, a))
+    assert gradcheck(lambda x: x.permute(1, 0).sum(), a)
+
+    def wrong(x):
+        return (x * x.detach()).sum()
+
+    assert not gradcheck(wrong, a, raise_exception=False)
+    with pytest.raises(AssertionError, match="input 0"):
+        gradcheck(wrong, a)
+    with pytest.raises(ValueError, match="scalar"):
+        gradcheck(lambda x: x, a)
+    with pytest.raises(ValueError, match="eps"):
+        gradcheck(lambda x: x.sum(), a, eps=0)
+
+
+def test_assign_rejected_before_gradient_writes(device):
+    p = ember.nn.Parameter(np.array([1.0, 2.0]), device=device)
+    tape = Tape()
+    x = tape.param(p)
+    loss = (x * x).sum()
+    p.assign(np.array([2.0, 4.0]))
+    with pytest.raises(Exception, match="modified"):
+        loss.backward()
+    assert p.grad is None
+
+
+def test_strided_alias_and_asymmetric_permutation(device):
+    a = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    p = ember.nn.Parameter(a, device=device)
+    tape = Tape()
+    y = tape.param(p).permute(2, 0, 1).view()
+    weights = np.arange(24, dtype=np.float32).reshape(4, 2, 3)
+    (y * tape.input(ember.Tensor(weights, device=device))).sum().backward()
+    np.testing.assert_array_equal(p.grad, weights.transpose(1, 2, 0))

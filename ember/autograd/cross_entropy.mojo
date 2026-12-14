@@ -133,7 +133,7 @@ def _check_labels[
 def _cross_entropy_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
     var logits = tape.nodes[i].inputs[0]
     var y = tape.nodes[i].output
-    var grad = Value(tape.nodes[i].int_attrs[0])
+    var grad = tape._handle(tape.nodes[i].int_attrs[0])
     # backward(loss) seeds the loss with one. Reuse the saved gradient
     # in that case, without reading a device scalar or launching scale_by.
     var seed = tape.host_grad(y)

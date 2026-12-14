@@ -612,7 +612,7 @@ def check_param_lifetime(mut results: TensorTestResults) raises:
     layer.weight.value.fill(0.5)
     var params = layer.parameters()
     y = layer(tape, x)
-    w = Value(1)
+    w = tape.param(params[0])
     # `layer` is not used after this point, so Mojo destroys it here.
     # Fill the freed memory with other allocations before the backward pass.
     var others = List[Tensor[F32]]()

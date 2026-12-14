@@ -183,6 +183,7 @@ def matmul_into[
             "]",
         )
     _check_destination(c, a, b)
+    c._mark_write()
     if c._on_gpu():
         if accumulate:
             _gpu_product[False, False, True](c, a, b, m, n, k, "matmul_into")
@@ -248,6 +249,7 @@ def matmul_nt_into[
             "]",
         )
     _check_destination(c, a, b)
+    c._mark_write()
     if c._on_gpu():
         if accumulate:
             _gpu_product[False, True, True](c, a, b, m, n, k, "matmul_nt")
@@ -377,6 +379,7 @@ def matmul_tn_into[
             "]",
         )
     _check_destination(c, a, b)
+    c._mark_write()
     if c._on_gpu():
         if accumulate:
             _gpu_product[True, False, True](c, a, b, m, n, k, "matmul_tn")

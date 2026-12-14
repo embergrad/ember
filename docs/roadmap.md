@@ -82,7 +82,8 @@ It also adds paired benchmark ratios and captured convolution weight-gradient ti
 
 ### 0.4.2 — Storage, strides and views
 
-Complete the storage contract before adding gradients through views in 0.4.3.
+The [0.4.2 release](https://github.com/nico-byte/ember/releases/tag/v0.4.2)
+established the storage rules used by the autograd work below.
 
 1. Define storage offsets, ownership, aliasing and overlapping writes. Test
    nested views, empty tensors and rejected writes on CPU and GPU.
@@ -94,9 +95,14 @@ Complete the storage contract before adding gradients through views in 0.4.3.
 
 ### 0.4.3 — Autograd reliability
 
-Define accumulation, tape reset and handle lifetime. Detect mutations of saved
-values. Implement gradients through views, `detach`, freezing and `no_grad`.
-Expose a numerical `gradcheck` and compare gradients with PyTorch.
+1. Accumulate branch and parameter gradients. Reject handles from another tape
+   or an earlier step, including after a reset reuses the same index.
+2. Check saved storage for writes through Ember aliases before backward starts.
+   Borrowed NumPy memory and raw pointers must stay unchanged.
+3. Differentiate views, rectangular slices, copies and axis reordering on CPU
+   and GPU. Support `detach`, frozen parameters and `no_grad`.
+4. Compare gradients with PyTorch and expose float32 CPU `gradcheck` in
+   Mojo and Python. See the [autograd contracts](autograd/design.md#gradient-controls).
 
 ### 0.4.4 — Reductions and broadcasting
 

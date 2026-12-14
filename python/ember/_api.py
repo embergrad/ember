@@ -38,6 +38,9 @@ import math
 import operator
 import threading
 from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TypeVar
 
 import numpy as np
 
@@ -92,7 +95,75 @@ def _dimensions(args):
     return [operator.index(d) for d in args]
 
 
-class Tensor:
+_LayoutType = TypeVar("_LayoutType", bound="_Layout")
+
+
+class _Layout:
+    """Shape operations shared by tensors and differentiable values."""
+
+    __slots__ = ()
+
+    def _new_shape(self, shape):
+        dims = _dimensions(shape)
+        if any(d < -1 for d in dims) or dims.count(-1) > 1:
+            raise ValueError("expected nonnegative sizes and at most one -1")
+        size = math.prod(self.shape)
+        if -1 in dims:
+            known = -math.prod(dims)
+            if not known or size % known:
+                raise ValueError("cannot infer dimension for this shape")
+            dims[dims.index(-1)] = size // known
+        if math.prod(dims) != size:
+            raise ValueError("shape must preserve the element count")
+        return dims
+
+    def view(self: _LayoutType, *shape) -> _LayoutType:
+        """Share storage, optionally giving a contiguous tensor a new shape."""
+        if not shape:
+            return self._transform("alias")
+        return self._transform("view", self._new_shape(shape))
+
+    def reshape(self: _LayoutType, *shape) -> _LayoutType:
+        """Reshape with at most one inferred size. Tape values may share storage."""
+        return self._transform("reshape", self._new_shape(shape))
+
+    def clone(self: _LayoutType) -> _LayoutType:
+        """Return an independent contiguous copy on the same device."""
+        return self._transform("clone")
+
+    def contiguous(self: _LayoutType) -> _LayoutType:
+        """Share storage when already contiguous, otherwise copy."""
+        return self._transform("contiguous")
+
+    def slice(self: _LayoutType, i: int, j: int, rows: int, cols: int) -> _LayoutType:
+        """Share a rectangle starting at row i and column j."""
+        return self._transform("slice", i, j, rows, cols)
+
+    def permute(self: _LayoutType, *dims) -> _LayoutType:
+        """Share storage with axes in the requested order."""
+        return self._transform("permute", *dims)
+
+    def squeeze(self: _LayoutType, dim: int | None = None) -> _LayoutType:
+        """Share storage and remove singleton axes, optionally just one."""
+        return self._transform("squeeze", [] if dim is None else [dim])
+
+    def unsqueeze(self: _LayoutType, dim: int) -> _LayoutType:
+        """Share storage and insert a singleton dimension."""
+        return self._transform("unsqueeze", operator.index(dim))
+
+    def transpose(self: _LayoutType, dim0: int, dim1: int) -> _LayoutType:
+        """Return an independent contiguous copy with two axes swapped."""
+        return self._transform("transpose", dim0, dim1)
+
+    @property
+    def T(self: _LayoutType) -> _LayoutType:
+        """A contiguous copy of the transpose of a matrix."""
+        if len(self.shape) != 2:
+            raise ValueError("T requires a matrix")
+        return self.transpose(0, 1)
+
+
+class Tensor(_Layout):
     """A float32 or int32 tensor on the CPU or a GPU, e.g. a batch that a
     captured step reads, or the loss it writes.
 
@@ -170,65 +241,6 @@ class Tensor:
 
     def _transform(self, op, *dims):
         return Tensor(self._t.transform(op, _dimensions(dims)))
-
-    def _new_shape(self, shape):
-        dims = _dimensions(shape)
-        if any(d < -1 for d in dims) or dims.count(-1) > 1:
-            raise ValueError("expected nonnegative sizes and at most one -1")
-        size = math.prod(self.shape)
-        if -1 in dims:
-            known = -math.prod(dims)
-            if not known or size % known:
-                raise ValueError("cannot infer dimension for this shape")
-            dims[dims.index(-1)] = size // known
-        if math.prod(dims) != size:
-            raise ValueError("shape must preserve the element count")
-        return dims
-
-    def view(self, *shape) -> Tensor:
-        """Share storage, optionally giving a contiguous tensor a new shape."""
-        if not shape:
-            return self._transform("alias")
-        return self._transform("view", self._new_shape(shape))
-
-    def reshape(self, *shape) -> Tensor:
-        """Make an independent row-major copy. One dimension may be -1."""
-        return self._transform("reshape", self._new_shape(shape))
-
-    def clone(self) -> Tensor:
-        """Return an independent contiguous copy on the same device."""
-        return self._transform("clone")
-
-    def contiguous(self) -> Tensor:
-        """Share storage when already contiguous, otherwise copy."""
-        return self._transform("contiguous")
-
-    def slice(self, i: int, j: int, rows: int, cols: int) -> Tensor:
-        """Share a rectangle starting at row i and column j."""
-        return self._transform("slice", i, j, rows, cols)
-
-    def permute(self, *dims) -> Tensor:
-        """Share storage with axes in the requested order."""
-        return self._transform("permute", *dims)
-
-    def squeeze(self, dim: int | None = None) -> Tensor:
-        """Share storage and remove singleton axes, optionally just one."""
-        return self._transform("squeeze", [] if dim is None else [dim])
-
-    def unsqueeze(self, dim: int) -> Tensor:
-        """Share storage and insert a singleton dimension."""
-        return self._transform("unsqueeze", operator.index(dim))
-
-    def transpose(self, dim0: int, dim1: int) -> Tensor:
-        """Return an independent contiguous copy with two axes swapped."""
-        return self._transform("transpose", dim0, dim1)
-
-    @property
-    def T(self) -> Tensor:
-        """A contiguous copy of the transpose of a matrix."""
-        if len(self.shape) != 2:
-            raise ValueError("T requires a matrix")
-        return self.transpose(0, 1)
 
     def copy_from(self, src) -> None:
         """Overwrite the elements with those of an array, a `Tensor` or a
@@ -375,6 +387,19 @@ def run(fn, *args, **kwargs):
 # --------------------------------------------------------------------------- #
 
 
+_grad_enabled = ContextVar("ember_grad_enabled", default=True)
+
+
+@contextmanager
+def no_grad():
+    """Disable recording for operations in this context, including nested calls."""
+    token = _grad_enabled.set(False)
+    try:
+        yield
+    finally:
+        _grad_enabled.reset(token)
+
+
 class Tape:
     """Records operations on values, then calculates the gradients of a loss.
 
@@ -397,6 +422,7 @@ class Tape:
         self.dtype = dtype
         self._tape = _ext.Tape() if dtype == "float32" else _ext.TapeBF16()
         self._step = 0
+        self._recording = True
         self._arrays: list[np.ndarray] = []
 
     def input(self, array, name: str = "") -> Value:
@@ -454,6 +480,10 @@ class Tape:
         return int(self._tape.size())
 
     def _check(self, *values: Value) -> None:
+        enabled = _grad_enabled.get()
+        if enabled != self._recording:
+            self._tape.grad_mode(enabled)
+            self._recording = enabled
         for v in values:
             if not isinstance(v, Value):
                 raise TypeError(
@@ -465,7 +495,7 @@ class Tape:
                 raise ValueError("the value is from before the last Tape.reset()")
 
 
-class Value:
+class Value(_Layout):
     """A tensor on a tape. Operations on values are recorded for `backward`."""
 
     __slots__ = ("_id", "_step", "_tape")
@@ -547,16 +577,21 @@ class Value:
         """The mean of all elements, as a value with one element."""
         return self._op1("mean")
 
-    def reshape(self, *shape) -> Value:
-        """A value with the same elements in a new shape; one size may be -1."""
-        if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
-            shape = tuple(shape[0])
-        shape = list(shape)
-        if shape.count(-1) == 1:
-            known = int(np.prod([d for d in shape if d != -1]))
-            shape[shape.index(-1)] = int(np.prod(self.shape)) // max(known, 1)
+    @property
+    def requires_grad(self) -> bool:
+        """Whether this value has a gradient path."""
         self._tape._check(self)
-        return Value(self._tape, self._tape._tape.reshape(self._id, shape))
+        return bool(self._tape._tape.needs_grad(self._id))
+
+    def _transform(self, op, *dims):
+        self._tape._check(self)
+        return Value(
+            self._tape, self._tape._tape.transform(self._id, op, _dimensions(dims))
+        )
+
+    def detach(self) -> Value:
+        """Share this value as an input with no path back to its producer."""
+        return self._transform("detach")
 
     def flatten(self) -> Value:
         """[batch, ...] to [batch, features]."""
@@ -748,6 +783,16 @@ class Parameter:
         """A copy of the gradient, or None if there is none."""
         return self._p.grad()
 
+    @property
+    def requires_grad(self) -> bool:
+        """Whether a new tape tracks this parameter."""
+        return bool(self._p.trainable())
+
+    def requires_grad_(self, enabled: bool = True) -> Parameter:
+        """Freeze or unfreeze between steps. Freezing clears accumulated gradients."""
+        self._p.set_trainable(bool(enabled))
+        return self
+
     def assign(self, array) -> None:
         """Overwrite the data with an array of the same shape."""
         a = _f32(array)
@@ -775,6 +820,12 @@ class Module:
     def __call__(self, x):
         """`model(x)`: the same as `forward(x)`."""
         return self.forward(x)
+
+    def requires_grad_(self, enabled: bool = True) -> Module:
+        """Set gradient tracking on every parameter between steps."""
+        for parameter in self.parameters():
+            parameter.requires_grad_(enabled)
+        return self
 
     def parameters(self) -> list[Parameter]:
         """The trainable parameters of this module and of its sub-modules."""

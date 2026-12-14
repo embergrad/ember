@@ -14,6 +14,7 @@ tape.backward(loss)
 
 from .tape import BackwardFn, Node, Tape, Value
 from .add import add
+from .gradcheck import gradcheck
 from .conv import conv2d, max_pool2d
 from .cross_entropy import cross_entropy
 from .linear import linear
@@ -21,7 +22,19 @@ from .map import map
 from .mse import mse
 from .mul import mul
 from .relu import relu, relu_
-from .reshape import reshape
+from .reshape import (
+    reshape,
+    view,
+    squeeze,
+    unsqueeze,
+    contiguous,
+    clone,
+    permute,
+    transpose,
+    slice,
+    detach,
+    T,
+)
 from .sigmoid import sigmoid
 from .sum import mean, sum
 from .tanh import tanh

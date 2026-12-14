@@ -73,6 +73,7 @@ def _add_rows_into[
         raise Error("add_rows: expected a contiguous matrix and matching bias")
     if a.size == 0:
         return
+    dst._mark_write()
     var rows = a.layout.shape[0]
     var cols = a.layout.shape[1]
     if a.device().is_cpu():
@@ -159,6 +160,7 @@ def scale_by_[
     _same_device(x, s, "scale_by_")
     if s.size != 1 or not x.is_contiguous():
         raise Error("scale_by requires a contiguous input and one scale value")
+    x._mark_write()
     if x.device().is_cpu():
         var k = Scalar[dtype](Float64(s.load(0)) * factor)
         for i in range(x.size):

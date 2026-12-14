@@ -4,6 +4,7 @@ The loops that do the work are in `ember.kernels.cpu`; the shape and
 strides are a `TensorLayout` from `ember.tensor.layout`.
 """
 
+from std.atomic import Atomic
 from std.collections import Set
 from std.memory import ArcPointer, unsafe_memcpy, unsafe_memset_zero
 from std.os import abort
@@ -54,6 +55,7 @@ struct _Buffer[dtype: DType](Movable):
     """
 
     var ptr: DataPointer[Self.dtype]
+    var version: Int64
     var owned: Bool
     var keeper: Optional[PythonObject]
     var device: Device
@@ -66,6 +68,7 @@ struct _Buffer[dtype: DType](Movable):
         var keeper: Optional[PythonObject] = None,
     ):
         self.ptr = ptr
+        self.version = 0
         self.owned = owned
         self.keeper = keeper^
         self.device = Device.cpu()
@@ -78,6 +81,7 @@ struct _Buffer[dtype: DType](Movable):
             .unsafe_bitcast[Scalar[Self.dtype]]()
             .unsafe_origin_cast[MutUntrackedOrigin]()
         )
+        self.version = 0
         self.owned = True
         self.keeper = None
         self.device = device
@@ -405,6 +409,17 @@ struct Tensor[dtype: DType](Copyable):
         tensor._data.unsafe_store(0, value)
         return tensor^
 
+    def _version(self) -> Int64:
+        if not self._buffer:
+            return 0
+        return Atomic[Int64].load(Pointer(to=self._buffer.value()[].version))
+
+    def _mark_write(self):
+        # The counter belongs to the allocation, including all its aliases.
+        if self._buffer:
+            var ptr = Pointer(to=self._buffer.value()[].version)
+            _ = Atomic[Int64].fetch_add(ptr.unsafe_mut_cast[True](), 1)
+
     def fill(mut self, value: Scalar[Self.dtype]) raises:
         """Set every element to one value, on the tensor's device.
 
@@ -418,6 +433,7 @@ struct Tensor[dtype: DType](Copyable):
             raise Error("fill: expected contiguous storage")
         if self.size == 0:
             return
+        self._mark_write()
         if self._on_gpu():
             comptime if not has_accelerator():
                 raise Error(_NO_GPU)
@@ -435,6 +451,7 @@ struct Tensor[dtype: DType](Copyable):
         """
         if self._on_gpu() or not self.is_contiguous():
             raise Error("rand: expected a contiguous CPU tensor")
+        self._mark_write()
         random.rand(self._host(), self.size)
 
     # ===------------------------------------------------------------------=== #
@@ -595,6 +612,7 @@ struct Tensor[dtype: DType](Copyable):
                         in addresses
                     ):
                         raise Error("copy_from: source and destination overlap")
+        self._mark_write()
         if not self._on_gpu():
             for i in range(self.size):
                 self._data.unsafe_store(
@@ -706,6 +724,7 @@ struct Tensor[dtype: DType](Copyable):
             if self._overlaps(src):
                 raise Error("copy_from: source and destination overlap")
         if dst_device.is_cpu() and src_device.is_cpu():
+            self._mark_write()
             unsafe_memcpy(dest=self._data, src=src._data, count=self.size)
             return
         if dst_device.is_gpu() and src_device.is_gpu():
@@ -723,6 +742,7 @@ struct Tensor[dtype: DType](Copyable):
         else:
             var gpu = dst_device if dst_device.is_gpu() else src_device
             var ctx = gpu_context(gpu)
+            self._mark_write()
             if dst_device.is_gpu() and src_device.is_gpu():
                 ctx.enqueue_copy(self._gpu_buffer(ctx), src._gpu_buffer(ctx))
                 return
@@ -1082,6 +1102,7 @@ struct Tensor[dtype: DType](Copyable):
                     "index ", indices[i], " out of range for dimension ", i
                 )
             offset += indices[i] * self.layout.strides[i]
+        self._mark_write()
         self._host().unsafe_store(offset, val)
 
     @always_inline
@@ -1134,6 +1155,7 @@ struct Tensor[dtype: DType](Copyable):
                 "flat index requires a contiguous CPU tensor and an in-range"
                 " offset"
             )
+        self._mark_write()
         self._host().unsafe_store(i, value)
 
     def __len__(self) -> Int:
@@ -1249,6 +1271,7 @@ struct Tensor[dtype: DType](Copyable):
     def _map_inplace[f: UnaryFn[Self.dtype]](mut self) raises:
         """x = f(x) for each element, on the tensor's device."""
         self._check_elementwise()
+        self._mark_write()
         if not self._on_gpu():
             unary_inplace[f](self._data, self.size)
             return
@@ -1293,6 +1316,7 @@ struct Tensor[dtype: DType](Copyable):
     def _zip_inplace[f: BinaryFn[Self.dtype]](mut self, rhs: Self) raises:
         """self = f(self, rhs) for each pair of elements, in place."""
         self._check_binary(rhs)
+        self._mark_write()
         if not self._on_gpu():
             binary_inplace[f](self._data, rhs._data, self.size)
             return

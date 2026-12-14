@@ -120,7 +120,7 @@ def _conv2d_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
     if want_w:
         add_to = tape.has_grad(weight)
         dw = tape.grad_buffer(weight)
-    var bias = Value(-1)
+    var bias = Value(-1, 0)
     var want_b = False
     if len(tape.nodes[i].inputs) == 3:
         bias = tape.nodes[i].inputs[2]

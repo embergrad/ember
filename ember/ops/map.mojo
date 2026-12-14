@@ -373,6 +373,8 @@ def _run_inputs[
     inputs: _Inputs[dtype, MAP_VALUES],
     constants: SIMD[dtype, MAP_VALUES],
 ) raises:
+    if inputs.inplace:
+        a._mark_write()
     _run[n, scalars, f](a, dst, inputs.ptrs, constants)
 
 
@@ -1314,6 +1316,8 @@ def map_[
     var addresses = _first_output("map_", a)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_output("map_", a, 1, b, addresses)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[2, 2, 0, _pack2to2[dtype, f, ...]](a, addresses, constants)
 
 
@@ -1405,6 +1409,8 @@ def map_[
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_output("map_", a, 1, b, addresses)
     _add_slot("map_", a, 2, c, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[3, 2, _is_scalar[C, dtype] << 2, _pack3to2[dtype, f, ...]](
         a, addresses, constants
     )
@@ -1509,6 +1515,8 @@ def map_[
     _add_output("map_", a, 1, b, addresses)
     _add_slot("map_", a, 2, c, addresses, constants)
     _add_slot("map_", a, 3, d, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         4,
         2,
@@ -1633,6 +1641,8 @@ def map_[
     _add_slot("map_", a, 2, c, addresses, constants)
     _add_slot("map_", a, 3, d, addresses, constants)
     _add_slot("map_", a, 4, e, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         5,
         2,
@@ -1778,6 +1788,8 @@ def map_[
     _add_slot("map_", a, 3, d, addresses, constants)
     _add_slot("map_", a, 4, e, addresses, constants)
     _add_slot("map_", a, 5, g, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         6,
         2,
@@ -1948,6 +1960,8 @@ def map_[
     _add_slot("map_", a, 4, e, addresses, constants)
     _add_slot("map_", a, 5, g, addresses, constants)
     _add_slot("map_", a, 6, h, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         7,
         2,
@@ -2138,6 +2152,8 @@ def map_[
     _add_slot("map_", a, 5, g, addresses, constants)
     _add_slot("map_", a, 6, h, addresses, constants)
     _add_slot("map_", a, 7, i, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         8,
         2,
@@ -2342,6 +2358,8 @@ def map_[
     _add_slot("map_", a, 6, h, addresses, constants)
     _add_slot("map_", a, 7, i, addresses, constants)
     _add_slot("map_", a, 8, j, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         9,
         2,
@@ -2560,6 +2578,8 @@ def map_[
     _add_slot("map_", a, 7, i, addresses, constants)
     _add_slot("map_", a, 8, j, addresses, constants)
     _add_slot("map_", a, 9, k, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         10,
         2,
@@ -2792,6 +2812,8 @@ def map_[
     _add_slot("map_", a, 8, j, addresses, constants)
     _add_slot("map_", a, 9, k, addresses, constants)
     _add_slot("map_", a, 10, l, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         11,
         2,
@@ -3049,6 +3071,8 @@ def map_[
     _add_slot("map_", a, 9, k, addresses, constants)
     _add_slot("map_", a, 10, l, addresses, constants)
     _add_slot("map_", a, 11, m, addresses, constants)
+    a._mark_write()
+    b._mark_write()
     _run_outputs[
         12,
         2,
@@ -3255,6 +3279,9 @@ def map_[
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_output("map_", a, 1, b, addresses)
     _add_output("map_", a, 2, c, addresses)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[3, 3, 0, _pack3to3[dtype, f, ...]](a, addresses, constants)
 
 
@@ -3359,6 +3386,9 @@ def map_[
     _add_output("map_", a, 1, b, addresses)
     _add_output("map_", a, 2, c, addresses)
     _add_slot("map_", a, 3, d, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[4, 3, _is_scalar[D, dtype] << 3, _pack4to3[dtype, f, ...]](
         a, addresses, constants
     )
@@ -3482,6 +3512,9 @@ def map_[
     _add_output("map_", a, 2, c, addresses)
     _add_slot("map_", a, 3, d, addresses, constants)
     _add_slot("map_", a, 4, e, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         5,
         3,
@@ -3626,6 +3659,9 @@ def map_[
     _add_slot("map_", a, 3, d, addresses, constants)
     _add_slot("map_", a, 4, e, addresses, constants)
     _add_slot("map_", a, 5, g, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         6,
         3,
@@ -3800,6 +3836,9 @@ def map_[
     _add_slot("map_", a, 4, e, addresses, constants)
     _add_slot("map_", a, 5, g, addresses, constants)
     _add_slot("map_", a, 6, h, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         7,
         3,
@@ -3988,6 +4027,9 @@ def map_[
     _add_slot("map_", a, 5, g, addresses, constants)
     _add_slot("map_", a, 6, h, addresses, constants)
     _add_slot("map_", a, 7, i, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         8,
         3,
@@ -4190,6 +4232,9 @@ def map_[
     _add_slot("map_", a, 6, h, addresses, constants)
     _add_slot("map_", a, 7, i, addresses, constants)
     _add_slot("map_", a, 8, j, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         9,
         3,
@@ -4406,6 +4451,9 @@ def map_[
     _add_slot("map_", a, 7, i, addresses, constants)
     _add_slot("map_", a, 8, j, addresses, constants)
     _add_slot("map_", a, 9, k, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         10,
         3,
@@ -4636,6 +4684,9 @@ def map_[
     _add_slot("map_", a, 8, j, addresses, constants)
     _add_slot("map_", a, 9, k, addresses, constants)
     _add_slot("map_", a, 10, l, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         11,
         3,
@@ -4891,6 +4942,9 @@ def map_[
     _add_slot("map_", a, 9, k, addresses, constants)
     _add_slot("map_", a, 10, l, addresses, constants)
     _add_slot("map_", a, 11, m, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
     _run_outputs[
         12,
         3,
@@ -5171,6 +5225,10 @@ def map_[
     _add_output("map_", a, 1, b, addresses)
     _add_output("map_", a, 2, c, addresses)
     _add_output("map_", a, 3, d, addresses)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[4, 4, 0, _pack4to4[dtype, f, ...]](a, addresses, constants)
 
 
@@ -5296,6 +5354,10 @@ def map_[
     _add_output("map_", a, 2, c, addresses)
     _add_output("map_", a, 3, d, addresses)
     _add_slot("map_", a, 4, e, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[5, 4, _is_scalar[E, dtype] << 4, _pack5to4[dtype, f, ...]](
         a, addresses, constants
     )
@@ -5437,6 +5499,10 @@ def map_[
     _add_output("map_", a, 3, d, addresses)
     _add_slot("map_", a, 4, e, addresses, constants)
     _add_slot("map_", a, 5, g, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         6,
         4,
@@ -5603,6 +5669,10 @@ def map_[
     _add_slot("map_", a, 4, e, addresses, constants)
     _add_slot("map_", a, 5, g, addresses, constants)
     _add_slot("map_", a, 6, h, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         7,
         4,
@@ -5789,6 +5859,10 @@ def map_[
     _add_slot("map_", a, 5, g, addresses, constants)
     _add_slot("map_", a, 6, h, addresses, constants)
     _add_slot("map_", a, 7, i, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         8,
         4,
@@ -5989,6 +6063,10 @@ def map_[
     _add_slot("map_", a, 6, h, addresses, constants)
     _add_slot("map_", a, 7, i, addresses, constants)
     _add_slot("map_", a, 8, j, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         9,
         4,
@@ -6203,6 +6281,10 @@ def map_[
     _add_slot("map_", a, 7, i, addresses, constants)
     _add_slot("map_", a, 8, j, addresses, constants)
     _add_slot("map_", a, 9, k, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         10,
         4,
@@ -6431,6 +6513,10 @@ def map_[
     _add_slot("map_", a, 8, j, addresses, constants)
     _add_slot("map_", a, 9, k, addresses, constants)
     _add_slot("map_", a, 10, l, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         11,
         4,
@@ -6684,6 +6770,10 @@ def map_[
     _add_slot("map_", a, 9, k, addresses, constants)
     _add_slot("map_", a, 10, l, addresses, constants)
     _add_slot("map_", a, 11, m, addresses, constants)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    d._mark_write()
     _run_outputs[
         12,
         4,

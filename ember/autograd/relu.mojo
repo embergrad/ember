@@ -55,6 +55,7 @@ def relu_[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
         is not contiguous, shares its memory with another tensor (e.g. the
         output of `reshape`), or if the backward pass already ran.
     """
+    tape._check(x)
     if tape._backward_done:
         raise Error("relu_: the backward pass already ran; call reset()")
     if not tape._is_output[x.id]:

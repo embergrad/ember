@@ -86,6 +86,7 @@ struct SGD[dtype_: DType](Optimizer):
             for ref p in self.params:
                 if not p.has_grad():
                     continue
+                p._value._mark_write()
                 if p.device().is_cpu():
                     axpy(
                         p.unsafe_ptr(),
@@ -109,6 +110,7 @@ struct SGD[dtype_: DType](Optimizer):
             ref p = self.params[i]
             if not p.has_grad():
                 continue
+            p._value._mark_write()
             if p.device().is_cpu():
                 sgd_master(
                     p.unsafe_ptr(),

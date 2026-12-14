@@ -19,8 +19,9 @@ struct _GradFlag(Movable):
     var ptr: _FlagPointer
 
     def __init__(out self, value: Bool):
-        self.ptr = unsafe_alloc[_Flag](1)
+        self.ptr = unsafe_alloc[_Flag](2)
         self.ptr.unsafe_store(0, value)
+        self.ptr.unsafe_store(1, True)
 
     def __deinit__(deinit self):
         self.ptr.unsafe_free()
@@ -73,6 +74,25 @@ struct Parameter[dtype: DType](Copyable):
         self.value = copy.value.copy()
         self.grad = copy.grad.copy()
         self._flag = ArcPointer(_GradFlag(copy.has_grad()))
+        self.requires_grad_(copy.requires_grad())
+
+    def requires_grad(self) -> Bool:
+        """Whether new tapes track this parameter.
+
+        Returns:
+            False for frozen parameters.
+        """
+        return Bool(self._flag[].ptr.unsafe_load(1))
+
+    def requires_grad_(self, enabled: Bool = True):
+        """Freeze or unfreeze this parameter between training steps.
+
+        Args:
+            enabled: False to freeze and forget any accumulated gradient.
+        """
+        self._flag[].ptr.unsafe_store(1, enabled)
+        if not enabled:
+            self._flag[].ptr.unsafe_store(0, False)
 
     def has_grad(self) -> Bool:
         """Whether `grad` holds a gradient.
@@ -140,6 +160,24 @@ struct ParamRef[dtype: DType](Copyable):
             A tensor that shares the parameter's gradient memory.
         """
         return self._grad.view()
+
+    def requires_grad(self) -> Bool:
+        """Whether new tapes track this parameter.
+
+        Returns:
+            False for frozen parameters.
+        """
+        return Bool(self._flag[].ptr.unsafe_load(1))
+
+    def requires_grad_(self, enabled: Bool = True):
+        """Freeze or unfreeze this parameter between training steps.
+
+        Args:
+            enabled: False to freeze and forget any accumulated gradient.
+        """
+        self._flag[].ptr.unsafe_store(1, enabled)
+        if not enabled:
+            self._flag[].ptr.unsafe_store(0, False)
 
     def has_grad(self) -> Bool:
         """Whether the gradient buffer holds a gradient.

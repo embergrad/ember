@@ -5,6 +5,9 @@ function and `Tape.accumulate` in its backward function. `Tape.backward` runs
 the nodes in the reverse order of their recording.
 """
 
+from std.os import abort
+from std.atomic import Atomic
+from std.ffi import _Global
 from std.memory import unsafe_memcpy
 from std.sys import size_of
 
@@ -27,6 +30,20 @@ Parameters:
 """
 
 
+def _counter() -> Atomic[Int64]:
+    return Atomic[Int64](1)
+
+
+comptime _STEPS = _Global["ember_tape_steps", _counter]
+
+
+def _next_step() -> Int64:
+    try:
+        return _STEPS.get_or_create_ptr()[].fetch_add(1)
+    except:
+        abort("Cannot allocate the tape step counter")
+
+
 @fieldwise_init
 struct Value(Equatable, ImplicitlyCopyable, Writable):
     """A handle to a value on a tape.
@@ -38,6 +55,8 @@ struct Value(Equatable, ImplicitlyCopyable, Writable):
     var id: Int
     """The index of the value on its tape."""
 
+    var _step: Int64
+
     def __eq__(self, other: Self) -> Bool:
         """Compare two handles.
 
@@ -47,7 +66,7 @@ struct Value(Equatable, ImplicitlyCopyable, Writable):
         Returns:
             True if both refer to the same value.
         """
-        return self.id == other.id
+        return self.id == other.id and self._step == other._step
 
     def write_to(self, mut writer: Some[Writer]):
         """Write the handle as text, e.g. `%3`.
@@ -78,6 +97,7 @@ struct Node[dtype: DType](Copyable):
     var keeps: List[Value]
     """The values whose data the backward function reads, e.g. the input of
     a linear layer. Summaries and graphs show them."""
+    var _versions: List[Int64]
     var backward: BackwardFn[Self.dtype]
     """The backward function."""
     var takes_uniform: Bool
@@ -115,6 +135,7 @@ struct Node[dtype: DType](Copyable):
         self.attrs = attrs^
         self.int_attrs = int_attrs^
         self.keeps = keeps^
+        self._versions = List[Int64]()
         self.takes_uniform = takes_uniform
 
 
@@ -132,8 +153,8 @@ struct Tape[dtype: DType](Sized):
 
     Rules:
 
-    - A recorded value must not change until `reset`. The forward and backward
-      functions read the values again in the backward pass.
+    - Backward checks the storage versions of saved values before writing
+      gradients. Keep borrowed arrays and raw pointers unchanged until reset.
     - A value needs a gradient if one of the inputs of its operation needs
       one. An operation without such an input records no node, so the
       backward pass does not calculate gradients that nothing uses.
@@ -167,6 +188,8 @@ struct Tape[dtype: DType](Sized):
     var _retained: List[Bool]
     var nodes: List[Node[Self.dtype]]
     """The recorded operations, in the order they ran."""
+    var _step: Int64
+    var _grad_enabled: Bool
     var _backward_done: Bool
     var _node: Int
     var _unit_seed: Int
@@ -192,6 +215,8 @@ struct Tape[dtype: DType](Sized):
         self._is_output = List[Bool]()
         self._retained = List[Bool]()
         self.nodes = List[Node[Self.dtype]]()
+        self._grad_enabled = True
+        self._step = _next_step()
         self._backward_done = False
         self._node = -1
         self._unit_seed = -1
@@ -201,6 +226,13 @@ struct Tape[dtype: DType](Sized):
     # ===------------------------------------------------------------------=== #
     # Values
     # ===------------------------------------------------------------------=== #
+
+    def _handle(self, index: Int) -> Value:
+        return Value(index, self._step)
+
+    def _check(self, v: Value) raises:
+        if v._step != self._step or v.id < 0 or v.id >= len(self._values):
+            raise Error("Tape: invalid value from another tape or before reset")
 
     def _add_value(
         mut self, var tensor: Tensor[Self.dtype], needs_grad: Bool, name: String
@@ -220,7 +252,7 @@ struct Tape[dtype: DType](Sized):
         self._cast_of.append(-1)
         self._is_output.append(False)
         self._retained.append(False)
-        return Value(len(self._values) - 1)
+        return self._handle(len(self._values) - 1)
 
     def _hold(mut self, elements: Int):
         self._held += elements
@@ -296,7 +328,7 @@ struct Tape[dtype: DType](Sized):
             if self._params[i].same_as(p):
                 for v in range(len(self._param_of)):
                     if self._param_of[v] == i:
-                        return Value(v)
+                        return self._handle(v)
         self._values.append(p.tensor())
         self._shapes.append(
             self._values[len(self._values) - 1].layout.shape.copy()
@@ -307,14 +339,14 @@ struct Tape[dtype: DType](Sized):
         self._uniform.append(False)
         self._uniform_value.append(0)
         self._got_grad.append(False)
-        self._needs_grad.append(True)
+        self._needs_grad.append(p.requires_grad())
         self._names.append(name)
         self._param_of.append(len(self._params))
         self._cast_of.append(-1)
         self._is_output.append(False)
         self._retained.append(False)
         self._params.append(p.copy())
-        return Value(len(self._values) - 1)
+        return self._handle(len(self._values) - 1)
 
     def param_cast(
         mut self, p: ParamRef[DType.float32], *, name: String = ""
@@ -347,8 +379,10 @@ struct Tape[dtype: DType](Sized):
             if self._cast_params[i].same_as(p):
                 for v in range(len(self._cast_of)):
                     if self._cast_of[v] == i:
-                        return Value(v)
-        var v = self._add_value(p.tensor().cast[Self.dtype](), True, name)
+                        return self._handle(v)
+        var v = self._add_value(
+            p.tensor().cast[Self.dtype](), p.requires_grad(), name
+        )
         self._cast_of[v.id] = len(self._cast_params)
         self._cast_params.append(p.copy())
         return v
@@ -372,7 +406,7 @@ struct Tape[dtype: DType](Sized):
 
     def __getitem__(
         self, v: Value
-    ) -> ref[self._values[v.id]] Tensor[Self.dtype]:
+    ) raises -> ref[self._values[v.id]] Tensor[Self.dtype]:
         """The tensor of a value.
 
         Args:
@@ -380,10 +414,14 @@ struct Tape[dtype: DType](Sized):
 
         Returns:
             A reference to the tensor.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         return self._values[v.id]
 
-    def shape(self, v: Value) -> ref[self._shapes[v.id]] List[Int]:
+    def shape(self, v: Value) raises -> ref[self._shapes[v.id]] List[Int]:
         """The shape of a value, also after the backward pass freed it.
 
         Args:
@@ -391,10 +429,14 @@ struct Tape[dtype: DType](Sized):
 
         Returns:
             A reference to the shape.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         return self._shapes[v.id]
 
-    def retain(mut self, v: Value):
+    def retain(mut self, v: Value) raises:
         """Keep a value and its gradient after the backward pass.
 
         Without this, the backward pass frees the outputs of operations
@@ -402,10 +444,14 @@ struct Tape[dtype: DType](Sized):
 
         Args:
             v: The value.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         self._retained[v.id] = True
 
-    def needs_grad(self, v: Value) -> Bool:
+    def needs_grad(self, v: Value) raises -> Bool:
         """Whether the backward pass calculates a gradient for a value.
 
         Args:
@@ -413,10 +459,14 @@ struct Tape[dtype: DType](Sized):
 
         Returns:
             True if the value needs a gradient.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         return self._needs_grad[v.id]
 
-    def has_grad(self, v: Value) -> Bool:
+    def has_grad(self, v: Value) raises -> Bool:
         """Whether a gradient reached the value in the backward pass.
 
         Args:
@@ -424,7 +474,11 @@ struct Tape[dtype: DType](Sized):
 
         Returns:
             True if the value has a gradient.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         return self._has_grad[v.id]
 
     def grad(
@@ -441,6 +495,7 @@ struct Tape[dtype: DType](Sized):
         Raises:
             An error if no gradient reached the value.
         """
+        self._check(v)
         if not self._has_grad[v.id]:
             raise Error("Tape.grad: ", v, " has no gradient")
         if self._uniform[v.id]:
@@ -454,7 +509,7 @@ struct Tape[dtype: DType](Sized):
             )
         return self._grads[v.id]
 
-    def uniform_grad(self, v: Value) -> Optional[Float64]:
+    def uniform_grad(self, v: Value) raises -> Optional[Float64]:
         """The gradient of a value where it is the same number for every
         element, as below a `sum` or a `mean`: the tape then keeps the
         number and no tensor.
@@ -470,7 +525,11 @@ struct Tape[dtype: DType](Sized):
 
         Returns:
             The number, or None if the gradient is a tensor or missing.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         if self._uniform[v.id]:
             return self._uniform_value[v.id]
         return None
@@ -489,6 +548,7 @@ struct Tape[dtype: DType](Sized):
         Raises:
             An error if the gradient cannot be read.
         """
+        self._check(v)
         if self._uniform[v.id]:
             return self._uniform_value[v.id]
         if not self._has_grad[v.id]:
@@ -530,6 +590,7 @@ struct Tape[dtype: DType](Sized):
             An error if `v` has no gradient or is not the output of the node
             whose backward function runs.
         """
+        self._check(v)
         if self._node < 0 or self.nodes[self._node].output != v:
             raise Error(
                 "Tape.take_grad: ",
@@ -568,6 +629,7 @@ struct Tape[dtype: DType](Sized):
         Raises:
             An error if the value needs no gradient.
         """
+        self._check(v)
         if not self._needs_grad[v.id]:
             raise Error(
                 "Tape.grad_buffer: ", self.name(v), " needs no gradient"
@@ -584,7 +646,7 @@ struct Tape[dtype: DType](Sized):
         ref buf = self._grads[v.id]
         return buf.view()
 
-    def grad_in_place(self, v: Value) -> Bool:
+    def grad_in_place(self, v: Value) raises -> Bool:
         """Whether a backward function gains from writing the gradient of a
         value into `grad_buffer(v)`, instead of passing a new tensor to
         `accumulate`.
@@ -603,7 +665,11 @@ struct Tape[dtype: DType](Sized):
             True if `grad_buffer(v)` is the place to write: overwrite it if
             `has_grad(v)` is False, else add to it, then call
             `set_has_grad(v)`.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         if not self._needs_grad[v.id] or self._uniform[v.id]:
             return False
         if v.id == self._unit_seed:
@@ -613,20 +679,24 @@ struct Tape[dtype: DType](Sized):
         ref g = self._grads[v.id]
         return self._has_grad[v.id] and g._is_sole_owner() and g.is_contiguous()
 
-    def set_has_grad(mut self, v: Value):
+    def set_has_grad(mut self, v: Value) raises:
         """Record that the gradient buffer of a value holds its gradient.
 
         Call this after writing into `grad_buffer(v)`.
 
         Args:
             v: The value.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         self._has_grad[v.id] = True
         self._got_grad[v.id] = True
         if self._param_of[v.id] >= 0:
             self._params[self._param_of[v.id]].set_has_grad(True)
 
-    def name(self, v: Value) -> String:
+    def name(self, v: Value) raises -> String:
         """The name of a value for summaries: its own name or its handle.
 
         Args:
@@ -634,18 +704,29 @@ struct Tape[dtype: DType](Sized):
 
         Returns:
             The name.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
+        return self._name(v)
+
+    def _name(self, v: Value) -> String:
         if self._names[v.id]:
             return self._names[v.id]
         return String(v)
 
-    def set_name(mut self, v: Value, name: String):
+    def set_name(mut self, v: Value, name: String) raises:
         """Name a value for summaries and graphs, e.g. `h`.
 
         Args:
             v: The value.
             name: The name.
+
+        Raises:
+            An error for a stale handle or a handle from another tape.
         """
+        self._check(v)
         self._names[v.id] = name
 
     def __len__(self) -> Int:
@@ -659,6 +740,27 @@ struct Tape[dtype: DType](Sized):
     # ===------------------------------------------------------------------=== #
     # Recording and the backward pass
     # ===------------------------------------------------------------------=== #
+
+    def no_grad(
+        mut self, body: Some[def(mut Tape[Self.dtype]) raises -> Value]
+    ) raises -> Value:
+        """Run a forward function without recording gradients.
+
+        Args:
+            body: A function that takes this tape and returns a value.
+
+        Returns:
+            The result of the function.
+
+        Raises:
+            Any error from the function, after restoring the old mode.
+        """
+        var previous = self._grad_enabled
+        self._grad_enabled = False
+        try:
+            return body(self)
+        finally:
+            self._grad_enabled = previous
 
     def record(
         mut self,
@@ -707,7 +809,11 @@ struct Tape[dtype: DType](Sized):
             )
         var needs = False
         for v in inputs:
+            self._check(v)
             needs = needs or self._needs_grad[v.id]
+        for v in keeps:
+            self._check(v)
+        needs = needs and self._grad_enabled
         var out = self._add_value(output^, needs, "")
         self._is_output[out.id] = True
         if keep_output:
@@ -725,7 +831,30 @@ struct Tape[dtype: DType](Sized):
                     takes_uniform,
                 )
             )
+            ref node = self.nodes[len(self.nodes) - 1]
+            for v in node.keeps:
+                node._versions.append(self._values[v.id]._version())
         return out
+
+    def _check_saved(self, output: Value) raises:
+        # Validate the reachable graph before writing even the seed gradient.
+        var live = List[Bool](length=len(self._values), fill=False)
+        live[output.id] = True
+        for i in reversed(range(len(self.nodes))):
+            ref node = self.nodes[i]
+            if not live[node.output.id]:
+                continue
+            for j in range(len(node.keeps)):
+                var v = node.keeps[j]
+                if self._values[v.id]._version() != node._versions[j]:
+                    raise Error(
+                        "Tape.backward: saved value ",
+                        self._name(v),
+                        " was modified after ",
+                        node.name,
+                    )
+            for x in node.inputs:
+                live[x.id] = self._needs_grad[x.id]
 
     def accumulate(mut self, v: Value, var grad: Tensor[Self.dtype]) raises:
         """Add a gradient to a value.
@@ -740,10 +869,13 @@ struct Tape[dtype: DType](Sized):
             grad: The gradient, with the shape of the value.
 
         Raises:
-            An error if the shape of `grad` differs from the value.
+            An error if the shape or device of `grad` differs from the value.
         """
+        self._check(v)
         if not self._needs_grad[v.id]:
             return
+        if grad.device() != self._devices[v.id]:
+            raise Error("Tape.accumulate: gradient device mismatch")
         if grad.layout.shape != self._shapes[v.id]:
             raise Error(
                 "Tape.accumulate: gradient shape ",
@@ -753,6 +885,8 @@ struct Tape[dtype: DType](Sized):
                 " with shape ",
                 TensorLayout(self._shapes[v.id]),
             )
+        if not grad.is_contiguous():
+            grad = grad.clone()
         if self._backward_done and v.id == self._unit_seed:
             self._unit_seed = -1  # no longer only the 1 it started from
         if self._uniform[v.id]:
@@ -802,6 +936,7 @@ struct Tape[dtype: DType](Sized):
         Raises:
             An error if the tensor for a parameter cannot be written.
         """
+        self._check(v)
         if not self._needs_grad[v.id]:
             return
         if self._backward_done and v.id == self._unit_seed:
@@ -831,6 +966,7 @@ struct Tape[dtype: DType](Sized):
             An error if the loss has more than one element, needs no
             gradient, or if the backward pass already ran.
         """
+        self._check(loss)
         if self._values[loss.id].size != 1:
             raise Error(
                 "Tape.backward: the loss must have one element, not ",
@@ -841,8 +977,7 @@ struct Tape[dtype: DType](Sized):
         )
         seed.fill(1)
         # `host_grad` answers 1 for the loss without a read from the GPU.
-        self._unit_seed = loss.id
-        self.backward(loss, seed^)
+        self._backward(loss, seed^, True)
 
     def backward(mut self, output: Value, var seed: Tensor[Self.dtype]) raises:
         """Run the backward pass from an output with a given gradient.
@@ -855,17 +990,26 @@ struct Tape[dtype: DType](Sized):
             An error if the output needs no gradient, if the shapes differ,
             or if the backward pass already ran.
         """
+        self._backward(output, seed^, False)
+
+    def _backward(
+        mut self, output: Value, var seed: Tensor[Self.dtype], unit: Bool
+    ) raises:
         if self._backward_done:
             raise Error(
                 "Tape.backward: the backward pass already ran; call reset()"
             )
+        self._check(output)
         if not self._needs_grad[output.id]:
             raise Error(
                 "Tape.backward: ",
                 self.name(output),
                 " does not depend on a value that needs a gradient",
             )
+        self._check_saved(output)
+        var fresh = not self._has_grad[output.id]
         self.accumulate(output, seed^)
+        self._unit_seed = output.id if unit and fresh else -1
         self._backward_done = True
         self._retained[output.id] = True
         # The node that reads a kept value last in the backward pass: the
@@ -876,8 +1020,8 @@ struct Tape[dtype: DType](Sized):
                 if last_reader[v.id] == -1:
                     last_reader[v.id] = i
         for v in range(len(self._values)):
-            if last_reader[v] == -1 and self._freeable(Value(v)):
-                self._free(Value(v))
+            if last_reader[v] == -1 and self._freeable(self._handle(v)):
+                self._free(self._handle(v))
         for i in reversed(range(len(self.nodes))):
             var y = self.nodes[i].output
             if self._has_grad[y.id]:
@@ -896,7 +1040,7 @@ struct Tape[dtype: DType](Sized):
         # What stays readable after the pass is a tensor.
         for v in range(len(self._values)):
             if self._uniform[v]:
-                self._write_out(Value(v))
+                self._write_out(self._handle(v))
         self._finish_casts()
 
     def _freeable(self, v: Value) -> Bool:
@@ -921,6 +1065,7 @@ struct Tape[dtype: DType](Sized):
         self._is_output.clear()
         self._retained.clear()
         self.nodes.clear()
+        self._step = _next_step()
         self._backward_done = False
         self._node = -1
         self._unit_seed = -1
@@ -1067,18 +1212,18 @@ struct Tape[dtype: DType](Sized):
             for j in range(len(n.inputs)):
                 if j > 0:
                     inputs += ", "
-                inputs += self.name(n.inputs[j])
+                inputs += self._name(n.inputs[j])
             var keeps = String()
             for j in range(len(n.keeps)):
                 if j > 0:
                     keeps += ", "
-                keeps += self.name(n.keeps[j])
+                keeps += self._name(n.keeps[j])
             rows.append(
                 [
                     String(i),
                     n.name,
                     inputs,
-                    self.name(n.output) + " " + self._shape_text(n.output),
+                    self._name(n.output) + " " + self._shape_text(n.output),
                     keeps,
                 ]
             )
@@ -1123,7 +1268,7 @@ struct Tape[dtype: DType](Sized):
             " fontsize=10];\n"
         )
         for v in range(len(self._values)):
-            var kind = self._kind(Value(v), produced)
+            var kind = self._kind(self._handle(v), produced)
             var style = String("shape=box")
             if kind == "param":
                 style += ', style=filled, fillcolor="#fde2c8"'
@@ -1137,9 +1282,9 @@ struct Tape[dtype: DType](Sized):
                 " [",
                 style,
                 ', label="',
-                _dot_escape(self.name(Value(v))),
+                _dot_escape(self._name(self._handle(v))),
                 "\\n",
-                self._shape_text(Value(v)),
+                self._shape_text(self._handle(v)),
                 '"];\n',
             )
         for i in range(len(self.nodes)):
@@ -1198,11 +1343,11 @@ struct Tape[dtype: DType](Sized):
                 '{"id": ',
                 v,
                 ', "name": "',
-                _json_escape(self.name(Value(v))),
+                _json_escape(self._name(self._handle(v))),
                 '", "shape": ',
-                self._shape_text(Value(v)),
+                self._shape_text(self._handle(v)),
                 ', "kind": "',
-                self._kind(Value(v), produced),
+                self._kind(self._handle(v), produced),
                 '", "kept": ',
                 "true" if kept[v] else "false",
                 ', "has_grad": ',

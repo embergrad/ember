@@ -589,7 +589,7 @@ from ember.ops.map import (
     _pack6,
     _pack7,
     _pack8,
-    _run,
+    _run_inputs,
 )
 from ember.tensor import Tensor
 
@@ -621,7 +621,7 @@ def _one_pass(
     count = len(values)
     scalars = sum(1 << j for j, (_, scalar) in enumerate(values) if scalar)
     lines = [
-        f'{indent}var addresses = _first("{name}", {first})',
+        f"{indent}var addresses = _first({first}, {name == 'map_'})",
         f"{indent}var constants = SIMD[{dtype}, elementwise.MAP_VALUES](0)",
     ]
     lines += [
@@ -638,7 +638,7 @@ def _one_pass(
             f"{indent})",
         ]
     lines += [
-        f"{indent}_run[{count}, {scalars}, _pack{count}[{dtype}, {formula}, ...]](",
+        f"{indent}_run_inputs[{count}, {scalars}, _pack{count}[{dtype}, {formula}, ...]](",
         f"{indent}    {first}, Int({target}._gpu_ptr()), addresses, constants",
         f"{indent})",
     ]

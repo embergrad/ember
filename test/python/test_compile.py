@@ -214,9 +214,9 @@ def test_source_does_not_use_the_name_map():
     assert "from ember.ops import" not in text
     assert " map[" not in text and " map_[" not in text
     # Two arrays and one number: three values, of which the third is a scalar.
-    assert "_run[3, 4, _pack3[D, _f, ...]](" in text
+    assert "_run_inputs[3, 4, _pack3[D, _f, ...]](" in text
     # The loop on arrays writes `dst`, so it has one value more.
-    assert "_run[4, 8, _pack4[F32, _into, ...]](" in text
+    assert "_run_inputs[4, 8, _pack4[F32, _into, ...]](" in text
 
 
 def test_errors():

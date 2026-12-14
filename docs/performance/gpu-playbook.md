@@ -119,7 +119,7 @@ make mnist-data
 make sd19-data
 sha256sum data/{mnist,sd19}/*.npy > build/results/datasets.sha256
 
-export EMBER_BENCH_BASE=0.3.8
+export EMBER_BENCH_BASE=0.3.9
 use_wheel() {
     export EMBER_BENCH_WHEEL="$1"
     uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --reinstall "$1"

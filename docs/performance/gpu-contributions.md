@@ -33,7 +33,7 @@ In the playbook shell, rebuild the wheel after committing. Set
 development commit and you can attach it to a new PR later.
 
 ```bash
-export EMBER_BENCH_BASE=0.3.8
+export EMBER_BENCH_BASE=0.3.9
 export EMBER_BENCH_PR=42  # replace with your PR number or omit this line
 install_ember_wheel
 run=build/results/portability

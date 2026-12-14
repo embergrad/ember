@@ -224,12 +224,7 @@ struct Tensor[dtype: DType](Copyable):
                 result._data, self._data, self.layout.shape, self.layout.strides
             )
         else:
-            if self.rank() != 2 or self.layout.strides[1] != 1:
-                raise Error("clone: unsupported GPU strides")
-            var cols = self.layout.shape[1]
-            for i in range(self.layout.shape[0]):
-                var row = result.slice(i, 0, 1, cols)
-                row.copy_from(self.slice(i, 0, 1, cols))
+            result.copy_from(self)
         return result^
 
     def __init__(
@@ -546,6 +541,44 @@ struct Tensor[dtype: DType](Copyable):
             < self.size * size_of[Self.dtype]()
         )
 
+    def _copy_rectangle(mut self, src: Self) raises:
+        # The shapes match and at least one operand is non-contiguous.
+        if self.rank() != 2:
+            raise Error("copy_from: unsupported strided layout")
+        var rows = self.layout.shape[0]
+        var cols = self.layout.shape[1]
+        var ds = self.layout.strides[0]
+        var ss = src.layout.strides[0]
+        if (
+            ds < cols
+            or ss < cols
+            or (
+                cols > 1
+                and (self.layout.strides[1] != 1 or src.layout.strides[1] != 1)
+            )
+        ):
+            raise Error("copy_from: expected disjoint contiguous rows")
+        if self.device() == src.device():
+            if self._data == src._data and ds == ss:
+                return
+            # Merge the two sorted sequences of row intervals. Checking only
+            # corresponding rows misses writes into a later source row.
+            var i = 0
+            var j = 0
+            var width = cols * size_of[Self.dtype]()
+            while i < rows and j < rows:
+                var dst = Int(self._data.unsafe_offset(i * ds))
+                var start = Int(src._data.unsafe_offset(j * ss))
+                if dst + width <= start:
+                    i += 1
+                elif start + width <= dst:
+                    j += 1
+                else:
+                    raise Error("copy_from: source and destination overlap")
+        for r in range(rows):
+            var row = self.slice(r, 0, 1, cols)
+            row._copy_contiguous(src.slice(r, 0, 1, cols))
+
     def copy_from(mut self, src: Self) raises:
         """Overwrite the elements with those of `src`, which may be on another
         device: the way to feed new inputs to a captured step.
@@ -554,11 +587,15 @@ struct Tensor[dtype: DType](Copyable):
         copy between two tensors on the same GPU is queued on its stream, so
         a captured step can record it, e.g. to save a result.
 
+        Contiguous tensors and rectangular slices with contiguous rows are
+        supported. Identical views are a no-op. Other overlaps are rejected
+        before any write, even across different rows.
+
         Args:
             src: A tensor with the same shape.
 
         Raises:
-            An error if the shapes differ, a tensor is not contiguous, the
+            An error if the shapes differ, layouts overlap or are unsupported, the
             tensors are on two GPUs, or a captured step is being recorded
             and one tensor is on the host.
         """
@@ -567,7 +604,11 @@ struct Tensor[dtype: DType](Copyable):
                 "copy_from: shape ", src.layout, " does not match ", self.layout
             )
         if not self.is_contiguous() or not src.is_contiguous():
-            raise Error("copy_from: the tensors must be contiguous")
+            self._copy_rectangle(src)
+            return
+        self._copy_contiguous(src)
+
+    def _copy_contiguous(mut self, src: Self) raises:
         var dst_device = self.device()
         var src_device = src.device()
         if dst_device == src_device:
@@ -799,6 +840,36 @@ struct Tensor[dtype: DType](Copyable):
             return False
         ref buffer = self._buffer.value()
         return buffer.count() == 1 and buffer[].owned
+
+    def storage_offset(self) raises -> Int:
+        """Return the first element's offset in the shared buffer.
+
+        Nested slices measure from the original buffer. An empty slice
+        keeps its parent's offset because it has no first element.
+
+        Returns:
+            The offset in elements on the tensor's device.
+
+        Raises:
+            An error for an unsafe pointer without a tracked storage base.
+        """
+        if not self._buffer:
+            raise Error("storage_offset: untracked storage")
+        var base = self._buffer.value()[].ptr
+        return (Int(self._data) - Int(base)) // size_of[Self.dtype]()
+
+    def contiguous(self) raises -> Self:
+        """Return this tensor in row-major order on its original device.
+
+        Returns:
+            A shared view if already contiguous, otherwise an independent copy.
+
+        Raises:
+            An error if the layout cannot be copied or the device copy fails.
+        """
+        if self.is_contiguous():
+            return self.view()
+        return self.clone()
 
     def is_contiguous(self) -> Bool:
         """Whether the elements are row-major with no gaps.

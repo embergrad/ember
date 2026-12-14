@@ -9,6 +9,7 @@ cpu,yes,yes,f32,no,no,no,safety
 gpu,yes,yes,f32,no,no,no,safety
 cast,yes,yes,f32,no,no,no,safety
 clone,yes,yes,f32,no,no,no,safety
+contiguous,yes,yes,f32,no,no,no,storage
 copy_from,yes,yes,f32,no,Tensor,no,safety
 view,yes,yes,f32,no,no,no,safety
 slice,yes,yes,f32,no,no,no,safety

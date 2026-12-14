@@ -28,6 +28,7 @@ def check():
         "is_contiguous",
         "rank",
         "shape",
+        "storage_offset",
         "unsafe_from_pointer",
         "unsafe_ptr",
     }

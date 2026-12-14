@@ -16,10 +16,10 @@ Version 1.0 promises three things:
 | ------- | --------- |
 | 0.4.0 | Safety and error handling |
 | 0.4.1 | Direct mixed-precision gradient writes and GPU benchmark diagnostics |
-| Next, before autograd | Storage, strides and views (carried over from 0.4.1) |
-| 0.4.2 | Autograd reliability |
-| 0.4.3 | Reductions and broadcasting |
-| 0.4.4 | Mathematical primitives |
+| 0.4.2 | Storage, strides and views |
+| 0.4.3 | Autograd reliability |
+| 0.4.4 | Reductions and broadcasting |
+| 0.4.5 | Mathematical primitives |
 | 0.5.0 | Stable training core |
 | 0.6 | Optimizers, losses and schedules |
 | 0.7 | Convolutional layers and ResNet |
@@ -27,6 +27,11 @@ Version 1.0 promises three things:
 | 0.9 | Transformer language model |
 | 0.10 | Hardware coverage and performance |
 | 1.0 | Public API freeze |
+
+During development and for patch releases, run targeted regression tests
+for the affected operations. Schedule the [full benchmark suite](performance/gpu-playbook.md)
+for minor releases such as 0.5.0. Keep published results tied to the
+release that was measured.
 
 ### 0.4.0 — Safety and error handling
 
@@ -41,9 +46,8 @@ Version 1.0 promises three things:
 4. Propagate recoverable errors through Mojo and Python. Test that a failed call
    leaves destinations unchanged and a subsequent valid call succeeds.
 
-Keep checks at dispatch boundaries. Before release, run GPU correctness tests and
-compare affected paths on the RTX 5060 Ti against 0.3.9 with repeated warm timings.
-Investigate reproducible slowdowns. Run the full versioned suite for published results.
+Keep checks at dispatch boundaries. Include GPU correctness tests for affected
+paths and investigate reproducible slowdowns.
 
 The inventory covers exported operations in `ember.ops` and `ember.autograd` and
 public tensor operations, excluding metadata and unsafe pointer access. Device
@@ -76,10 +80,9 @@ The [release](https://github.com/nico-byte/ember/releases/tag/v0.4.1) converts
 the first mixed-precision gradient directly into the parameter gradient buffer.
 It also adds paired benchmark ratios and captured convolution weight-gradient timings.
 
-### Pending — Storage, strides and views
+### 0.4.2 — Storage, strides and views
 
-This work was planned for 0.4.1 and remains open. Complete it before adding
-gradients through views. The release number is still open.
+Complete the storage contract before adding gradients through views in 0.4.3.
 
 1. Define storage offsets, ownership, aliasing and overlapping writes. Test
    nested views, empty tensors and rejected writes on CPU and GPU.
@@ -89,19 +92,19 @@ gradients through views. The release number is still open.
 3. Extend rectangular slice support to general strided copies and elementwise
    reads. Keep contiguous inputs on the existing fast paths.
 
-### 0.4.2 — Autograd reliability
+### 0.4.3 — Autograd reliability
 
 Define accumulation, tape reset and handle lifetime. Detect mutations of saved
 values. Implement gradients through views, `detach`, freezing and `no_grad`.
 Expose a numerical `gradcheck` and compare gradients with PyTorch.
 
-### 0.4.3 — Reductions and broadcasting
+### 0.4.4 — Reductions and broadcasting
 
 Implement axis reductions with negative axes and `keepdim` for `sum`, `mean`, `max`,
 `min`, `var`, `std` and `argmax`. Use reduction to the input shape for gradients of
 `expand` and broadcast operations. Test singleton, missing and empty dimensions.
 
-### 0.4.4 — Mathematical primitives
+### 0.4.5 — Mathematical primitives
 
 - Complete tape arithmetic with subtraction, division, negation, powers and scalars.
   Add `exp`, `log`, `sqrt`, `abs`, `clamp`, comparisons, boolean masks and `where`.
@@ -148,7 +151,7 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
 - `nn.RNN`, `nn.LSTM`, `nn.GRU` and their cells. The cell h = tanh(W x + U h + b) is
   `linear`, `add` and `tanh`. A parameter that is used at every time step already gets
   its gradients added up. The layer unrolls the cell over the time steps. The slice and
-  the concatenation of 0.4.4 take one step out of the input and join the hidden states.
+  the concatenation of 0.4.5 take one step out of the input and join the hidden states.
 - The update of an LSTM cell is one formula with two results, c and h: one kernel with
   the `map` of 0.6.
 - On the GPU, a captured step removes the launch cost of the unrolled steps when the

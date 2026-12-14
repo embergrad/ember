@@ -30,8 +30,8 @@ t[1, 2] = 4.0
 print(t[1, 2], t.shape(), t.rank(), len(t))  # 4.0 [2, 3] 2 6
 ```
 
-For loops over all elements, `t.load(i)` and `t.store(i, value)` read and write the element at
-offset `i`, which is the row-major index for a contiguous tensor. They do no bounds check.
+For contiguous CPU tensors, `t.load(i)` and `t.store(i, value)` read and write
+the element at row-major index `i`. Both check bounds relative to the view.
 
 ## Memory and views
 
@@ -143,25 +143,35 @@ activations to an AdamW step, against PyTorch and `torch.compile`.
 
 ## Shapes
 
-- **`reshape(shape)`** returns a new tensor with the same elements and a new shape. The
-  number of elements must not change.
-- **`T()`** returns the transpose of a 2D tensor as a new contiguous tensor.
-- **`transpose(axis1, axis2)`** swaps two axes and returns a new contiguous tensor.
-
-All three make a copy. PyTorch returns views from these functions. Ember does not.
+| Mojo operation | Storage behavior |
+| --- | --- |
+| `view()` | Shares the buffer and preserves the layout. |
+| `view(shape)` | Shares contiguous storage. The element count must stay the same. |
+| `slice(i, j, rows, cols)` | Shares a rectangular region and preserves both strides. |
+| `contiguous()` | Shares an already contiguous buffer or copies a strided rectangle into row-major order. |
+| `clone()`, `copy()` | Make independent row-major copies. Use `clone()` for recoverable errors. |
+| `reshape(shape)` | Makes an independent row-major copy with the same element count. |
+| `T()`, `transpose(axis1, axis2)` | Make independent contiguous copies on CPU. |
 
 ## Views
 
-`t.slice(i, j, rows, cols)` returns a 2D view into `t`, with no copy. The view uses the
-memory of `t`, so:
+A view keeps its tracked storage alive, even when the original tensor goes
+out of scope. Writes through the view are visible through other aliases.
+`storage_offset()` counts elements from the start of the tracked buffer.
+For example, slicing a 4 × 6 matrix at row 1, column 2 gives offset 8.
+Moving down one more row in that view gives offset 14. An empty slice
+keeps its parent's offset. Tensors made with `unsafe_from_pointer` have no
+tracked base and raise an error when queried for their storage offset.
 
-- A change through the view also changes `t`.
-- The view must not exist longer than `t`.
-- The view keeps the strides of `t`. It is not contiguous.
+A single row can be contiguous even when a multi-row slice has gaps.
+Check `is_contiguous()` or call `contiguous()` before elementwise operations.
+Use `clone()` when writes to the result must leave the source unchanged.
 
-!!! note "Current limit"
-    `copy()`, `reshape()` and the operators read a tensor as one contiguous block. Do not
-    give them a view. The matmul kernel uses views internally, with the correct strides.
+`copy_from` accepts equal shapes, including rectangular slices with
+contiguous rows on CPU and GPU. Copying an identical region does nothing.
+Other overlaps raise an error before any write, including when a destination
+row overlaps a different source row. Disjoint slices of one buffer can
+copy directly between each other.
 
 ## NumPy
 

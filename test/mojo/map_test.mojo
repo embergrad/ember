@@ -380,13 +380,11 @@ def check_map_errors(mut results: TensorTestResults) raises:
     )
     # Columns 1 to 4 of every row: the rows have gaps between them.
     var gaps = a.slice(0, 1, 4, 4)
-    results.assert_close(
-        Float64(Int(_raises_one(gaps))), 1, "a view that is not contiguous"
-    )
+    results.assert_close(Float64(Int(_raises_one(gaps))), 0, "a strided input")
     results.assert_close(
         Float64(Int(_raises_two(a.slice(0, 0, 4, 4), gaps))),
-        1,
-        "a second input that is not contiguous",
+        0,
+        "a strided second input",
     )
     var raised = False
     var d = a.copy()
@@ -969,13 +967,13 @@ def check_map_outputs_errors(mut results: TensorTestResults) raises:
     )
     results.assert_close(
         Float64(Int(_raises_new(gaps, whole))),
-        1,
-        "map, a first value that is not contiguous",
+        0,
+        "map, strided first input",
     )
     results.assert_close(
         Float64(Int(_raises_new(whole, gaps))),
-        1,
-        "map, a second value that is not contiguous",
+        0,
+        "map, strided second input",
     )
     # A value may be given two times, and the values may share memory.
     results.assert_close(
@@ -1362,8 +1360,34 @@ def check_log(mut results: TensorTestResults) raises:
     results.assert_close(worst, 0, "log in float64", atol=1e-14)
 
 
+def _check_strided_map(mut results: TensorTestResults, device: Device) raises:
+    var host = Tensor[F32](2, 3)
+    for i in range(6):
+        host.store(i, Float32(i))
+    var x = host.to(device).permute([1, 0])
+    var y = Tensor[F32]([3, 2], 2).to(device)
+    var z = map[_hypot2[F32, ...]](y, x).cpu()
+    var both = map[_cross[F32, ...]](x, x)
+    var total = both[1].cpu()
+    var tape = Tape[F32]()
+    var v = tape.leaf(x.view())
+    var rejected = False
+    try:
+        _ = tape_map[_gelu[F32, ...], _gelu_grad[F32, ...]](tape, v)
+    except:
+        rejected = True
+    results.assert_close(Float64(Int(rejected)), 1, "reject strided tape map")
+    for i in range(6):
+        var a = Float64(i // 2 + 3 * (i % 2))
+        results.assert_close(Float64(z.load(i)), 4 + a * a, "packed input")
+        results.assert_close(Float64(total.load(i)), 2 * a, "packed outputs")
+
+
 def map_test() raises:
     var results = TensorTestResults()
+    _check_strided_map(results, Device.cpu())
+    if gpu_count() > 0:
+        _check_strided_map(results, Device.gpu())
     check_map(results)
     check_log(results)
     check_map_errors(results)

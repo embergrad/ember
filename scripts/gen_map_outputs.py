@@ -104,7 +104,7 @@ def function_new(n: int, k: int) -> str:
         "            vectors of any width.",
         "",
         "    Args:",
-        "        a: The first value, a contiguous tensor.",
+        "        a: The first value, a tensor.",
     ]
     lines += [f"        {name}: A tensor like `a`, or a scalar." for name in names[1:]]
     lines += [
@@ -114,10 +114,10 @@ def function_new(n: int, k: int) -> str:
         "        one for each result, in the order of the tuple.",
         "",
         "    Raises:",
-        "        An error if a tensor is not contiguous, or if the shapes",
+        "        An error if packing fails or the shapes",
         "        or the devices of the tensors differ.",
         '    """',
-        "    var addresses = _Slots(0)",
+        "    var addresses = _Inputs[dtype, MAP_SLOTS](False)",
         "    var constants = SIMD[dtype, MAP_SLOTS](0)",
         f'    _add_slot("map", a, {k}, a, addresses, constants)',
     ]

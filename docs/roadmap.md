@@ -219,10 +219,10 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 - Tensor arithmetic requires equal shapes for two tensors. Scalars are accepted
   separately. Tape addition also accepts a bias row. Mojo callers of arithmetic
   and activations must handle errors or propagate them with `raises`.
-- Elementwise operators still require contiguous inputs. GPU copies of strided
-  rectangles currently copy one row at a time.
+- Out-of-place tensor arithmetic and activations pack strided inputs into
+  contiguous temporaries. In-place arithmetic still requires contiguous inputs.
 - Only stride-1 convolutions that keep the image size use the fast im2col.
-- `gather_rows` and `transpose` require CPU tensors. Use `clone()` for recoverable
+- `gather_rows` requires CPU tensors. Use `clone()` for recoverable
   copy errors. Mojo requires a non-throwing copy constructor, so `copy()` can
   still terminate on a device failure. Accessing GPU memory through the raw
   CPU `unsafe_ptr()` remains a programming error.

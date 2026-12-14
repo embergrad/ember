@@ -4,8 +4,8 @@ An expression of tensor operations runs one loop for each operation: as
 `y = a * b + c`, one loop writes `a * b` to a temporary tensor and a second
 loop reads it again. `map` takes the formula as a function of SIMD vectors
 and compiles it into the loop, so each input is read once and the output
-is written once, with no temporary tensors. On a GPU the formula becomes
-one kernel.
+is written once for contiguous inputs. Out-of-place `map` packs strided
+inputs before running the formula. In-place `map_` requires contiguous tensors.
 
 ```mojo
 from ember.ops import map
@@ -92,9 +92,6 @@ from ember.tensor._gpu import gpu_context
 
 comptime _Addresses = SIMD[DType.int64, MAP_VALUES]
 """Where the tensors of a formula start, by value; 0 for a scalar."""
-
-comptime _Slots = SIMD[DType.int64, MAP_SLOTS]
-"""The addresses of a formula with several outputs, by value."""
 
 comptime _is_scalar[T: AnyType, dtype: DType] = (0 if T == Tensor[dtype] else 1)
 """1 if a value of type `T` is a scalar, 0 if it is a tensor."""
@@ -269,28 +266,48 @@ def _pack8[
     )
 
 
+struct _Inputs[dtype: DType, n: Int](Movable):
+    """Own strided input copies until the CPU loop or GPU launch finishes."""
+
+    var ptrs: SIMD[DType.int64, Self.n]
+    var packed: List[Tensor[Self.dtype]]
+    var inplace: Bool
+
+    def __init__(out self, inplace: Bool):
+        self.ptrs = SIMD[DType.int64, Self.n](0)
+        self.packed = List[Tensor[Self.dtype]]()
+        self.inplace = inplace
+
+    def address(mut self, t: Tensor[Self.dtype]) raises -> Int64:
+        if t.is_contiguous():
+            return Int64(Int(t._gpu_ptr()))
+        if self.inplace:
+            raise Error("map_: expected contiguous tensors")
+        self.packed.append(t.clone())
+        return Int64(Int(self.packed[len(self.packed) - 1]._gpu_ptr()))
+
+
 def _first[
     dtype: DType
-](name: StringLiteral, a: Tensor[dtype]) raises -> _Addresses:
-    """The addresses of a formula whose first value is `a`."""
-    if not a.is_contiguous():
-        raise Error(name, ": the tensor ", a.layout, " is not contiguous")
-    var addresses = _Addresses(0)
-    addresses[0] = Int64(Int(a._gpu_ptr()))
-    return addresses
+](a: Tensor[dtype], inplace: Bool) raises -> _Inputs[dtype, MAP_VALUES]:
+    var inputs = _Inputs[dtype, MAP_VALUES](inplace)
+    var ptr = inputs.address(a)
+    inputs.ptrs[0] = ptr
+    return inputs^
 
 
 def _value[
-    dtype: DType, T: AnyType
-](name: StringLiteral, a: Tensor[dtype], value: T) raises -> Tuple[
-    Int64, Scalar[dtype]
-]:
+    dtype: DType, T: AnyType, n: Int
+](
+    name: StringLiteral,
+    a: Tensor[dtype],
+    value: T,
+    mut inputs: _Inputs[dtype, n],
+) raises -> Tuple[Int64, Scalar[dtype]]:
     """One value of a formula as (address, scalar): the address of a tensor
     like `a` and 0, or 0 and a scalar."""
     comptime if T == Tensor[dtype]:
         ref t = rebind[Tensor[dtype]](value)
-        if not t.is_contiguous():
-            raise Error(name, ": the tensor ", t.layout, " is not contiguous")
         if t.layout.shape != a.layout.shape:
             raise Error(
                 name, ": shapes ", a.layout, " and ", t.layout, " differ"
@@ -304,7 +321,7 @@ def _value[
                 t.device(),
                 ": move one with .to() first",
             )
-        return (Int64(Int(t._gpu_ptr())), Scalar[dtype](0))
+        return (inputs.address(t), Scalar[dtype](0))
     elif T == Scalar[dtype]:
         return (Int64(0), rebind[Scalar[dtype]](value))
     elif T == Float64:
@@ -323,12 +340,12 @@ def _add[
     a: Tensor[dtype],
     j: Int,
     value: T,
-    mut addresses: _Addresses,
+    mut addresses: _Inputs[dtype, MAP_VALUES],
     mut constants: SIMD[dtype, MAP_VALUES],
 ) raises:
     """Record value j of a formula: a tensor like `a`, or a scalar."""
-    var pair = _value(name, a, value)
-    addresses[j] = pair[0]
+    var pair = _value(name, a, value, addresses)
+    addresses.ptrs[j] = pair[0]
     constants[j] = pair[1]
 
 
@@ -339,13 +356,24 @@ def _add_slot[
     a: Tensor[dtype],
     j: Int,
     value: T,
-    mut addresses: _Slots,
+    mut addresses: _Inputs[dtype, MAP_SLOTS],
     mut constants: SIMD[dtype, MAP_SLOTS],
 ) raises:
     """`_add` for a formula with several outputs."""
-    var pair = _value(name, a, value)
-    addresses[j] = pair[0]
+    var pair = _value(name, a, value, addresses)
+    addresses.ptrs[j] = pair[0]
     constants[j] = pair[1]
+
+
+def _run_inputs[
+    dtype: DType, //, n: Int, scalars: Int, f: ValuesFn[dtype]
+](
+    a: Tensor[dtype],
+    dst: Int,
+    inputs: _Inputs[dtype, MAP_VALUES],
+    constants: SIMD[dtype, MAP_VALUES],
+) raises:
+    _run[n, scalars, f](a, dst, inputs.ptrs, constants)
 
 
 def _run[
@@ -372,14 +400,14 @@ def _run[
 
 def _first_output[
     dtype: DType
-](name: StringLiteral, a: Tensor[dtype]) raises -> _Slots:
+](name: StringLiteral, a: Tensor[dtype]) raises -> _Inputs[dtype, MAP_SLOTS]:
     """The addresses of a formula with several outputs, of which `a` is the
     first."""
     if not a.is_contiguous():
         raise Error(name, ": the tensor ", a.layout, " is not contiguous")
-    var addresses = _Slots(0)
-    addresses[0] = Int64(Int(a._gpu_ptr()))
-    return addresses
+    var addresses = _Inputs[dtype, MAP_SLOTS](True)
+    addresses.ptrs[0] = Int64(Int(a._gpu_ptr()))
+    return addresses^
 
 
 def _add_output[
@@ -389,7 +417,7 @@ def _add_output[
     a: Tensor[dtype],
     k: Int,
     t: Tensor[dtype],
-    mut addresses: _Slots,
+    mut addresses: _Inputs[dtype, MAP_SLOTS],
 ) raises:
     """Record output k of a formula: a tensor like `a` that shares no
     memory with the outputs before it."""
@@ -397,7 +425,7 @@ def _add_output[
     _add_slot(name, a, k, t, addresses, constants)
     var bytes = a.size * size_of[dtype]()
     for j in range(k):
-        var distance = Int(addresses[k]) - Int(addresses[j])
+        var distance = Int(addresses.ptrs[k]) - Int(addresses.ptrs[j])
         if distance < bytes and -distance < bytes:
             raise Error(
                 name, ": outputs ", j + 1, " and ", k + 1, " share memory"
@@ -406,11 +434,13 @@ def _add_output[
 
 def _new_output[
     dtype: DType
-](a: Tensor[dtype], k: Int, mut addresses: _Slots) raises -> Tensor[dtype]:
+](
+    a: Tensor[dtype], k: Int, mut addresses: _Inputs[dtype, MAP_SLOTS]
+) raises -> Tensor[dtype]:
     """A new tensor like `a` as output k of a formula. The kernel writes it
     and does not read it: its place has the bit of a scalar."""
     var t = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    addresses[k] = Int64(Int(t._gpu_ptr()))
+    addresses.ptrs[k] = Int64(Int(t._gpu_ptr()))
     return t^
 
 
@@ -422,16 +452,18 @@ def _run_outputs[
     scalars: Int,
     f: OutputsFn[dtype, n, outs],
 ](
-    a: Tensor[dtype], addresses: _Slots, constants: SIMD[dtype, MAP_SLOTS]
+    a: Tensor[dtype],
+    addresses: _Inputs[dtype, MAP_SLOTS],
+    constants: SIMD[dtype, MAP_SLOTS],
 ) raises:
     """Run a formula with `outs` results over the elements, on the device
     of `a`, into the first `outs` tensors."""
     if a.device().is_cpu():
-        cpu_formulas[n, outs, scalars, f](addresses, constants, a.size)
+        cpu_formulas[n, outs, scalars, f](addresses.ptrs, constants, a.size)
         return
     comptime if has_accelerator():
         gpu_elementwise.formulas[n, outs, scalars, f](
-            gpu_context(a.device()), addresses, constants, a.size
+            gpu_context(a.device()), addresses.ptrs, constants, a.size
         )
     else:
         raise Error("map: Ember was compiled without GPU support")
@@ -447,18 +479,18 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
 
     Returns:
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous.
+        An error if packing or launch fails.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[1, 0, _pack1[dtype, f, ...]](
+    _run_inputs[1, 0, _pack1[dtype, f, ...]](
         a, Int(result._gpu_ptr()), addresses, constants
     )
     return result^
@@ -475,21 +507,21 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
 
     Returns:
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[2, _is_scalar[B, dtype] << 1, _pack2[dtype, f, ...]](
+    _run_inputs[2, _is_scalar[B, dtype] << 1, _pack2[dtype, f, ...]](
         a, Int(result._gpu_ptr()), addresses, constants
     )
     return result^
@@ -507,7 +539,7 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
 
@@ -515,15 +547,15 @@ def map[
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     _add("map", a, 2, c, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[
+    _run_inputs[
         3,
         _is_scalar[B, dtype] << 1 | _is_scalar[C, dtype] << 2,
         _pack3[dtype, f, ...],
@@ -544,7 +576,7 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -553,16 +585,16 @@ def map[
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     _add("map", a, 2, c, addresses, constants)
     _add("map", a, 3, d, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[
+    _run_inputs[
         4,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -592,7 +624,7 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -602,17 +634,17 @@ def map[
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     _add("map", a, 2, c, addresses, constants)
     _add("map", a, 3, d, addresses, constants)
     _add("map", a, 4, e, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[
+    _run_inputs[
         5,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -645,7 +677,7 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -656,10 +688,10 @@ def map[
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     _add("map", a, 2, c, addresses, constants)
@@ -667,7 +699,7 @@ def map[
     _add("map", a, 4, e, addresses, constants)
     _add("map", a, 5, g, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[
+    _run_inputs[
         6,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -713,7 +745,7 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -725,10 +757,10 @@ def map[
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     _add("map", a, 2, c, addresses, constants)
@@ -737,7 +769,7 @@ def map[
     _add("map", a, 5, g, addresses, constants)
     _add("map", a, 6, h, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[
+    _run_inputs[
         7,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -787,7 +819,7 @@ def map[
         f: The formula, for SIMD vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -800,10 +832,10 @@ def map[
         A new tensor with the shape of `a`, on its device.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map", a)
+    var addresses = _first(a, False)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map", a, 1, b, addresses, constants)
     _add("map", a, 2, c, addresses, constants)
@@ -813,7 +845,7 @@ def map[
     _add("map", a, 6, h, addresses, constants)
     _add("map", a, 7, i, addresses, constants)
     var result = Tensor[dtype].uninitialized(a.layout.shape, a.device())
-    _run[
+    _run_inputs[
         8,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -840,9 +872,9 @@ def map_[dtype: DType, //, f: Formula1[dtype]](mut a: Tensor[dtype]) raises:
     Raises:
         An error if a tensor is not contiguous.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
-    _run[1, 0, _pack1[dtype, f, ...]](
+    _run_inputs[1, 0, _pack1[dtype, f, ...]](
         a, Int(a._gpu_ptr()), addresses, constants
     )
 
@@ -865,10 +897,10 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
-    _run[2, _is_scalar[B, dtype] << 1, _pack2[dtype, f, ...]](
+    _run_inputs[2, _is_scalar[B, dtype] << 1, _pack2[dtype, f, ...]](
         a, Int(a._gpu_ptr()), addresses, constants
     )
 
@@ -893,11 +925,11 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
     _add("map_", a, 2, c, addresses, constants)
-    _run[
+    _run_inputs[
         3,
         _is_scalar[B, dtype] << 1 | _is_scalar[C, dtype] << 2,
         _pack3[dtype, f, ...],
@@ -926,12 +958,12 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
     _add("map_", a, 2, c, addresses, constants)
     _add("map_", a, 3, d, addresses, constants)
-    _run[
+    _run_inputs[
         4,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -970,13 +1002,13 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
     _add("map_", a, 2, c, addresses, constants)
     _add("map_", a, 3, d, addresses, constants)
     _add("map_", a, 4, e, addresses, constants)
-    _run[
+    _run_inputs[
         5,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -1019,14 +1051,14 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
     _add("map_", a, 2, c, addresses, constants)
     _add("map_", a, 3, d, addresses, constants)
     _add("map_", a, 4, e, addresses, constants)
     _add("map_", a, 5, g, addresses, constants)
-    _run[
+    _run_inputs[
         6,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -1073,7 +1105,7 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
     _add("map_", a, 2, c, addresses, constants)
@@ -1081,7 +1113,7 @@ def map_[
     _add("map_", a, 4, e, addresses, constants)
     _add("map_", a, 5, g, addresses, constants)
     _add("map_", a, 6, h, addresses, constants)
-    _run[
+    _run_inputs[
         7,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -1132,7 +1164,7 @@ def map_[
         An error if a tensor is not contiguous, or if the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _first("map_", a)
+    var addresses = _first(a, True)
     var constants = SIMD[dtype, MAP_VALUES](0)
     _add("map_", a, 1, b, addresses, constants)
     _add("map_", a, 2, c, addresses, constants)
@@ -1141,7 +1173,7 @@ def map_[
     _add("map_", a, 5, g, addresses, constants)
     _add("map_", a, 6, h, addresses, constants)
     _add("map_", a, 7, i, addresses, constants)
-    _run[
+    _run_inputs[
         8,
         _is_scalar[B, dtype] << 1
         | _is_scalar[C, dtype] << 2
@@ -1184,17 +1216,17 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
 
     Returns:
         Two new tensors with the shape of `a`, on its device:
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     var r0 = _new_output(a, 0, addresses)
@@ -1229,7 +1261,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
 
     Returns:
@@ -1237,10 +1269,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -1312,7 +1344,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
 
@@ -1321,10 +1353,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -1408,7 +1440,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -1418,10 +1450,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -1526,7 +1558,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -1537,10 +1569,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -1657,7 +1689,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -1669,10 +1701,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -1812,7 +1844,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -1825,10 +1857,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -1987,7 +2019,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -2001,10 +2033,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -2182,7 +2214,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -2197,10 +2229,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -2391,7 +2423,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -2407,10 +2439,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -2614,7 +2646,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -2631,10 +2663,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -2862,7 +2894,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -2880,10 +2912,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 2, a, addresses, constants)
     _add_slot("map", a, 3, b, addresses, constants)
@@ -3061,17 +3093,17 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
 
     Returns:
         Three new tensors with the shape of `a`, on its device:
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     var r0 = _new_output(a, 0, addresses)
@@ -3109,7 +3141,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
 
     Returns:
@@ -3117,10 +3149,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -3162,7 +3194,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
 
@@ -3171,10 +3203,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -3256,7 +3288,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -3266,10 +3298,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -3373,7 +3405,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -3384,10 +3416,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -3504,7 +3536,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -3516,10 +3548,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -3659,7 +3691,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -3672,10 +3704,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -3838,7 +3870,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -3852,10 +3884,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -4031,7 +4063,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -4046,10 +4078,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -4238,7 +4270,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -4254,10 +4286,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -4459,7 +4491,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -4476,10 +4508,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -4705,7 +4737,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -4723,10 +4755,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 3, a, addresses, constants)
     _add_slot("map", a, 4, b, addresses, constants)
@@ -4902,17 +4934,17 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
 
     Returns:
         Four new tensors with the shape of `a`, on its device:
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     var r0 = _new_output(a, 0, addresses)
@@ -4951,7 +4983,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
 
     Returns:
@@ -4959,10 +4991,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5005,7 +5037,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
 
@@ -5014,10 +5046,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5065,7 +5097,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -5075,10 +5107,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5183,7 +5215,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -5194,10 +5226,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5315,7 +5347,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -5327,10 +5359,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5468,7 +5500,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -5481,10 +5513,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5640,7 +5672,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -5654,10 +5686,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -5831,7 +5863,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -5846,10 +5878,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -6036,7 +6068,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -6052,10 +6084,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -6255,7 +6287,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -6272,10 +6304,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)
@@ -6499,7 +6531,7 @@ def map[
             vectors of any width.
 
     Args:
-        a: The first value, a contiguous tensor.
+        a: The first value, a tensor.
         b: A tensor like `a`, or a scalar.
         c: A tensor like `a`, or a scalar.
         d: A tensor like `a`, or a scalar.
@@ -6517,10 +6549,10 @@ def map[
         one for each result, in the order of the tuple.
 
     Raises:
-        An error if a tensor is not contiguous, or if the shapes
+        An error if packing fails or the shapes
         or the devices of the tensors differ.
     """
-    var addresses = _Slots(0)
+    var addresses = _Inputs[dtype, MAP_SLOTS](False)
     var constants = SIMD[dtype, MAP_SLOTS](0)
     _add_slot("map", a, 4, a, addresses, constants)
     _add_slot("map", a, 5, b, addresses, constants)

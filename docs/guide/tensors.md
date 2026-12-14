@@ -54,8 +54,8 @@ call.
 The loops use SIMD.
 
 !!! warning "No broadcasting"
-    Both tensors must have the same number of elements. Ember does not check this.
-    PyTorch broadcasts `[2, 3] + [3]`, but Ember reads past the end of the smaller tensor.
+    Tensor arithmetic checks shapes and devices before running. For example,
+    `[2, 3] + [3]` raises a shape error.
 
 ### A formula in one pass
 
@@ -84,9 +84,9 @@ See the [kernel measurements](../performance/gpu-elementwise.md#map) for the eff
   with threads on the CPU ([measurements](../performance/gpu-elementwise.md#log)).
 - A formula takes one to eight values. The first is a tensor. Each of the others is a tensor of
   the same shape on the same device, or a scalar: a `Scalar` of the element type or a `Float64`.
-  The formula gets a scalar in every lane of a vector. All tensors must be contiguous. `map`
-  checks this and raises an error, and it does not broadcast. Every count of values runs the
-  same loop and the same GPU kernel.
+  The formula gets a scalar in every lane of a vector. Out-of-place `map` packs
+  strided tensors before evaluation. In-place `map_` and tape formulas require
+  contiguous tensors. The formula does not broadcast tensor inputs.
 - A number that is only known at run time is a scalar argument. The formula is a
   compile-time parameter of `map`, so it cannot read a variable of the function that calls
   `map`: the compiler rejects that. A learning rate or a threshold comes in as a value, as
@@ -148,10 +148,13 @@ activations to an AdamW step, against PyTorch and `torch.compile`.
 | `view()` | Shares the buffer and preserves the layout. |
 | `view(shape)` | Shares contiguous storage. The element count must stay the same. |
 | `slice(i, j, rows, cols)` | Shares a rectangular region and preserves both strides. |
-| `contiguous()` | Shares an already contiguous buffer or copies a strided rectangle into row-major order. |
+| `permute(axes)` | Shares storage and reorders the shape and strides. Each axis must appear once. |
+| `squeeze()`, `squeeze(axis)` | Shares storage and removes all singleton axes or a selected singleton. |
+| `unsqueeze(axis)` | Shares storage and inserts a singleton axis at the output position. |
+| `contiguous()` | Shares an already contiguous buffer or copies a strided tensor into row-major order. |
 | `clone()`, `copy()` | Make independent row-major copies. Use `clone()` for recoverable errors. |
 | `reshape(shape)` | Makes an independent row-major copy with the same element count. |
-| `T()`, `transpose(axis1, axis2)` | Make independent contiguous copies on CPU. |
+| `T()`, `transpose(axis1, axis2)` | Make independent contiguous copies on CPU and GPU. |
 
 ## Views
 
@@ -164,14 +167,36 @@ keeps its parent's offset. Tensors made with `unsafe_from_pointer` have no
 tracked base and raise an error when queried for their storage offset.
 
 A single row can be contiguous even when a multi-row slice has gaps.
-Check `is_contiguous()` or call `contiguous()` before elementwise operations.
+Out-of-place tensor arithmetic and activations accept strided reads. They
+pack strided operands into contiguous temporaries on the same device.
+In-place arithmetic still requires contiguous operands.
 Use `clone()` when writes to the result must leave the source unchanged.
 
-`copy_from` accepts equal shapes, including rectangular slices with
-contiguous rows on CPU and GPU. Copying an identical region does nothing.
+`copy_from` accepts equal shapes, including permuted views on CPU and GPU.
+Copying an identical layout at the same address does nothing.
 Other overlaps raise an error before any write, including when a destination
 row overlaps a different source row. Disjoint slices of one buffer can
 copy directly between each other.
+
+### Views in Python
+
+`ember.Tensor` exposes the same view and copy rules. Use `stride()` for
+element steps and `.T` for the matrix transpose. A single `-1` in a Python
+view or reshape tells Ember to infer that dimension when unambiguous.
+
+```python
+import ember
+
+x = ember.Tensor.zeros((2, 3, 4))
+y = x.permute(2, 0, 1).unsqueeze(0)
+assert y.shape == (1, 4, 2, 3)
+assert y.squeeze(0).stride() == (1, 12, 4)
+packed = y.contiguous()
+assert packed.is_contiguous()
+```
+
+These are storage operations on tensors. Gradients through views on a tape
+are planned for 0.4.3.
 
 ## NumPy
 

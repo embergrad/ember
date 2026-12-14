@@ -51,6 +51,7 @@ def map[
         An error if the tape already ran its backward pass, or if `x` is
         not contiguous.
     """
+    tape[x]._check_elementwise()
     return tape.record(
         name,
         [x],
@@ -95,6 +96,8 @@ def map[
         An error if the tape already ran its backward pass, if the shapes
         differ, or if an input is not contiguous.
     """
+    tape[a]._check_elementwise()
+    tape[b]._check_elementwise()
     return tape.record(
         name,
         [a, b],
@@ -146,6 +149,9 @@ def map[
         An error if the tape already ran its backward pass, if the shapes
         differ, or if an input is not contiguous.
     """
+    tape[a]._check_elementwise()
+    tape[b]._check_elementwise()
+    tape[c]._check_elementwise()
     return tape.record(
         name,
         [a, b, c],

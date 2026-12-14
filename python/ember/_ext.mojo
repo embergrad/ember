@@ -100,6 +100,10 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyTensor.numpy]("numpy")
             .def_method[PyTensor.item]("item")
             .def_method[PyTensor.shape]("shape")
+            .def_method[PyTensor.strides]("strides")
+            .def_method[PyTensor.storage_offset]("storage_offset")
+            .def_method[PyTensor.is_contiguous]("is_contiguous")
+            .def_method[PyTensor.transform]("transform")
             .def_method[PyTensor.dtype]("dtype")
             .def_method[PyTensor.device]("device")
             .def_method[PyTensor.to]("to")
@@ -490,6 +494,34 @@ def conv2d_parameters(
 comptime I32 = DType.int32
 
 
+def _transform[dtype: DType](
+    t: Tensor[dtype], op: String, dims: List[Int]
+) raises -> Tensor[dtype]:
+    if op == "alias":
+        return t.view()
+    if op == "view":
+        return t.view(dims)
+    if op == "reshape":
+        return t.reshape(dims)
+    if op == "permute":
+        return t.permute(dims)
+    if op == "squeeze" and len(dims) == 0:
+        return t.squeeze()
+    if op == "squeeze" and len(dims) == 1:
+        return t.squeeze(dims[0])
+    if op == "unsqueeze" and len(dims) == 1:
+        return t.unsqueeze(dims[0])
+    if op == "transpose" and len(dims) == 2:
+        return t.transpose(dims[0], dims[1])
+    if op == "slice" and len(dims) == 4:
+        return t.slice(dims[0], dims[1], dims[2], dims[3])
+    if op == "contiguous":
+        return t.contiguous()
+    if op == "clone":
+        return t.clone()
+    raise Error("Invalid tensor transform: ", op)
+
+
 struct PyTensor(Movable, Writable):
     """A float32 or int32 tensor on the CPU or a GPU. One of the two fields
     holds the data; the other is empty."""
@@ -519,6 +551,41 @@ struct PyTensor(Movable, Writable):
 
     def write_repr_to(self, mut writer: Some[Writer]):
         self.write_to(writer)
+
+    @staticmethod
+    def transform(
+        py_self: PythonObject, op: PythonObject, dims: PythonObject
+    ) raises -> PythonObject:
+        """Transform the tensor while retaining its dtype and device."""
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        var axes = _ints(dims)
+        if s.is_int:
+            return PythonObject(alloc=Self(_transform(s.i, String(op), axes)))
+        return PythonObject(alloc=Self(_transform(s.f, String(op), axes)))
+
+    @staticmethod
+    def strides(py_self: PythonObject) raises -> PythonObject:
+        """The strides in elements."""
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.is_int:
+            return _shape(s.i.layout.strides)
+        return _shape(s.f.layout.strides)
+
+    @staticmethod
+    def storage_offset(py_self: PythonObject) raises -> PythonObject:
+        """The offset in elements."""
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.is_int:
+            return PythonObject(s.i.storage_offset())
+        return PythonObject(s.f.storage_offset())
+
+    @staticmethod
+    def is_contiguous(py_self: PythonObject) raises -> PythonObject:
+        """Whether the tensor is row-major without gaps."""
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.is_int:
+            return PythonObject(s.i.is_contiguous())
+        return PythonObject(s.f.is_contiguous())
 
     @staticmethod
     def numpy(py_self: PythonObject) raises -> PythonObject:

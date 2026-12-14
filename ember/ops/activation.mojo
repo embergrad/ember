@@ -22,7 +22,7 @@ def relu[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
         A new tensor with the same shape.
 
     Raises:
-        An error for a non-contiguous input or a failed device operation.
+        An error if packing or a device operation fails.
     """
     return x._map[activation.relu[dtype, ...]]()
 
@@ -76,7 +76,7 @@ def sigmoid[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
         A new tensor with the same shape.
 
     Raises:
-        An error for a non-contiguous input or a failed device operation.
+        An error if packing or a device operation fails.
     """
     return x._map[activation.sigmoid[dtype, ...]]()
 
@@ -94,6 +94,6 @@ def tanh[dtype: DType](x: Tensor[dtype]) raises -> Tensor[dtype]:
         A new tensor with the same shape.
 
     Raises:
-        An error for a non-contiguous input or a failed device operation.
+        An error if packing or a device operation fails.
     """
     return x._map[activation.tanh[dtype, ...]]()

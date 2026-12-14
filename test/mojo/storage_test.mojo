@@ -14,6 +14,31 @@ def _nested(device: Device) raises -> T:
 
 def _check(mut results: TensorTestResults, device: Device) raises:
     var rect = _nested(device)
+    var perm = rect.permute([-1, 0]).unsqueeze(-2)
+    results.assert_close(Float64(perm.storage_offset()), 14, "permuted offset")
+    results.assert_close(Float64(Int(perm.shape() == [4, 1, 2])), 1, "insert")
+    var axes = perm.squeeze(1)
+    results.assert_close(Float64(Int(axes.shape() == [4, 2])), 1, "remove")
+    var scalar = T([1, 1], 3).to(device).squeeze()
+    results.assert_close(Float64(scalar.rank()), 0, "squeeze to scalar")
+    var dense = perm.contiguous().cpu()
+    var transposed = rect.transpose(0, 1).cpu()
+    for i in range(8):
+        var want = Float64(14 + i // 2 + 6 * (i % 2))
+        results.assert_close(Float64(dense.load(i)), want, "permuted read")
+        results.assert_close(Float64(transposed.load(i)), want, "transpose")
+    var dest = T.zeros([2, 4], device)
+    var scatter = dest.permute([1, 0]).unsqueeze(1)
+    scatter.copy_from(perm)
+    results.assert_close(Float64(dest.cpu().load(5)), 21, "strided scatter")
+    var src = T([4, 2], 7)
+    axes.copy_from(src)
+    results.assert_close(Float64(rect.clone().cpu().load(6)), 7, "view writes")
+    rect.copy_from(dest)
+    var high = perm^
+    for _ in range(7):
+        high = high.unsqueeze(0)
+    results.assert_close(Float64(high.clone().cpu().load(3)), 21, "high rank")
     results.assert_close(Float64(rect.storage_offset()), 14, "nested offset")
     var empty = rect.slice(2, 4, 0, 0).contiguous()
     results.assert_close(Float64(empty.storage_offset()), 14, "empty offset")

@@ -39,15 +39,15 @@ def _check_device(mut results: TensorTestResults, device: Device) raises:
             elif i == 5:
                 a.add_(wrong)
             elif i == 6:
-                _ = gaps.sqrt()
+                _ = gaps.permute([0, -2])
             elif i == 7:
-                _ = relu(gaps)
+                _ = gaps.permute([1])
             elif i == 8:
                 relu_(gaps)
             elif i == 9:
-                _ = sigmoid(gaps)
+                _ = gaps.squeeze(2)
             elif i == 10:
-                _ = tanh(gaps)
+                _ = gaps.unsqueeze(-4)
             elif i == 11:
                 _ = relu_backward(a, wrong)
             elif i == 12:
@@ -55,7 +55,7 @@ def _check_device(mut results: TensorTestResults, device: Device) raises:
             elif i == 13:
                 left.add_(right)
             else:
-                _ = gaps + a
+                _ = gaps + wrong
         except:
             raised = True
         results.assert_close(
@@ -92,6 +92,20 @@ def _check_device(mut results: TensorTestResults, device: Device) raises:
     for i in range(original.size):
         results.assert_close(Float64(original.load(i)), 3, "unchanged storage")
     var b = T([2, 3], 1).to(device)
+    results.assert_close(Float64(relu(gaps).cpu().load(3)), 3, "strided relu")
+    results.assert_close(Float64((gaps + a).cpu().load(4)), 5, "strided add")
+    results.assert_close(
+        Float64((gaps * 3).sqrt().cpu().load(0)), 3, "strided scalar"
+    )
+    results.assert_close(
+        Float64(gaps.sqrt().cpu().load(0)), 1.7320508, "strided sqrt"
+    )
+    results.assert_close(
+        Float64(sigmoid(gaps).cpu().load(0)), 0.9525741, "strided sigmoid"
+    )
+    results.assert_close(
+        Float64(tanh(gaps).cpu().load(0)), 0.99505475, "strided tanh"
+    )
     a.add_(b)
     var recovered = a.cpu()
     for i in range(recovered.size):
@@ -177,16 +191,13 @@ def _check_storage(mut results: TensorTestResults, device: Device) raises:
             elif i == 27:
                 _ = a.transpose(0, 2)
             elif i == 28:
-                _ = gaps == a
+                _ = gaps.view([4])
             elif i == 29:
-                _ = gaps != a
+                _ = gaps.permute([0, 2])
             elif i == 30:
-                _ = gaps.cast[DType.float64]()
+                _ = gaps.load(0)
             elif i == 31:
-                if device.is_gpu():
-                    _ = gaps.cpu()
-                else:
-                    _ = gaps.gpu()
+                gaps.store(0, 1)
         except:
             raised = True
         results.assert_close(
@@ -198,6 +209,12 @@ def _check_storage(mut results: TensorTestResults, device: Device) raises:
             Float64(original.load(i)), 2, "failed writes leave input intact"
         )
     var cloned = gaps.clone().cpu()
+    var casted = gaps.cast[DType.float32]().cpu()
+    results.assert_close(Float64(casted.load(2)), 5, "strided cast")
+    if device.is_cpu():
+        results.assert_close(
+            Float64(Int(gaps == cloned)), 1, "strided equality"
+        )
     var reshaped = gaps.reshape([4]).cpu()
     var copied = gaps.copy().cpu()
     for i in range(4):

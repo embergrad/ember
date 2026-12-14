@@ -4,6 +4,7 @@ The loops that do the work are in `ember.kernels.cpu`; the shape and
 strides are a `TensorLayout` from `ember.tensor.layout`.
 """
 
+from std.collections import Set
 from std.memory import ArcPointer, unsafe_memcpy, unsafe_memset_zero
 from std.os import abort
 from std.python import PythonObject
@@ -493,17 +494,14 @@ struct Tensor[dtype: DType](Copyable):
             device: Where the result should be.
 
         Returns:
-            A row-major tensor on `device`.
+            A view on the same device, otherwise a row-major copy.
 
         Raises:
-            An error if the tensor is not contiguous, if `device` is a GPU
-            that Ember cannot use, or for a copy between two GPUs.
+            An error if the device is unavailable or the transfer is unsupported.
         """
         var source = self.device()
         if source == device:
             return self.view()
-        if not self.is_contiguous():
-            raise Error("to: the tensor is not contiguous")
         if is_recording():
             raise Error(
                 "to: a captured step cannot copy between the host and the GPU;"
@@ -514,6 +512,8 @@ struct Tensor[dtype: DType](Copyable):
                 "to: copies between GPUs are not supported; copy to the CPU"
                 " first"
             )
+        if not self.is_contiguous():
+            return self.clone().to(device)
         var result = Self._allocate_on(TensorLayout(self.layout.shape), device)
         if self.size == 0:
             return result^
@@ -541,10 +541,95 @@ struct Tensor[dtype: DType](Copyable):
             < self.size * size_of[Self.dtype]()
         )
 
+    def _flat_offset(self, var flat: Int) -> Int:
+        var offset = 0
+        for d in reversed(range(self.rank())):
+            var extent = self.layout.shape[d]
+            offset += (flat % extent) * self.layout.strides[d]
+            flat //= extent
+        return offset
+
+    def _span(self) -> Tuple[Int, Int]:
+        var low = 0
+        var high = 0
+        for d in range(self.rank()):
+            var step = (self.layout.shape[d] - 1) * self.layout.strides[d]
+            low += min(0, step)
+            high += max(0, step)
+        return Int(self._data.unsafe_offset(low)), Int(
+            self._data.unsafe_offset(high)
+        )
+
+    def _copy_strided(mut self, src: Self) raises:
+        if self.device() != src.device():
+            # Transfer a dense buffer, then scatter on the receiving device.
+            var local = src.to(self.device())
+            self.copy_from(local)
+            return
+        if self._data == src._data:
+            # The first element already overlaps. Singleton strides never
+            # affect an address, so ignore them for the identity check.
+            for d in range(self.rank()):
+                if (
+                    self.layout.shape[d] > 1
+                    and self.layout.strides[d] != src.layout.strides[d]
+                ):
+                    raise Error("copy_from: source and destination overlap")
+            return
+        var a = self._span()
+        var b = src._span()
+        var intersects = a[0] <= b[1] and b[0] <= a[1]
+        # Ember views are injective by construction. External layouts can
+        # repeat addresses. Check those and ambiguous spans before writing.
+        if intersects or not self._buffer or not self._buffer.value()[].owned:
+            var addresses = Set[Int]()
+            for i in range(self.size):
+                var addr = Int(self._data.unsafe_offset(self._flat_offset(i)))
+                if addr in addresses:
+                    raise Error("copy_from: overlapping destination elements")
+                addresses.add(addr)
+            if intersects:
+                for i in range(self.size):
+                    if (
+                        Int(src._data.unsafe_offset(src._flat_offset(i)))
+                        in addresses
+                    ):
+                        raise Error("copy_from: source and destination overlap")
+        if not self._on_gpu():
+            for i in range(self.size):
+                self._data.unsafe_store(
+                    self._flat_offset(i),
+                    src._data.unsafe_load(src._flat_offset(i)),
+                )
+            return
+        comptime if has_accelerator():
+            var ctx = gpu_context(self.device())
+            if self.rank() <= 8:
+                gpu_elementwise._copy_strided[8](
+                    ctx,
+                    self._gpu_ptr(),
+                    src._gpu_ptr(),
+                    self.size,
+                    self.layout.shape,
+                    self.layout.strides,
+                    src.layout.strides,
+                )
+            else:
+                # Fewer than 64 non-singleton axes fit in an Int-sized tensor.
+                gpu_elementwise._copy_strided[64](
+                    ctx,
+                    self._gpu_ptr(),
+                    src._gpu_ptr(),
+                    self.size,
+                    self.layout.shape,
+                    self.layout.strides,
+                    src.layout.strides,
+                )
+        else:
+            raise Error(_NO_GPU)
+
     def _copy_rectangle(mut self, src: Self) raises:
         # The shapes match and at least one operand is non-contiguous.
-        if self.rank() != 2:
-            raise Error("copy_from: unsupported strided layout")
         var rows = self.layout.shape[0]
         var cols = self.layout.shape[1]
         var ds = self.layout.strides[0]
@@ -557,7 +642,8 @@ struct Tensor[dtype: DType](Copyable):
                 and (self.layout.strides[1] != 1 or src.layout.strides[1] != 1)
             )
         ):
-            raise Error("copy_from: expected disjoint contiguous rows")
+            self._copy_strided(src)
+            return
         if self.device() == src.device():
             if self._data == src._data and ds == ss:
                 return
@@ -587,8 +673,8 @@ struct Tensor[dtype: DType](Copyable):
         copy between two tensors on the same GPU is queued on its stream, so
         a captured step can record it, e.g. to save a result.
 
-        Contiguous tensors and rectangular slices with contiguous rows are
-        supported. Identical views are a no-op. Other overlaps are rejected
+        Strided sources and destinations are supported. Identical views
+        are a no-op. Other overlaps are rejected
         before any write, even across different rows.
 
         Args:
@@ -604,7 +690,10 @@ struct Tensor[dtype: DType](Copyable):
                 "copy_from: shape ", src.layout, " does not match ", self.layout
             )
         if not self.is_contiguous() or not src.is_contiguous():
-            self._copy_rectangle(src)
+            if self.rank() == 2:
+                self._copy_rectangle(src)
+            else:
+                self._copy_strided(src)
             return
         self._copy_contiguous(src)
 
@@ -657,10 +746,10 @@ struct Tensor[dtype: DType](Copyable):
             A row-major tensor of `dst` with the same shape.
 
         Raises:
-            An error if the tensor is not contiguous or a launch fails.
+            An error if the input cannot be packed or a launch fails.
         """
         if not self.is_contiguous():
-            raise Error("cast: the tensor is not contiguous")
+            return self.clone().cast[dst]()
         var device = self.device()
         var result = Tensor[dst]._allocate_on(
             TensorLayout(self.layout.shape), device
@@ -678,7 +767,8 @@ struct Tensor[dtype: DType](Copyable):
             or not result.is_contiguous()
         ):
             raise Error(
-                "cast: expected contiguous tensors with matching shape and device"
+                "cast: expected contiguous tensors with matching shape and"
+                " device"
             )
         if self.size == 0:
             return
@@ -711,7 +801,7 @@ struct Tensor[dtype: DType](Copyable):
             A view if the tensor is on the CPU, else a copy.
 
         Raises:
-            An error if the tensor is not contiguous.
+            An error if the transfer fails or is attempted during capture.
         """
         return self.to(Device.cpu())
 
@@ -725,8 +815,7 @@ struct Tensor[dtype: DType](Copyable):
             A view if the tensor is on that GPU, else a copy.
 
         Raises:
-            An error if the tensor is not contiguous or Ember cannot use the
-            GPU.
+            An error if the transfer fails or Ember cannot use the GPU.
         """
         return self.to(Device.gpu(index))
 
@@ -1082,17 +1171,14 @@ struct Tensor[dtype: DType](Copyable):
             True if the shapes and all elements are equal.
 
         Raises:
-            An error for GPU or non-contiguous operands of equal shape.
+            An error for GPU operands of equal shape.
         """
         if self.layout.shape != rhs.layout.shape:
             return False
-        if (
-            self._on_gpu()
-            or rhs._on_gpu()
-            or not self.is_contiguous()
-            or not rhs.is_contiguous()
-        ):
-            raise Error("equality requires contiguous CPU tensors")
+        if self._on_gpu() or rhs._on_gpu():
+            raise Error("equality requires CPU tensors")
+        if not self.is_contiguous() or not rhs.is_contiguous():
+            return self.contiguous() == rhs.contiguous()
         var a = self._host()
         var b = rhs._host()
         for i in range(self.size):
@@ -1110,7 +1196,7 @@ struct Tensor[dtype: DType](Copyable):
             True if the shapes or any elements differ.
 
         Raises:
-            An error for GPU or non-contiguous operands of equal shape.
+            An error for GPU operands of equal shape.
         """
         return not self == rhs
 
@@ -1125,7 +1211,7 @@ struct Tensor[dtype: DType](Copyable):
             raise Error("elementwise operation requires contiguous tensors")
 
     @always_inline
-    def _check_binary(self, rhs: Self) raises:
+    def _check_pair(self, rhs: Self) raises:
         if self.layout.shape != rhs.layout.shape:
             raise Error(
                 "elementwise shapes differ: ", self.layout, " and ", rhs.layout
@@ -1137,13 +1223,22 @@ struct Tensor[dtype: DType](Copyable):
                 " and ",
                 rhs.device(),
             )
+
+    @always_inline
+    def _check_binary(self, rhs: Self) raises:
+        self._check_pair(rhs)
         self._check_elementwise()
         rhs._check_elementwise()
 
     @always_inline
     def _map[f: UnaryFn[Self.dtype]](self) raises -> Self:
         """f(x) for each element, into a new tensor on the same device."""
-        self._check_elementwise()
+        if not self.is_contiguous():
+            return self.clone()._map_dense[f]()
+        return self._map_dense[f]()
+
+    @always_inline
+    def _map_dense[f: UnaryFn[Self.dtype]](self) raises -> Self:
         if not self._on_gpu():
             var result = Self.uninitialized(self.layout.shape)
             unary[f](result._data, self._data, self.size)
@@ -1162,7 +1257,13 @@ struct Tensor[dtype: DType](Copyable):
     @always_inline
     def _zip[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
         """f(a, b) for each pair of elements, into a new tensor."""
-        self._check_binary(rhs)
+        self._check_pair(rhs)
+        if not self.is_contiguous() or not rhs.is_contiguous():
+            return self.contiguous()._zip_dense[f](rhs.contiguous())
+        return self._zip_dense[f](rhs)
+
+    @always_inline
+    def _zip_dense[f: BinaryFn[Self.dtype]](self, rhs: Self) raises -> Self:
         if not self._on_gpu():
             var result = Self.uninitialized(self.layout.shape)
             binary[f](result._data, self._data, rhs._data, self.size)
@@ -1174,7 +1275,14 @@ struct Tensor[dtype: DType](Copyable):
         f: BinaryFn[Self.dtype]
     ](self, rhs: Scalar[Self.dtype]) raises -> Self:
         """f(a, rhs) for each element, into a new tensor."""
-        self._check_elementwise()
+        if not self.is_contiguous():
+            return self.clone()._zip_scalar_dense[f](rhs)
+        return self._zip_scalar_dense[f](rhs)
+
+    @always_inline
+    def _zip_scalar_dense[
+        f: BinaryFn[Self.dtype]
+    ](self, rhs: Scalar[Self.dtype]) raises -> Self:
         if not self._on_gpu():
             var result = Self.uninitialized(self.layout.shape)
             binary_scalar[f](result._data, self._data, rhs, self.size)
@@ -1299,7 +1407,7 @@ struct Tensor[dtype: DType](Copyable):
 
     def __add__(self, rhs: Self) raises -> Self:
         """Add elementwise. Both tensors must have the same shape
-        and device and be contiguous.
+        and device.
 
         Args:
             rhs: The right operand.
@@ -1314,7 +1422,7 @@ struct Tensor[dtype: DType](Copyable):
 
     def __sub__(self, rhs: Self) raises -> Self:
         """Subtract elementwise. Both tensors must have the same shape
-        and device and be contiguous.
+        and device.
 
         Args:
             rhs: The right operand.
@@ -1329,7 +1437,7 @@ struct Tensor[dtype: DType](Copyable):
 
     def __mul__(self, rhs: Self) raises -> Self:
         """Multiply elementwise. Both tensors must have the same shape
-        and device and be contiguous.
+        and device.
 
         Args:
             rhs: The right operand.
@@ -1344,7 +1452,7 @@ struct Tensor[dtype: DType](Copyable):
 
     def __truediv__(self, rhs: Self) raises -> Self:
         """Divide elementwise. Both tensors must have the same shape
-        and device and be contiguous.
+        and device.
 
         Args:
             rhs: The right operand.
@@ -1359,7 +1467,7 @@ struct Tensor[dtype: DType](Copyable):
 
     def __pow__(self, rhs: Self) raises -> Self:
         """Raise to the power of elementwise. Both tensors must have the same shape
-        and device and be contiguous.
+        and device.
 
         Args:
             rhs: The right operand.
@@ -1382,7 +1490,7 @@ struct Tensor[dtype: DType](Copyable):
             A new tensor with the shape of `self`.
 
         Raises:
-            An error for a non-contiguous input or a failed device operation.
+            An error if packing or a device operation fails.
         """
         return self._binary_scalar[add[Self.dtype, ...]](rhs)
 
@@ -1396,7 +1504,7 @@ struct Tensor[dtype: DType](Copyable):
             A new tensor with the shape of `self`.
 
         Raises:
-            An error for a non-contiguous input or a failed device operation.
+            An error if packing or a device operation fails.
         """
         return self._binary_scalar[sub[Self.dtype, ...]](rhs)
 
@@ -1410,7 +1518,7 @@ struct Tensor[dtype: DType](Copyable):
             A new tensor with the shape of `self`.
 
         Raises:
-            An error for a non-contiguous input or a failed device operation.
+            An error if packing or a device operation fails.
         """
         return self._binary_scalar[mul[Self.dtype, ...]](rhs)
 
@@ -1424,7 +1532,7 @@ struct Tensor[dtype: DType](Copyable):
             A new tensor with the shape of `self`.
 
         Raises:
-            An error for a non-contiguous input or a failed device operation.
+            An error if packing or a device operation fails.
         """
         return self._binary_scalar[div[Self.dtype, ...]](rhs)
 
@@ -1443,7 +1551,7 @@ struct Tensor[dtype: DType](Copyable):
             A new tensor with the shape of `self`.
 
         Raises:
-            An error for a non-contiguous input or a failed device operation.
+            An error if packing or a device operation fails.
         """
         comptime if Self.dtype.is_floating_point():
             if rhs == 0.5:
@@ -1459,7 +1567,7 @@ struct Tensor[dtype: DType](Copyable):
             A new tensor with the shape of `self`.
 
         Raises:
-            An error for a non-contiguous input or a failed device operation.
+            An error if packing or a device operation fails.
         """
         comptime assert Self.dtype.is_floating_point(), "needs a float type"
         return self._binary_scalar[root[Self.dtype, ...]](Scalar[Self.dtype](0))
@@ -1475,6 +1583,91 @@ struct Tensor[dtype: DType](Copyable):
             if dim < 0 or dim > remaining:
                 raise Error("invalid tensor extent: ", dim)
             remaining //= max(dim, 1)
+
+    def _layout_view(self, shape: List[Int], strides: List[Int]) -> Self:
+        return Self(
+            _data=self._data,
+            _layout=TensorLayout(shape, strides),
+            _buffer=self._buffer.copy(),
+        )
+
+    @staticmethod
+    def _axis(axis: Int, rank: Int) raises -> Int:
+        if axis < -rank or axis >= rank:
+            raise Error("axis ", axis, " out of range for rank ", rank)
+        return axis + rank if axis < 0 else axis
+
+    def permute(self, axes: List[Int]) raises -> Self:
+        """Reorder axes without copying any data.
+
+        Args:
+            axes: Each input axis once, in output order. Negative axes count
+                from the end.
+
+        Returns:
+            A view sharing this tensor's storage.
+
+        Raises:
+            An error for missing, repeated or out-of-range axes.
+        """
+        var n = self.rank()
+        if len(axes) != n:
+            raise Error("permute: expected ", n, " axes")
+        var seen = List[Bool](length=n, fill=False)
+        var shape = List[Int]()
+        var strides = List[Int]()
+        for axis in axes:
+            var d = Self._axis(axis, n)
+            if seen[d]:
+                raise Error("permute: repeated axis ", d)
+            seen[d] = True
+            shape.append(self.layout.shape[d])
+            strides.append(self.layout.strides[d])
+        return self._layout_view(shape, strides)
+
+    def squeeze(self, axis: Optional[Int] = None) raises -> Self:
+        """Remove singleton axes without copying.
+
+        Args:
+            axis: Limit removal to this axis. A non-singleton is unchanged.
+
+        Returns:
+            A shared view, possibly a scalar.
+
+        Raises:
+            An error if the requested axis is out of range.
+        """
+        var selected = -1
+        if axis:
+            selected = Self._axis(axis.value(), max(1, self.rank()))
+        var shape = List[Int]()
+        var strides = List[Int]()
+        for d in range(self.rank()):
+            if self.layout.shape[d] == 1 and (selected == -1 or d == selected):
+                continue
+            shape.append(self.layout.shape[d])
+            strides.append(self.layout.strides[d])
+        return self._layout_view(shape, strides)
+
+    def unsqueeze(self, axis: Int) raises -> Self:
+        """Insert a singleton axis without copying.
+
+        Args:
+            axis: Position in the output, counting from the end if negative.
+
+        Returns:
+            A shared view with one more dimension.
+
+        Raises:
+            An error if the axis is outside the output rank.
+        """
+        var d = Self._axis(axis, self.rank() + 1)
+        var shape = self.layout.shape.copy()
+        var strides = self.layout.strides.copy()
+        var stride = 1 if d == self.rank() else strides[d] * shape[d]
+        shape.insert(d, 1)
+        strides.insert(d, stride)
+        return self._layout_view(shape, strides)
 
     def reshape(self, shape: List[Int]) raises -> Self:
         """Return a contiguous copy with a new shape of the same size.
@@ -1506,7 +1699,7 @@ struct Tensor[dtype: DType](Copyable):
             raise Error("T() is only defined for 2D tensors")
         return self.transpose(0, 1)
 
-    def transpose(self, axis1: Int, axis2: Int) raises -> Self:
+    def transpose(self, var axis1: Int, var axis2: Int) raises -> Self:
         """Swap two axes, returning a contiguous (row-major) tensor.
 
         Args:
@@ -1519,11 +1712,9 @@ struct Tensor[dtype: DType](Copyable):
         Raises:
             An error if an axis is out of range.
         """
-        if self._on_gpu():
-            raise Error("transpose: CPU tensors only")
         var rank = self.rank()
-        if axis1 < 0 or axis1 >= rank or axis2 < 0 or axis2 >= rank:
-            raise Error("transpose: axes out of range for rank ", rank)
+        axis1 = Self._axis(axis1, rank)
+        axis2 = Self._axis(axis2, rank)
 
         var new_shape = self.layout.shape.copy()
         new_shape[axis1] = self.layout.shape[axis2]
@@ -1534,6 +1725,8 @@ struct Tensor[dtype: DType](Copyable):
         src_strides[axis1] = self.layout.strides[axis2]
         src_strides[axis2] = self.layout.strides[axis1]
 
+        if self._on_gpu():
+            return self._layout_view(new_shape, src_strides).clone()
         var result = Self.uninitialized(new_shape)
         if result.size == 0:
             return result^

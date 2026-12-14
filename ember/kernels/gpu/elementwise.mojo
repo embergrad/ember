@@ -478,6 +478,68 @@ def binary_scalar[
         )
 
 
+def _strided_kernel[
+    dtype: DType, n: Int
+](
+    dst: GpuPointer[dtype],
+    src: GpuPointer[dtype],
+    size: Int64,
+    rank: Int64,
+    shape: Array[Int64, n],
+    ds: Array[Int64, n],
+    ss: Array[Int64, n],
+):
+    var flat = Int(global_idx.x)
+    if flat >= Int(size):
+        return
+    var a = 0
+    var b = 0
+    for d in range(Int(rank)):
+        var index = flat % Int(shape[d])
+        flat //= Int(shape[d])
+        a += index * Int(ds[d])
+        b += index * Int(ss[d])
+    dst.unsafe_store(a, src.unsafe_load(b))
+
+
+def _copy_strided[
+    dtype: DType, //, n: Int
+](
+    ctx: DeviceContext,
+    dst: GpuPointer[dtype],
+    src: GpuPointer[dtype],
+    size: Int,
+    shape: List[Int],
+    ds: List[Int],
+    ss: List[Int],
+) raises:
+    # Pass metadata by value so captured graphs never borrow host pointers.
+    var dims = Array[Int64, n](fill=1)
+    var out_steps = Array[Int64, n](fill=0)
+    var in_steps = Array[Int64, n](fill=0)
+    var rank = 0
+    for d in reversed(range(len(shape))):
+        if shape[d] == 1:
+            continue
+        if rank == n:
+            raise Error("copy_from: too many non-singleton axes")
+        dims[rank] = Int64(shape[d])
+        out_steps[rank] = Int64(ds[d])
+        in_steps[rank] = Int64(ss[d])
+        rank += 1
+    ctx.enqueue_function[_strided_kernel[dtype, n]](
+        dst,
+        src,
+        Int64(size),
+        Int64(rank),
+        dims,
+        out_steps,
+        in_steps,
+        grid_dim=ceildiv(size, _BLOCK),
+        block_dim=_BLOCK,
+    )
+
+
 def _cast_kernel[
     src: DType, dst: DType, aligned: Bool
 ](out_: GpuPointer[dst], a: GpuPointer[src], size: Int64):

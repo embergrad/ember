@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import operator
 import threading
 from collections.abc import Iterable, Sequence
 
@@ -42,6 +43,7 @@ import numpy as np
 
 from . import _ext
 from ._compile import _Sym
+
 
 def _f32(x) -> np.ndarray:
     if isinstance(x, Tensor):
@@ -84,6 +86,12 @@ def get_float32_matmul_precision() -> str:
     return str(_ext.get_float32_matmul_precision())
 
 
+def _dimensions(args):
+    if len(args) == 1 and isinstance(args[0], (list, tuple)):
+        args = args[0]
+    return [operator.index(d) for d in args]
+
+
 class Tensor:
     """A float32 or int32 tensor on the CPU or a GPU, e.g. a batch that a
     captured step reads, or the loss it writes.
@@ -104,7 +112,7 @@ class Tensor:
             return
         a = np.asarray(data)
         dtype = np.int32 if a.dtype.kind in "iub" else np.float32
-        self._t = _ext.tensor(np.ascontiguousarray(a, dtype=dtype), _device(device))
+        self._t = _ext.tensor(np.asarray(a, dtype=dtype, order="C"), _device(device))
 
     @staticmethod
     def zeros(shape, dtype: str = "float32", device: str = "cpu") -> Tensor:
@@ -147,6 +155,81 @@ class Tensor:
         """This tensor on `device`: itself if it is there, else a copy."""
         return Tensor(self._t.to(_device(device)))
 
+    def stride(self, dim: int | None = None) -> tuple | int:
+        """Element steps for all dimensions or one selected dimension."""
+        strides = tuple(self._t.strides())
+        return strides if dim is None else strides[operator.index(dim)]
+
+    def storage_offset(self) -> int:
+        """Offset in elements from the start of the shared buffer."""
+        return self._t.storage_offset()
+
+    def is_contiguous(self) -> bool:
+        """Whether the tensor is row-major without gaps."""
+        return self._t.is_contiguous()
+
+    def _transform(self, op, *dims):
+        return Tensor(self._t.transform(op, _dimensions(dims)))
+
+    def _new_shape(self, shape):
+        dims = _dimensions(shape)
+        if any(d < -1 for d in dims) or dims.count(-1) > 1:
+            raise ValueError("expected nonnegative sizes and at most one -1")
+        size = math.prod(self.shape)
+        if -1 in dims:
+            known = -math.prod(dims)
+            if not known or size % known:
+                raise ValueError("cannot infer dimension for this shape")
+            dims[dims.index(-1)] = size // known
+        if math.prod(dims) != size:
+            raise ValueError("shape must preserve the element count")
+        return dims
+
+    def view(self, *shape) -> Tensor:
+        """Share storage, optionally giving a contiguous tensor a new shape."""
+        if not shape:
+            return self._transform("alias")
+        return self._transform("view", self._new_shape(shape))
+
+    def reshape(self, *shape) -> Tensor:
+        """Make an independent row-major copy. One dimension may be -1."""
+        return self._transform("reshape", self._new_shape(shape))
+
+    def clone(self) -> Tensor:
+        """Return an independent contiguous copy on the same device."""
+        return self._transform("clone")
+
+    def contiguous(self) -> Tensor:
+        """Share storage when already contiguous, otherwise copy."""
+        return self._transform("contiguous")
+
+    def slice(self, i: int, j: int, rows: int, cols: int) -> Tensor:
+        """Share a rectangle starting at row i and column j."""
+        return self._transform("slice", i, j, rows, cols)
+
+    def permute(self, *dims) -> Tensor:
+        """Share storage with axes in the requested order."""
+        return self._transform("permute", *dims)
+
+    def squeeze(self, dim: int | None = None) -> Tensor:
+        """Share storage and remove singleton axes, optionally just one."""
+        return self._transform("squeeze", [] if dim is None else [dim])
+
+    def unsqueeze(self, dim: int) -> Tensor:
+        """Share storage and insert a singleton dimension."""
+        return self._transform("unsqueeze", operator.index(dim))
+
+    def transpose(self, dim0: int, dim1: int) -> Tensor:
+        """Return an independent contiguous copy with two axes swapped."""
+        return self._transform("transpose", dim0, dim1)
+
+    @property
+    def T(self) -> Tensor:
+        """A contiguous copy of the transpose of a matrix."""
+        if len(self.shape) != 2:
+            raise ValueError("T requires a matrix")
+        return self.transpose(0, 1)
+
     def copy_from(self, src) -> None:
         """Overwrite the elements with those of an array, a `Tensor` or a
         `Value` of the same shape.
@@ -165,7 +248,7 @@ class Tensor:
         elif isinstance(src, Tensor):
             self._t.copy_from(src._t, True)
         else:
-            a = np.ascontiguousarray(src, dtype=self.dtype)
+            a = np.asarray(src, dtype=self.dtype, order="C")
             if a.shape != self.shape:
                 raise ValueError(f"shape {a.shape} does not match {self.shape}")
             self._t.copy_from(a, False)
@@ -373,7 +456,9 @@ class Tape:
     def _check(self, *values: Value) -> None:
         for v in values:
             if not isinstance(v, Value):
-                raise TypeError(f"expected an ember.autograd.Value, got {type(v).__name__}")
+                raise TypeError(
+                    f"expected an ember.autograd.Value, got {type(v).__name__}"
+                )
             if v._tape is not self:
                 raise ValueError("the values are on different tapes")
             if v._step != self._step:

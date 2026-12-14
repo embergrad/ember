@@ -6,6 +6,37 @@ If time is limited, run the training baseline before starting a long sweep.
 Label incomplete runs and save what finished. If a release fails on your
 GPU, follow [submitting a kernel fix](gpu-contributions.md) before tuning.
 
+## Benchmark inventory
+
+Run these commands from the repository root before renting a GPU. Listing
+and coverage checks use Python and NumPy through uv and need no GPU.
+
+```bash
+make benchmark-list
+make benchmark-list SECTION=kernels
+```
+
+The [GPU registry](https://github.com/nico-byte/ember/blob/master/experiments/benchmark_suite.py)
+defines suite **1.0**. Its version is independent of Ember and PyTorch.
+Case IDs identify individual measurements across machines.
+
+| Section | Suite 1.0 coverage | Evidence under `build/results/` |
+| --- | --- | --- |
+| Training | 84 cases across four models, three precisions and seven execution modes | `baseline/` or `candidate/` |
+| Fused formulas | 54 GPU rows across nine formulas, three sizes and two frameworks | `fused-baseline/` or `fused-candidate/` with both logs |
+| Kernels | 18 paired matrix and convolution shapes | `comparison.json` |
+| Tuning, optional | 12 dispatch settings with their screening shapes | `card.report.json` from the full sweep |
+
+For example, `training.sd19-mlp-fp32-ember-graph` identifies one training
+case. Kernel IDs follow the argument order in the [profile guide](gpu-tuning.md).
+The tuning check excludes the final validation shape in each group because
+the tuner only tests it when it finds a promising setting. A quick sweep
+cannot satisfy the full tuning check.
+
+For a release-only rental, collect the training and fused sections. A full
+kernel comparison requires two builds. If you have no candidate, record that
+the comparison was omitted. A complete training report can stand on its own.
+
 ## 1. Choose the host and record the hardware
 
 Use one full, idle GPU on a verified on-demand Linux host. For an A100,
@@ -207,6 +238,25 @@ shapes. Compare training loss and accuracy across all epochs. A faster
 microbenchmark alone cannot establish a training speedup.
 
 ## 6. Verify results before teardown
+
+Check the sections you measured before releasing the machine. The default
+check expects training, fused formulas and kernel comparisons. A nonzero
+exit lists missing or invalid IDs. To check a candidate, add `RUN=candidate`.
+Use `EPOCHS=N` if you trained for more than three epochs.
+
+```bash
+make benchmark-verify RESULTS=build/results
+make benchmark-verify SECTION=tuning
+
+# For a release-only run
+make benchmark-verify SECTION=training
+make benchmark-verify SECTION=fused
+```
+
+The training check also accepts a directory containing a published
+`epochs.jsonl` and `metadata.json`. Coverage checks detect gaps. For
+publication, also verify the raw submission, inspect accuracy and account
+for warnings and regressions as described below.
 
 Run the summary for each completed matrix. Pass the same epoch count as
 the training run. For a smaller comparison, select one workload with

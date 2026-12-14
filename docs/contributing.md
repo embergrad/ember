@@ -173,6 +173,21 @@ A push to `master` builds the site and publishes it on GitHub Pages. The workflo
 
 ## Reporting performance
 
+For a new performance-sensitive operation, add representative shapes and
+a correctness test with the implementation. Register the cases in the
+[GPU benchmark inventory](performance/gpu-playbook.md#benchmark-inventory)
+or explain why the operation needs no separate measurement in the PR.
+Keep existing IDs stable. Extend the appropriate model, formula or kernel
+case list and add a coverage test for the expected output.
+
+Update `SUITE_VERSION` in `experiments/tuning/cases.py` independently of
+the package version. Increment the minor version for new cases. For changes
+to timing, precision or workload semantics, use a major version and new IDs
+for the affected measurements. Keep older results tied to their original
+suite and runner revision. Run `make benchmark-list` and
+`python -m unittest discover -s experiments -p test_benchmark_suite.py`
+before submitting.
+
 If a new GPU needs a kernel patch, follow
 [submitting GPU results with a kernel fix](performance/gpu-contributions.md).
 

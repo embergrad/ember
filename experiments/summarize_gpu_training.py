@@ -12,10 +12,16 @@ from datetime import datetime
 from pathlib import Path
 
 import gpu_submission
-from train_gpu import COMPILE_MODES, MODELS
-
-TORCH = ("eager", "graph", *COMPILE_MODES)
-MODES = {"ember": ("eager", "graph"), "torch": TORCH}
+from benchmark_suite import (
+    COMPILE_MODES,
+    DATASETS,
+    MODELS,
+    MODES,
+    NETWORKS,
+    PRECISIONS,
+    SUITE_VERSION,
+    check_version,
+)
 
 
 def summarize(folder, workload, backend, mode, epochs):
@@ -23,6 +29,11 @@ def summarize(folder, workload, backend, mode, epochs):
     rows = [
         json.loads(line) for line in (folder / f"{name}.jsonl").read_text().splitlines()
     ]
+    warm = validate_epochs(name, mode, rows, epochs)
+    return timing_summary(folder, workload, backend, mode, rows, warm)
+
+
+def validate_epochs(name, mode, rows, epochs):
     if [r["epoch"] for r in rows] != list(range(1, epochs + 1)):
         raise ValueError(f"{name}: expected {epochs} complete epochs")
     for r in rows:
@@ -53,8 +64,6 @@ def summarize(folder, workload, backend, mode, epochs):
             and math.isclose(r["ms_per_step"], 1000 * r["seconds"] / r["steps"])
         ):
             raise ValueError(f"{name}: inconsistent timing or reference workload")
-    stderr = folder / f"{name}.stderr"
-    warning = "Not enough SMs to use max_autotune_gemm mode"
     last = rows[-1]
     if mode in COMPILE_MODES and not last["compile_events"]:
         raise ValueError(f"{name}: no compiler events recorded")
@@ -65,6 +74,14 @@ def summarize(folder, workload, backend, mode, epochs):
     ]
     if not warm:
         raise ValueError(f"{name}: no steady epochs, run more epochs")
+    return warm
+
+
+def timing_summary(folder, workload, backend, mode, rows, warm):
+    name = f"{workload}-{backend}-{mode}"
+    stderr = folder / f"{name}.stderr"
+    warning = "Not enough SMs to use max_autotune_gemm mode"
+    last = rows[-1]
     with (folder / f"{name}.memory.csv").open() as f:
         samples = [int(row[2]) for row in csv.reader(f) if row[1].strip() == "0"]
     if not samples or min(samples) < 0:
@@ -113,7 +130,7 @@ def rank(rows, tolerance):
         return a["images_per_second"] / b["images_per_second"]
 
     ember = fastest("ember", MODES["ember"])
-    torch = fastest("torch", TORCH)
+    torch = fastest("torch", MODES["torch"])
     compiled = fastest("torch", COMPILE_MODES)
     graph = by_mode["ember", "graph"]
     return {
@@ -164,7 +181,7 @@ def publish(folder, root, meta, summary, comparisons, epochs, build, failures):
             if kind == "community"
             else []
         ),
-        f"Started {date} UTC. {build}",
+        f"Benchmark suite {SUITE_VERSION}. Started {date} UTC. {build}",
         "",
         (
             f"Compute capability {meta['sm']}, {meta['sms']} SMs, driver {meta['driver']}, "
@@ -308,9 +325,9 @@ def main():
         default=1.0,
         help="Percentage points below eager PyTorch",
     )
-    parser.add_argument("--dataset", choices=["mnist", "sd19"])
-    parser.add_argument("--model", choices=["mlp", "cnn"])
-    parser.add_argument("--precision", choices=["fp32", "tf32", "bf16"])
+    parser.add_argument("--dataset", choices=DATASETS)
+    parser.add_argument("--model", choices=NETWORKS)
+    parser.add_argument("--precision", choices=PRECISIONS)
     parser.add_argument(
         "--failures",
         type=Path,
@@ -331,6 +348,8 @@ def main():
         )
     path = args.folder / "metadata.json"
     meta = json.loads(path.read_text()) if path.exists() else None
+    if meta:
+        check_version(meta)
     if args.publish or args.verify:
         if not meta or not meta["torch"].startswith("2.15.") or args.epochs < 3:
             parser.error(
@@ -362,9 +381,7 @@ def main():
             and args.model != model
         ):
             continue
-        for precision in (
-            [args.precision] if args.precision else ["fp32", "tf32", "bf16"]
-        ):
+        for precision in [args.precision] if args.precision else PRECISIONS:
             workload = f"{dataset}-{model}-{precision}"
             rows = []
             incomplete = False

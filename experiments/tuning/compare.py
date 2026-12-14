@@ -7,20 +7,8 @@ import statistics
 import subprocess
 from pathlib import Path
 
+from cases import CASES, SUITE_VERSION
 from tune import measure
-
-CASES = (
-    "fp32 512 2048 512 0",
-    "tf32 64 3136 128 1",
-    "tf32 896 896 896 0",
-    "bf16 256 4096 4096 1",
-    "bf16 64 784 128 1",
-    *(f"conv 64 32 14 64 {k} 1 {k // 2} {op}" for k in (3, 5) for op in range(3)),
-    *(f"conv 64 32 14 64 1 1 0 {op}" for op in (0, 2)),
-    *(f"conv 64 32 14 64 3 2 1 {op}" for op in range(3)),
-    "conv 16 64 28 128 5 1 2 1",
-    "conv 8 9 11 17 5 1 1 2",
-)
 
 
 def compare(case, rounds, run):
@@ -91,6 +79,7 @@ def main():
     with args.export.open("x") as f:
         json.dump(
             {
+                "suite_version": SUITE_VERSION,
                 "device": devices[0],
                 "mode": args.mode,
                 "rounds": args.rounds,

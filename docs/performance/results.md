@@ -15,6 +15,15 @@ FP32, TF32 and BF16. The run started on December 14 in Berlin.
 
 ### Reading a comparison
 
+The original RTX 5060 Ti report covers the training section of
+[GPU benchmark suite 1.0](gpu-playbook.md#benchmark-inventory).
+It predates the suite version field. Check the original epoch records locally
+without modifying the report.
+
+```bash
+make benchmark-verify SECTION=training RESULTS=docs/performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132
+```
+
 Start with the model and precision you intend to use. The primary metric is
 **images per second** at the same batch size and accuracy threshold.
 The comparison selects each framework's fastest qualifying mode independently.

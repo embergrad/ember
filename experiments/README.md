@@ -1,5 +1,18 @@
 # Experiments
 
+## GPU benchmark suite 1.0
+
+Run `make benchmark-list` to see the case IDs and
+`make benchmark-verify RESULTS=build/results` to check a rental run.
+Use `SECTION=training` for a standalone training report. These commands
+need uv and NumPy and run without a GPU.
+
+The [registry](benchmark_suite.py) uses the model specifications in
+[train_gpu.py](train_gpu.py) and the [kernel cases](tuning/cases.py)
+shared by the tuner and the comparison script. See the
+[coverage checklist](../docs/performance/gpu-playbook.md#benchmark-inventory)
+for expected files, optional tuning and how to extend the suite.
+
 If the published wheel fails on a new GPU, follow the
 [kernel fix and benchmark submission workflow](../docs/performance/gpu-contributions.md).
 

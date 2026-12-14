@@ -1,6 +1,9 @@
 # Ember Makefile
 
 MOJO := uv run mojo
+BENCHMARKS := uv run --no-project --python 3.12 --with numpy python experiments/benchmarks.py
+RESULTS ?= build/results
+.PHONY: benchmark-list benchmark-verify
 SOURCES := ember test experiments docs/snippets main.mojo benchmark_matmul.mojo benchmark_matmul_gpu.mojo
 
 .PHONY: help test test-python wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
@@ -9,6 +12,8 @@ help:
 	@echo "Ember Build System"
 	@echo "=========================="
 	@echo "Available targets:"
+	@echo "  benchmark-list   - List GPU suite cases and stable IDs"
+	@echo "  benchmark-verify - Check coverage in RESULTS=build/results"
 	@echo "  test        - Run all Mojo tests"
 	@echo "  test-python - Build the ember-mojo wheel and test it in a clean environment"
 	@echo "  wheel       - Build the ember-mojo wheel and sdist into dist/"
@@ -60,6 +65,12 @@ list-tests:
 
 run:
 	@$(MOJO) run -I . main.mojo
+
+benchmark-list:
+	@$(BENCHMARKS) list $(if $(SECTION),--section $(SECTION))
+
+benchmark-verify:
+	@$(BENCHMARKS) verify --results "$(RESULTS)" $(if $(SECTION),--section $(SECTION)) $(if $(RUN),--run $(RUN)) $(if $(EPOCHS),--epochs $(EPOCHS))
 
 bench:
 	@$(MOJO) run -I . benchmark_matmul.mojo

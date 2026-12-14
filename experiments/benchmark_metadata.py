@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
 
+from tuning.cases import SUITE_VERSION
+
 
 def source_hash(files):
     digest = hashlib.sha256()
@@ -42,6 +44,7 @@ def metadata():
     gpu = torch.cuda.get_device_properties(0)
     return {
         "schema": 1,
+        "suite_version": SUITE_VERSION,
         "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "ember": ember.__version__,
         "ember_source_sha256": fingerprint(Path(ember.__file__).parent),

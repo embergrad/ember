@@ -12,77 +12,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from cases import GROUPS, SUITE_VERSION
 from profiles import CHOICES, ROOT, TARGET, generate, profiles, resolve, validate
-
-# Train on the first cases. Reserve the last shape in each group for validation.
-# Matrix dimensions are M K N transpose_B. Convolutions use N C H O K stride pad pass.
-GROUPS = {
-    "pointwise_forward": [
-        "conv 64 32 14 64 1 1 0 0",
-        "conv 16 64 28 128 1 1 0 0",
-        "conv 8 9 11 17 1 1 0 0",
-    ],
-    "pointwise_wgrad": [
-        "conv 64 32 14 64 1 1 0 2",
-        "conv 16 64 28 128 1 1 0 2",
-        "conv 8 9 11 17 1 1 0 2",
-    ],
-    "stride2_forward": [
-        "conv 64 32 14 64 3 2 1 0",
-        "conv 16 64 28 128 3 2 1 0",
-        "conv 8 9 11 17 3 2 0 0",
-    ],
-    "stride2_wgrad": [
-        "conv 64 32 14 64 3 2 1 2",
-        "conv 16 64 28 128 3 2 1 2",
-        "conv 8 9 11 17 3 2 0 2",
-    ],
-    "fp32_ordered_min_k": [
-        "fp32 512 2048 512 0",
-        "fp32 384 3072 384 0",
-        "fp32 512 2560 384 1",
-    ],
-    "tf32_wave_eighths": [
-        "tf32 896 896 896 0",
-        "tf32 832 832 832 0",
-        "tf32 900 900 900 0",
-    ],
-    "tf32_projection_splits": [
-        "tf32 64 3136 128 1",
-        "tf32 128 2048 64 1",
-        "tf32 64 3072 128 1",
-    ],
-    "bf16_fill_percent": [
-        "bf16 256 784 512 1",
-        "bf16 192 1024 768 1",
-        "bf16 256 2048 640 1",
-    ],
-    "conv3_wide_blocks": [
-        "conv 64 16 24 32 3 1 1 0",
-        "conv 32 16 32 32 3 1 1 0",
-        "conv 64 16 20 32 3 1 1 0",
-    ],
-    "conv5_rows": [
-        "conv 64 32 14 64 5 1 2 0",
-        "conv 16 64 28 128 5 1 2 1",
-        # A wider tile underfills the grid on small input gradients.
-        "conv 64 32 14 64 5 1 2 1",
-        "conv 8 9 11 17 5 1 2 0",
-        "conv 16 32 16 64 5 1 1 0",
-    ],
-    "wgrad_blocks_per_sm": [
-        "conv 64 32 14 64 5 1 2 2",
-        "conv 64 32 14 64 3 1 1 2",
-        "conv 32 32 16 64 3 1 1 2",
-    ],
-    "wgrad_min_tiles": [
-        "conv 8 16 14 32 3 1 1 2",
-        "conv 8 16 16 32 5 1 2 2",
-        # Extra splits for small batches can slow a larger reduction.
-        "conv 64 32 14 64 3 1 1 2",
-        "conv 8 16 15 32 5 1 2 2",
-    ],
-}
 
 
 def build(tmp, env):
@@ -295,6 +226,7 @@ def main():
     report.write_text(
         json.dumps(
             {
+                "suite_version": SUITE_VERSION,
                 "profile": profile,
                 "hardware": info,
                 "quick": args.quick,

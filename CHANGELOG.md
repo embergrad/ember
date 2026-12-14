@@ -2,6 +2,13 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.4.0](https://github.com/nico-byte/ember/releases/tag/v0.4.0) - 2026-12-14
+
+- Validate tensor and training operations, namespace Python APIs and unify benchmark tooling ([1e8c700](https://github.com/nico-byte/ember/commit/1e8c700c38f45d5e07e612a04e2840e8c85bfcb1))
+- Validate elementwise operations and track stable core coverage ([083dcb2](https://github.com/nico-byte/ember/commit/083dcb2bec517a5f665692a5a6bf652ba408682f))
+- Report A100-SXM4-80GB benchmarks for Ember 0.3.9 and PyTorch 2.15.0 ([8f2030c](https://github.com/nico-byte/ember/commit/8f2030c835d036775b3d58f30202a4f3486156a2))
+- Register the verified Ember 0.3.9 wheel for GPU benchmark submissions ([d202a00](https://github.com/nico-byte/ember/commit/d202a005bdc0873b5dfc3e4f0188afe42d386fed))
+
 ## [0.3.9](https://github.com/nico-byte/ember/releases/tag/v0.3.9) - 2026-12-14
 
 - Run GPU training cases in registry order with support for filtered runs ([daa296e](https://github.com/nico-byte/ember/commit/daa296eb970a4536563862811288ba6915bfd6ef))

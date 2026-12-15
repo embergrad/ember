@@ -2,6 +2,10 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.4.5](https://github.com/nico-byte/ember/releases/tag/v0.4.5) - 2026-12-15
+
+- Add differentiable math, batched matmul, indexing, masks and ordered selections to Mojo and Python ([2fc4c49](https://github.com/nico-byte/ember/commit/2fc4c494b4898673ca7204cd7c7cc947134205ee))
+
 ## [0.4.4](https://github.com/nico-byte/ember/releases/tag/v0.4.4) - 2026-12-15
 
 - Add axis reductions, broadcast arithmetic and gradients for expanded views ([511d59c](https://github.com/nico-byte/ember/commit/511d59c366045a7480865a8cdfbb169c27081bb9))

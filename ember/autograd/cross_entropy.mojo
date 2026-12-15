@@ -141,3 +141,35 @@ def _cross_entropy_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
         tape.accumulate(logits, tape[grad].view())
         return
     tape.accumulate(logits, scale_by(tape[grad], tape.grad(y)))
+
+
+def _label32[w: Int](x: SIMD[DType.int64, w]) -> SIMD[DType.int64, w]:
+    comptime V = SIMD[DType.int64, w]
+    return (x.ge(V(0)) & x.le(V(2147483647))).select(x, V(-1))
+
+
+def cross_entropy[
+    dtype: DType, //
+](
+    mut tape: Tape[dtype], logits: Value, labels: Tensor[DType.int64]
+) raises -> Value:
+    """Compute cross-entropy with int64 labels, preserving invalid indices.
+
+    Parameters:
+        dtype: The element type.
+
+    Args:
+        tape: The recording tape.
+        logits: Class scores.
+        labels: One int64 label per row.
+
+    Returns:
+        Mean loss on the logits device.
+
+    Raises:
+        An error for an invalid shape, device or host label.
+    """
+    if not labels.is_contiguous():
+        raise Error("cross_entropy: expected contiguous labels")
+    var checked = labels._map[_label32[...]]()
+    return cross_entropy(tape, logits, checked.cast[DType.int32]())

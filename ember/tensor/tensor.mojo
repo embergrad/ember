@@ -438,6 +438,17 @@ struct Tensor[dtype: DType](Copyable):
         if self._on_gpu():
             comptime if not has_accelerator():
                 raise Error(_NO_GPU)
+            elif Self.dtype == DType.bool:
+                # DeviceBuffer.enqueue_fill cannot lower a boolean kernel
+                # argument on CUDA. Tensor masks store one byte per element.
+                self._keep_for_graph()
+                var bytes = DeviceBuffer[DType.uint8](
+                    gpu_context(self.device()),
+                    self._data.unsafe_bitcast[UInt8](),
+                    self.size,
+                    owning=False,
+                )
+                bytes.enqueue_fill(UInt8(value))
             else:
                 self._gpu_buffer(gpu_context(self.device())).enqueue_fill(value)
             return

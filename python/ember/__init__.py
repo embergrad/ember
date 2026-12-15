@@ -39,6 +39,28 @@ with warnings.catch_warnings():
     from . import _ext  # compiled from _ext.mojo on the first import
 from . import autograd, nn, optim
 from ._api import (
+    ones,
+    full,
+    zeros_like,
+    arange,
+    rand,
+    randn,
+    where,
+    cat,
+    stack,
+    exp,
+    log,
+    sqrt,
+    abs,
+    tril,
+    triu,
+    gather,
+    index_select,
+    clamp,
+    split,
+    topk,
+    sort,
+    masked_fill,
     StepGraph,
     Tensor,
     capture,
@@ -61,6 +83,28 @@ except PackageNotFoundError:  # running from a source tree
     __version__ = "0.0.0"
 
 __all__ = [
+    "ones",
+    "full",
+    "zeros_like",
+    "arange",
+    "rand",
+    "randn",
+    "where",
+    "cat",
+    "stack",
+    "exp",
+    "log",
+    "sqrt",
+    "abs",
+    "tril",
+    "triu",
+    "gather",
+    "index_select",
+    "clamp",
+    "split",
+    "topk",
+    "sort",
+    "masked_fill",
     "StepGraph",
     "Tensor",
     "__version__",
@@ -162,6 +206,10 @@ def matmul(a, b, out: np.ndarray | None = None) -> np.ndarray:
             `out` has another shape, is not writeable and C-contiguous, or
             overlaps an operand.
     """
+    if isinstance(a, (Tensor, autograd.Value)):
+        if out is not None:
+            raise ValueError("out is only supported for array operands")
+        return a @ b
     a = np.asarray(a)
     b = np.asarray(b)
     if a.ndim == 0 or b.ndim == 0:

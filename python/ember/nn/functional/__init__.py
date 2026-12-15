@@ -1,6 +1,7 @@
 """Layer operations and losses with explicit inputs and weights."""
 
 from ..._api import (
+    one_hot,
     conv2d,
     cross_entropy,
     linear,
@@ -13,6 +14,7 @@ from ..._api import (
 )
 
 __all__ = [
+    "one_hot",
     "conv2d",
     "cross_entropy",
     "linear",

@@ -482,3 +482,227 @@ note = "Python context manager for the recording mode controlled by Tape.no_grad
 
 [python_only.run]
 note = "Runs a Python function on a Mojo runtime thread to reduce the overhead of repeated parallel regions."
+
+["ember.ops.neg"]
+status = "skip"
+note = "Available through unary - on Python tensors and values."
+
+["ember.ops.exp"]
+status = "bound"
+python = "exp"
+
+["ember.ops.log"]
+status = "bound"
+python = "log"
+
+["ember.ops.abs"]
+status = "bound"
+python = "abs"
+
+["ember.ops.sqrt"]
+status = "bound"
+python = "sqrt"
+
+["ember.ops.lt"]
+status = "skip"
+note = "Available through < on Python tensors and values."
+
+["ember.ops.le"]
+status = "skip"
+note = "Available through <= on Python tensors and values."
+
+["ember.ops.gt"]
+status = "skip"
+note = "Available through > on Python tensors and values."
+
+["ember.ops.ge"]
+status = "skip"
+note = "Available through >= on Python tensors and values."
+
+["ember.ops.equal"]
+status = "skip"
+note = "Available through == on Python tensors and values."
+
+["ember.ops.not_equal"]
+status = "skip"
+note = "Available through != on Python tensors and values."
+
+["ember.ops.clamp"]
+status = "bound"
+python = "clamp"
+
+["ember.ops.where"]
+status = "bound"
+python = "where"
+
+["ember.ops.masked_fill"]
+status = "bound"
+python = "masked_fill"
+
+["ember.ops.ones"]
+status = "bound"
+python = "ones"
+
+["ember.ops.full"]
+status = "bound"
+python = "full"
+
+["ember.ops.rand"]
+status = "bound"
+python = "rand"
+
+["ember.ops.randn"]
+status = "bound"
+python = "randn"
+
+["ember.ops.arange"]
+status = "bound"
+python = "arange"
+
+["ember.ops.zeros_like"]
+status = "bound"
+python = "zeros_like"
+
+["ember.ops.narrow"]
+status = "skip"
+note = "Available through slicing on Python tensors and values."
+
+["ember.ops.select"]
+status = "skip"
+note = "Available through integer indexing on Python tensors and values."
+
+["ember.ops.cat"]
+status = "bound"
+python = "cat"
+
+["ember.ops.stack"]
+status = "bound"
+python = "stack"
+
+["ember.ops.split"]
+status = "bound"
+python = "split"
+
+["ember.ops.gather"]
+status = "bound"
+python = "gather"
+
+["ember.ops.index_select"]
+status = "bound"
+python = "index_select"
+
+["ember.ops.sort"]
+status = "bound"
+python = "sort"
+
+["ember.ops.topk"]
+status = "bound"
+python = "topk"
+
+["ember.ops.tril"]
+status = "bound"
+python = "tril"
+
+["ember.ops.triu"]
+status = "bound"
+python = "triu"
+
+["ember.ops.one_hot"]
+status = "bound"
+python = "nn.functional.one_hot"
+
+["ember.autograd.neg"]
+status = "skip"
+note = "Available through unary - on Python values."
+
+["ember.autograd.exp"]
+status = "skip"
+note = "Available through exp on Python values."
+
+["ember.autograd.log"]
+status = "skip"
+note = "Available through log on Python values."
+
+["ember.autograd.abs"]
+status = "skip"
+note = "Available through abs on Python values."
+
+["ember.autograd.sqrt"]
+status = "skip"
+note = "Available through sqrt on Python values."
+
+["ember.autograd.clamp"]
+status = "skip"
+note = "Available through clamp on Python values."
+
+["ember.autograd.sub"]
+status = "skip"
+note = "Available through - on Python values."
+
+["ember.autograd.div"]
+status = "skip"
+note = "Available through / on Python values."
+
+["ember.autograd.pow"]
+status = "skip"
+note = "Available through ** on Python values."
+
+["ember.autograd.scalar"]
+status = "skip"
+note = "Available through scalar operands on Python values."
+
+["ember.autograd.where"]
+status = "skip"
+note = "Available through where on Python values."
+
+["ember.autograd.masked_fill"]
+status = "skip"
+note = "Available through masked_fill on Python values."
+
+["ember.autograd.narrow"]
+status = "skip"
+note = "Available through slicing on Python values."
+
+["ember.autograd.select"]
+status = "skip"
+note = "Available through integer indexing on Python values."
+
+["ember.autograd.cat"]
+status = "skip"
+note = "Available through cat on Python values."
+
+["ember.autograd.stack"]
+status = "skip"
+note = "Available through stack on Python values."
+
+["ember.autograd.split"]
+status = "skip"
+note = "Available through split on Python values."
+
+["ember.autograd.matmul"]
+status = "skip"
+note = "Available through @ on Python values."
+
+["ember.autograd.gather"]
+status = "skip"
+note = "Available through gather on Python values."
+
+["ember.autograd.index_select"]
+status = "skip"
+note = "Available through index_select on Python values."
+
+["ember.autograd.sort"]
+status = "skip"
+note = "Available through sort on Python values."
+
+["ember.autograd.topk"]
+status = "skip"
+note = "Available through topk on Python values."
+
+["ember.autograd.tril"]
+status = "skip"
+note = "Available through tril on Python values."
+
+["ember.autograd.triu"]
+status = "skip"
+note = "Available through triu on Python values."

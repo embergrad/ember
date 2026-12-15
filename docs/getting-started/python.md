@@ -110,7 +110,8 @@ np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
 | `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |
-| `Tensor(array, device)`, `Tensor.zeros(shape, dtype, device)` | Data on the CPU or a GPU, float32 or int32. `numpy()`, `item()`, `to(device)`, `copy_from(src)`, `shape`, `dtype`, `device`. |
+| `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
+| `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
 | `set_float32_matmul_precision(p)`, `get_float32_matmul_precision()` | `"high"` (or `"medium"`) runs float32 matrix products on the GPU in TF32 on tensor cores. `"highest"`, the default, keeps them in float32. As in PyTorch. |
 

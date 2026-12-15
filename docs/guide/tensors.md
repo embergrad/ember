@@ -53,14 +53,51 @@ call.
 Binary `+`, `-`, `*`, `/` and `**` on Mojo tensors and Python float32
 tensors align dimensions from the right. Missing leading dimensions and
 dimensions of size one can repeat. The two tensors must be on the same
-device. Mojo also supports a scalar right operand. The tape currently
-supports broadcast addition and multiplication.
+device. Python tensors and tape values accept scalar operands on either
+side. In Mojo, use `ag.scalar(tape, x, 2)` for a constant on the device
+of `x` and `ag.pow(tape, x, exponent)` to record a power.
 
 For example, adding shapes `[2, 1, 3]` and `[4, 1]` produces `[2, 4, 3]`.
 A singleton paired with zero gives a zero extent. Use `expand` or
 `broadcast_to` to make the view explicit. Repeated dimensions have stride
 zero and share the original data. Clone before writing to repeated elements.
 Use `-1` in `expand` to preserve an existing dimension.
+
+## Masks, indexing and matrix products
+
+Comparisons produce boolean tensors. The condition in `where` receives
+no gradient. Gradients flow to the selected operand and sum over repeated
+dimensions. Use `masked_fill` when the replacement is a number.
+
+```python
+import ember
+
+tape = ember.autograd.Tape()
+x = tape.leaf([[1., 2., 3.], [4., 5., 6.]])
+y = ember.where(x > 2, x ** 2, 0)
+values, indices = y.topk(2)
+values.sum().backward()
+print(x.grad)  # [[0, 0, 6], [0, 10, 12]]
+```
+
+Use integer indices and consecutive slices for views. Stepped slices
+use `index_select`. Concatenate with `cat`, insert a dimension with
+`stack`, or use `split` to return chunks along an existing dimension.
+The last chunk can be shorter. The Python `@` operator and Mojo
+`ag.matmul` promote vectors and broadcast leading batch dimensions.
+Both operands can receive gradients.
+
+| Operation | Index behavior |
+| --- | --- |
+| `index_select(dim, index)` | Use one vector of indices for every slice. |
+| `gather(dim, index)` | Use a separate index at each output position. Repeated reads add their gradients. |
+| `sort`, `topk` | Return values and int64 indices. Ties preserve input order. |
+| `ember.nn.functional.one_hot` | Append a class dimension. Specify the number of classes for empty inputs. |
+
+Use `ember.arange` for int64 indices. Python integer arrays default to
+int32. Pass `dtype="int64"` when constructing a tensor to preserve wide
+labels. Use `x.cast("float32")` to convert a one-hot tensor for arithmetic.
+The random factories use the host RNG controlled by `ember.seed`.
 
 ## Reductions
 

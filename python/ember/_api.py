@@ -36,6 +36,7 @@ from __future__ import annotations
 import ctypes
 import math
 import operator
+from numbers import Real
 import threading
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
@@ -108,6 +109,224 @@ class _Layout:
     """Shape operations shared by tensors and differentiable values."""
 
     __slots__ = ()
+
+    def _operand(self, other):
+        return (
+            self._primitive("scalar", float(other))
+            if isinstance(other, Real)
+            else other
+        )
+
+    def _handle(self, other):
+        if isinstance(self, Value):
+            self._tape._check(self, other)
+            return other._id
+        if not isinstance(other, Tensor) or other.dtype != "float32":
+            raise TypeError("expected a float32 Tensor")
+        return other._t
+
+    def _primitive(self, op, *args):
+        if isinstance(self, Value):
+            self._tape._check(self)
+            raw = self._tape._tape.primitive(self._id, op, args)
+        else:
+            raw = self._t.primitive(op, args)
+
+        def wrap(v):
+            return Tensor(v) if isinstance(v, _ext.Tensor) else Value(self._tape, v)
+
+        if op in ("sort", "topk"):
+            return wrap(raw[0]), Tensor(raw[1])
+        return wrap(raw)
+
+    def __getitem__(self, key):
+        """Select integers, slices, new axes and one optional ellipsis."""
+        keys = key if isinstance(key, tuple) else (key,)
+        missing = len(self.shape) - sum(
+            k is not None and k is not Ellipsis for k in keys
+        )
+        if missing < 0 or sum(k is Ellipsis for k in keys) > 1:
+            raise IndexError("invalid number of tensor indices")
+        x = self
+        dim = 0
+        for k in keys:
+            if k is None:
+                x = x.unsqueeze(dim)
+            elif k is Ellipsis:
+                dim += missing
+                continue
+            elif isinstance(k, slice):
+                n = x.shape[dim]
+                start, stop, step = k.indices(n)
+                if step != 1:
+                    x = x.index_select(dim, arange(start, stop, step, device=x.device))
+                elif start or stop != n:
+                    x = x.narrow(dim, start, max(0, stop - start))
+            else:
+                x = x.select(dim, operator.index(k))
+                continue
+            dim += 1
+        return x
+
+    def select(self, dim, index):
+        """Remove one axis by choosing an element along it."""
+        return self._primitive("select", operator.index(dim), operator.index(index))
+
+    def narrow(self, dim, start, length):
+        """Share a consecutive range of an axis."""
+        return self._primitive(
+            "narrow", operator.index(dim), operator.index(start), operator.index(length)
+        )
+
+    def split(self, split_size, dim=0):
+        """Split into chunks, allowing a shorter last chunk."""
+        size = operator.index(split_size)
+        if size <= 0:
+            raise ValueError("split_size must be positive")
+        n = self.shape[dim]
+        return tuple(
+            self.narrow(dim, i, min(n - i, size)) for i in range(0, max(n, 1), size)
+        )
+
+    def __matmul__(self, other):
+        """Multiply matrices with broadcast batch axes and vector promotion."""
+        return self._primitive("matmul", self._handle(other))
+
+    def matmul(self, other):
+        """Multiply vectors or batches of matrices."""
+        return self @ other
+
+    def __neg__(self):
+        """Change the sign of each element."""
+        return self._primitive("neg")
+
+    def __abs__(self):
+        """Take the magnitude of each element."""
+        return self.abs()
+
+    def clamp(self, min=None, max=None):
+        """Clip to inclusive lower and upper bounds."""
+        if min is None and max is None:
+            raise ValueError("clamp needs at least one bound")
+        return self._primitive(
+            "clamp",
+            float("-inf") if min is None else float(min),
+            float("inf") if max is None else float(max),
+        )
+
+    def where(self, condition, other):
+        """Choose this value where the boolean condition is true."""
+        return self._primitive(
+            "where", _mask(condition), self._handle(self._operand(other))
+        )
+
+    def masked_fill(self, mask, value):
+        """Replace masked elements with a scalar."""
+        return self._primitive("masked_fill", _mask(mask), float(value))
+
+    def topk(self, k, dim=-1, largest=True):
+        """Return ordered extreme values and their int64 indices."""
+        return self._primitive(
+            "topk", operator.index(k), operator.index(dim), bool(largest)
+        )
+
+    def sort(self, dim=-1, descending=False):
+        """Return stable sorted values and their int64 indices."""
+        return self._primitive("sort", operator.index(dim), bool(descending))
+
+    def __radd__(self, other):
+        """Apply add with a scalar on the left."""
+        if not isinstance(other, Real):
+            return NotImplemented
+        return self._operand(other) + self
+
+    def __rsub__(self, other):
+        """Apply sub with a scalar on the left."""
+        if not isinstance(other, Real):
+            return NotImplemented
+        return self._operand(other) - self
+
+    def __rmul__(self, other):
+        """Apply mul with a scalar on the left."""
+        if not isinstance(other, Real):
+            return NotImplemented
+        return self._operand(other) * self
+
+    def __rtruediv__(self, other):
+        """Apply truediv with a scalar on the left."""
+        if not isinstance(other, Real):
+            return NotImplemented
+        return self._operand(other) / self
+
+    def __rpow__(self, other):
+        """Apply pow with a scalar on the left."""
+        if not isinstance(other, Real):
+            return NotImplemented
+        return self._operand(other) ** self
+
+    def __lt__(self, other):
+        """Compare elementwise and return a boolean tensor."""
+        return self._primitive("lt", self._handle(self._operand(other)))
+
+    def __le__(self, other):
+        """Compare elementwise and return a boolean tensor."""
+        return self._primitive("le", self._handle(self._operand(other)))
+
+    def __gt__(self, other):
+        """Compare elementwise and return a boolean tensor."""
+        return self._primitive("gt", self._handle(self._operand(other)))
+
+    def __ge__(self, other):
+        """Compare elementwise and return a boolean tensor."""
+        return self._primitive("ge", self._handle(self._operand(other)))
+
+    def __eq__(self, other):
+        """Compare elementwise and return a boolean tensor."""
+        return self._primitive("equal", self._handle(self._operand(other)))
+
+    def __ne__(self, other):
+        """Compare elementwise and return a boolean tensor."""
+        return self._primitive("not_equal", self._handle(self._operand(other)))
+
+    def exp(
+        self,
+    ):
+        """Compute the exponential."""
+        return self._primitive("exp")
+
+    def log(
+        self,
+    ):
+        """Compute the natural logarithm."""
+        return self._primitive("log")
+
+    def sqrt(
+        self,
+    ):
+        """Take the square root."""
+        return self._primitive("sqrt")
+
+    def abs(
+        self,
+    ):
+        """Take the absolute value."""
+        return self._primitive("abs")
+
+    def tril(self, diagonal=0):
+        """Keep the lower triangle."""
+        return self._primitive("tril", operator.index(diagonal))
+
+    def triu(self, diagonal=0):
+        """Keep the upper triangle."""
+        return self._primitive("triu", operator.index(diagonal))
+
+    def gather(self, dim, index):
+        """Read elements at matching integer indices."""
+        return self._primitive("gather", operator.index(dim), index._t)
+
+    def index_select(self, dim, index):
+        """Select along one axis using a vector of indices."""
+        return self._primitive("index_select", operator.index(dim), index._t)
 
     def _new_shape(self, shape):
         dims = _dimensions(shape)
@@ -210,17 +429,17 @@ class _Layout:
 
 
 class Tensor(_Layout):
-    """A float32 or int32 tensor on the CPU or a GPU, e.g. a batch that a
+    """A float32, int32, int64 or bool tensor on the CPU or a GPU, e.g. a batch that a
     captured step reads, or the loss it writes.
 
     `Tensor(array, device="gpu")` copies an array there; integer arrays
-    become int32, others float32. On a tape, `tape.input(tensor)` uses it
+    default to int32. Use dtype="int64" for wide labels. On a tape, `tape.input(tensor)` uses it
     without a copy.
     """
 
     __slots__ = ("_t", "_shape", "_dtype")
 
-    def __init__(self, data, device: str = "cpu") -> None:
+    def __init__(self, data, device: str = "cpu", *, dtype=None) -> None:
         # A tensor can change its contents in place, but never its metadata.
         self._shape = None
         self._dtype = None
@@ -228,14 +447,17 @@ class Tensor(_Layout):
             self._t = data
             return
         a = np.asarray(data)
-        dtype = np.int32 if a.dtype.kind in "iub" else np.float32
+        if dtype is None:
+            dtype = {"b": "bool", "i": "int32", "u": "int32"}.get(
+                a.dtype.kind, "float32"
+            )
+        dtype = _dtype(dtype)
         self._t = _ext.tensor(np.asarray(a, dtype=dtype, order="C"), _device(device))
 
     @staticmethod
     def zeros(shape, dtype: str = "float32", device: str = "cpu") -> Tensor:
-        """A tensor of zeros; `dtype` is "float32" or "int32"."""
-        if dtype not in ("float32", "int32"):
-            raise ValueError(f"dtype must be 'float32' or 'int32', not {dtype!r}")
+        """A tensor of zeros; `dtype` is "float32", "int32", "int64" or "bool"."""
+        dtype = _dtype(dtype)
         shape = (shape,) if isinstance(shape, int) else tuple(shape)
         return Tensor(_ext.tensor_zeros(list(shape), dtype, _device(device)))
 
@@ -248,7 +470,7 @@ class Tensor(_Layout):
 
     @property
     def dtype(self) -> str:
-        """The element type: "float32" or "int32"."""
+        """The element type: "float32", "int32", "int64" or "bool"."""
         if self._dtype is None:
             self._dtype = str(self._t.dtype())
         return self._dtype
@@ -268,9 +490,18 @@ class Tensor(_Layout):
             raise ValueError(f"item() needs one element, the shape is {self.shape}")
         return self._t.item()
 
-    def to(self, device: str) -> Tensor:
-        """This tensor on `device`: itself if it is there, else a copy."""
-        return Tensor(self._t.to(_device(device)))
+    def to(self, device=None, *, dtype=None) -> Tensor:
+        """Move to a device and optionally convert the element type."""
+        x = self if device is None else Tensor(self._t.to(_device(device)))
+        return (
+            x
+            if dtype is None or x.dtype == _dtype(dtype)
+            else x._primitive(_dtype(dtype))
+        )
+
+    def cast(self, dtype) -> Tensor:
+        """Convert elements on the current device."""
+        return self.to(dtype=dtype)
 
     def stride(self, dim: int | None = None) -> tuple | int:
         """Element steps for all dimensions or one selected dimension."""
@@ -293,6 +524,7 @@ class Tensor(_Layout):
         return self._reduce("sum_to_shape", _settings(shape, False))
 
     def _binary(self, op, other):
+        other = self._operand(other)
         if not isinstance(other, Tensor):
             return NotImplemented
         return Tensor(self._t.binary(op, other._t))
@@ -331,7 +563,7 @@ class Tensor(_Layout):
         if isinstance(src, Value):
             src._tape._check(src)
             if self.dtype != "float32":
-                raise TypeError("a Value is float32; this tensor is int32")
+                raise TypeError("a Value is float32; this tensor is non-floating")
             if tuple(src.shape) != self.shape:
                 raise ValueError(f"shape {src.shape} does not match {self.shape}")
             src._tape._tape.copy_value(src._id, self._t)
@@ -627,6 +859,7 @@ class Value(_Layout):
         return Value(self._tape, self._tape._tape.op1(op, self._id))
 
     def _op2(self, op: str, other: Value) -> Value:
+        other = self._operand(other)
         self._tape._check(self, other)
         return Value(self._tape, self._tape._tape.op2(op, self._id, other._id))
 
@@ -677,6 +910,18 @@ class Value(_Layout):
     def __add__(self, other: Value) -> Value:
         """`x + y` for broadcastable values on one tape."""
         return self._op2("add", other)
+
+    def __sub__(self, other):
+        """Subtract a scalar or broadcastable value."""
+        return self._op2("sub", other)
+
+    def __truediv__(self, other):
+        """Divide by a scalar or broadcastable value."""
+        return self._op2("div", other)
+
+    def __pow__(self, other):
+        """Raise each element to a scalar or broadcastable exponent."""
+        return self._op2("pow", other)
 
     def __mul__(self, other: Value) -> Value:
         """`x * y`, element by element, for two values of one shape."""
@@ -783,7 +1028,7 @@ def cross_entropy(logits, labels):
     """The mean cross-entropy of logits [n, classes] and n integer labels,
     as `torch.nn.functional.cross_entropy`. On arrays it returns a float.
 
-    On a GPU, labels in an int32 `Tensor` there stay on the GPU; an array of
+    On a GPU, labels in an int32 or int64 `Tensor` there stay on the GPU; an array of
     labels is copied there at each call, which a captured step cannot do."""
     if isinstance(labels, Tensor):
         if not isinstance(logits, Value):
@@ -1204,3 +1449,159 @@ class Adam:
         """Forget the gradients, so that the next backward pass does not
         add to them."""
         self._opt.zero_grad()
+
+
+def _dtype(dtype):
+    name = np.dtype(dtype).name
+    if name not in ("float32", "int32", "int64", "bool"):
+        raise ValueError(f"unsupported tensor dtype {dtype!r}")
+    return name
+
+
+def _mask(x):
+    if not isinstance(x, Tensor) or x.dtype != "bool":
+        raise TypeError("expected a boolean tensor")
+    return x._t
+
+
+def _factory(op, shape, device, value=0):
+    dims = [shape] if isinstance(shape, int) else list(shape)
+    return Tensor(
+        _ext.factory(op, [operator.index(d) for d in dims], _device(device), value)
+    )
+
+
+def ones(shape, *, device="cpu", dtype="float32"):
+    """Create a tensor filled with ones."""
+    return full(shape, 1, device=device, dtype=dtype)
+
+
+def full(shape, fill_value, *, device="cpu", dtype="float32"):
+    """Create a constant tensor with the requested shape."""
+    if _dtype(dtype) != "float32":
+        return Tensor(np.full(shape, fill_value, dtype=dtype), device, dtype=dtype)
+    return _factory("full", shape, device, float(fill_value))
+
+
+def zeros_like(x):
+    """Allocate zeros with the same shape, dtype and device as a tensor."""
+    return Tensor.zeros(x.shape, x.dtype, x.device)
+
+
+def arange(start, stop=None, step=1, *, device="cpu", dtype="int64"):
+    """Create an integer range with an exclusive stop."""
+    if stop is None:
+        start, stop = 0, start
+    return _factory("arange", (start, stop, step), device).cast(dtype)
+
+
+def rand(shape, *, device="cpu"):
+    """Sample uniform float32 values on the host and move to the device."""
+    return _factory("rand", shape, device)
+
+
+def randn(shape, *, device="cpu"):
+    """Sample standard normal float32 values using the layer RNG."""
+    return _factory("randn", shape, device)
+
+
+def where(condition, x, y):
+    """Choose between two broadcastable operands using a boolean tensor."""
+    if isinstance(x, Real) and isinstance(y, _Layout):
+        x = y._operand(x)
+    return x.where(condition, y)
+
+
+def cat(tensors, dim=0):
+    """Concatenate along an existing dimension."""
+    xs = tuple(tensors)
+    if not xs:
+        raise ValueError("cat requires at least one input")
+    return xs[0]._primitive(
+        "cat", [xs[0]._handle(v) for v in xs], len(xs), operator.index(dim)
+    )
+
+
+def stack(tensors, dim=0):
+    """Join equal shapes along a new dimension."""
+    return cat([v.unsqueeze(dim) for v in tensors], dim)
+
+
+def one_hot(indices, num_classes=-1):
+    """Encode integer labels with a final int64 class axis."""
+    if not isinstance(indices, Tensor):
+        raise TypeError("expected an integer tensor")
+    return indices._primitive("one_hot", operator.index(num_classes))
+
+
+def exp(
+    x,
+):
+    """Compute the exponential."""
+    return x.exp()
+
+
+def log(
+    x,
+):
+    """Compute the natural logarithm."""
+    return x.log()
+
+
+def sqrt(
+    x,
+):
+    """Take the square root."""
+    return x.sqrt()
+
+
+def abs(
+    x,
+):
+    """Take the absolute value."""
+    return x.abs()
+
+
+def tril(x, diagonal=0):
+    """Keep the lower triangle."""
+    return x.tril(diagonal)
+
+
+def triu(x, diagonal=0):
+    """Keep the upper triangle."""
+    return x.triu(diagonal)
+
+
+def gather(x, dim, index):
+    """Read elements at matching integer indices."""
+    return x.gather(dim, index)
+
+
+def index_select(x, dim, index):
+    """Select along one axis using a vector of indices."""
+    return x.index_select(dim, index)
+
+
+def clamp(x, min=None, max=None):
+    """Clip to inclusive bounds."""
+    return x.clamp(min, max)
+
+
+def split(x, split_size, dim=0):
+    """Split along an axis."""
+    return x.split(split_size, dim)
+
+
+def topk(x, k, dim=-1, largest=True):
+    """Return ordered extreme values and indices."""
+    return x.topk(k, dim, largest)
+
+
+def sort(x, dim=-1, descending=False):
+    """Return sorted values and indices."""
+    return x.sort(dim, descending)
+
+
+def masked_fill(x, mask, value):
+    """Replace masked elements with a scalar."""
+    return x.masked_fill(mask, value)

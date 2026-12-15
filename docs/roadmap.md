@@ -228,9 +228,13 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 
 ## Known limits
 
-- Binary tensor arithmetic broadcasts on one device. In-place arithmetic and
-  formulas still require equal tensor shapes. Tape arithmetic supports
-  addition and multiplication. Other tape operators are planned for 0.4.5.
+- Tensor and tape arithmetic broadcast on one device. In-place arithmetic and
+  formulas still require equal tensor shapes. Batched products may materialize
+  broadcast operands.
+- Random factories, one-hot encoding and triangular masks use host storage.
+  External gather indices are validated on the host. Keep these operations
+  outside GPU graph capture. Ordered selections use a stable insertion sort
+  per axis slice, intended for short axes.
 - Axis reductions may pack non-contiguous data. Empty sums return zero.
   Other reductions reject empty groups and undefined degrees of freedom.
   `argmax` produces int32 indices.

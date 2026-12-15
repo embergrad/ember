@@ -39,3 +39,19 @@ from .sigmoid import sigmoid
 from .sum import mean, sum, max, min, variance, stddev
 from .broadcast import expand, broadcast_to
 from .tanh import tanh
+from .math_ops import (
+    neg,
+    exp,
+    log,
+    abs,
+    sqrt,
+    clamp,
+    sub,
+    div,
+    pow,
+    scalar,
+    where,
+    masked_fill,
+)
+from .join import narrow, select, cat, stack, split, matmul
+from .lookup import gather, index_select, sort, topk, tril, triu

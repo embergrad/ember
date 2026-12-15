@@ -17,7 +17,9 @@ def _same_device[
     dtype: DType
 ](a: Tensor[dtype], b: Tensor[dtype], name: String) raises:
     if a.device() != b.device():
-        raise Error(name, ": tensors on ", a.device(), " and ", b.device())
+        raise Error(
+            name, ": device mismatch between ", a.device(), " and ", b.device()
+        )
 
 
 def add_rows[

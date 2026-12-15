@@ -1,0 +1,168 @@
+"""Numerical coverage for the 0.4.5 primitives."""
+
+import numpy as np
+import pytest
+
+import ember
+from ember.autograd import Tape
+from ember.nn.functional import cross_entropy, one_hot
+
+
+@pytest.fixture(params=["cpu", "gpu"])
+def device(request):
+    if request.param == "gpu" and not ember.gpu_count():
+        pytest.skip("requires a GPU")
+    return request.param
+
+
+def test_factory_cast_and_masks(device):
+    x = ember.arange(-9, 9, device=device).reshape(2, 9)
+    a = np.arange(-9, 9).reshape(2, 9)
+    assert x.dtype == "int64"
+    np.testing.assert_array_equal(x.numpy(), a)
+    np.testing.assert_array_equal(x.cast("bool").numpy(), a != 0)
+    f = x.cast("float32")
+    mask = f >= 0
+    assert mask.dtype == "bool"
+    np.testing.assert_array_equal(
+        ember.zeros_like(mask).numpy(), np.zeros_like(a, bool)
+    )
+    np.testing.assert_array_equal(mask.numpy(), a >= 0)
+    np.testing.assert_array_equal(mask.cast("int64").numpy(), a >= 0)
+    np.testing.assert_array_equal(ember.where(mask, f, -f).numpy(), np.abs(a))
+    np.testing.assert_array_equal(
+        f.masked_fill(mask, 5).numpy(), np.where(a >= 0, 5, a)
+    )
+    np.testing.assert_array_equal(ember.zeros_like(x).numpy(), np.zeros_like(a))
+    np.testing.assert_array_equal(ember.ones(3, device=device).numpy(), np.ones(3))
+    np.testing.assert_array_equal(ember.full(3, 5, device=device).numpy(), [5] * 3)
+    for fn in (ember.rand, ember.randn):
+        ember.seed(123)
+        r = fn((3, 7), device=device).numpy()
+        ember.seed(123)
+        np.testing.assert_array_equal(r, fn((3, 7), device=device).numpy())
+        assert np.isfinite(r).all() and r.std() > 0
+
+
+def test_math(device):
+    torch = pytest.importorskip("torch")
+    a = np.linspace(0.1, 2, 18, dtype=np.float32).reshape(2, 9)
+    b = np.array([[1.1], [1.3]], np.float32)
+    tape = Tape()
+    p, q = (ember.nn.Parameter(v, device=device) for v in (a, b))
+    x, y = tape.param(p), tape.param(q)
+    u, v = (torch.tensor(z, requires_grad=True) for z in (a, b))
+
+    def run(lib, x, y):
+        z = (x**y + 3 / x - y).log().exp().sqrt()
+        return (
+            lib.where(x < 1, (2 - z).abs(), -z / y).clamp(-3, 3).masked_fill(x > 1.8, 0)
+        )
+
+    actual, ref = run(ember, x, y), run(torch, u, v)
+    np.testing.assert_allclose(actual.numpy(), ref.detach().numpy(), atol=2e-6)
+    actual.sum().backward()
+    ref.sum().backward()
+    for param, var in [(p, u), (q, v)]:
+        np.testing.assert_allclose(param.grad, var.grad.numpy(), rtol=2e-5, atol=3e-6)
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [((2, 1, 3, 4), (1, 5, 4, 2)), ((4,), (4,)), ((4,), (2, 4, 3)), ((3, 4), (4,))],
+)
+def test_products(device, left, right):
+    torch = pytest.importorskip("torch")
+    rng = np.random.default_rng(42)
+    a, b = (rng.normal(size=s).astype("float32") for s in (left, right))
+    tape = Tape()
+    p, q = (ember.nn.Parameter(z, device=device) for z in (a, b))
+    x, y = tape.param(p), tape.param(q)
+    u, v = (torch.tensor(z, requires_grad=True) for z in (a, b))
+    out, ref = ember.matmul(x, y), u @ v
+    np.testing.assert_allclose(out.numpy(), ref.detach().numpy(), atol=2e-5)
+    out.sum().backward()
+    ref.sum().backward()
+    np.testing.assert_allclose(p.grad, u.grad.numpy(), atol=2e-5)
+    np.testing.assert_allclose(q.grad, v.grad.numpy(), atol=2e-5)
+
+
+def test_views_and_joins(device):
+    a = np.arange(24, dtype=np.float32).reshape(3, 8)
+    p = ember.nn.Parameter(a, device=device)
+    t = Tape()
+    x = t.param(p)
+    row = x[-1, 1:6]
+    y = ember.cat(row.split(2))
+    z = ember.stack([y, y[::-1]], dim=1)
+    np.testing.assert_array_equal(
+        z.numpy(), np.stack([a[-1, 1:6], a[-1, 5:0:-1]], axis=1)
+    )
+    z.sum().backward()
+    g = np.zeros_like(a)
+    g[-1, 1:6] = 2
+    np.testing.assert_array_equal(p.grad, g)
+
+
+def test_lookup(device):
+    a = np.array([[2, 1, 2], [5, 4, 3]], np.float32)
+    p = ember.nn.Parameter(a, device=device)
+    t = Tape()
+    x = t.param(p)
+    idx = ember.Tensor([[1, 1, 0]], device, dtype="int64")
+    y = x.gather(1, idx)
+    idx.copy_from([[0, 0, 0]])
+    z, order = x.sort()
+    v, top = x.topk(2)
+    np.testing.assert_array_equal(order.numpy(), [[1, 0, 2], [2, 1, 0]])
+    np.testing.assert_array_equal(top.numpy(), [[0, 2], [0, 1]])
+    np.testing.assert_array_equal(z.numpy(), np.sort(a))
+    np.testing.assert_array_equal(v.numpy(), [[2, 2], [5, 4]])
+    np.testing.assert_array_equal(y.numpy(), [[1, 1, 2]])
+    (y.sum() + z.sum() + v.sum() + x.triu().sum() + x.tril(-1).sum()).backward()
+    np.testing.assert_array_equal(p.grad, [[4, 4, 3], [3, 3, 2]])
+
+
+def test_labels(device):
+    t = Tape()
+    x = t.input(ember.ones((2, 3), device=device))
+    labels = ember.arange(2, device=device)
+    np.testing.assert_array_equal(one_hot(labels, 3).numpy(), np.eye(3)[:2])
+    assert cross_entropy(x, labels).item() == pytest.approx(np.log(3))
+    invalid = ember.Tensor([0, 2**32], device, dtype="int64")
+    if device == "gpu":
+        assert np.isinf(cross_entropy(x, invalid).item())
+    else:
+        with pytest.raises(Exception, match="label|range"):
+            cross_entropy(x, invalid)
+    with pytest.raises(Exception, match="range"):
+        x.index_select(1, ember.Tensor([2**32], device, dtype="int64"))
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_broadcast_condition(device, dtype):
+    p = ember.nn.Parameter(np.array([[1], [2]], np.float32), device=device)
+    tape = Tape(dtype)
+    x = tape.param(p)
+    mask = ember.Tensor([True, False, True], device)
+    out = ember.where(mask, x, 3 * x)
+    mask.copy_from([False, False, False])
+    np.testing.assert_array_equal(out.numpy(), [[1, 3, 1], [2, 6, 2]])
+    out.sum().backward()
+    np.testing.assert_array_equal(p.grad, [[5], [5]])
+
+
+def test_boundaries(device):
+    x = ember.arange(6, device=device, dtype="float32").reshape(2, 3)
+    np.testing.assert_array_equal((x == 2).numpy(), np.arange(6).reshape(2, 3) == 2)
+    np.testing.assert_array_equal((x != x).numpy(), np.zeros((2, 3), bool))
+    np.testing.assert_array_equal(x[:, 1:].numpy(), [[1, 2], [4, 5]])
+    np.testing.assert_array_equal((x @ x.transpose(0, 1)).numpy(), [[5, 14], [14, 50]])
+    assert x[:, :0].shape == (2, 0)
+    assert x.topk(0)[0].shape == (2, 0)
+    with pytest.raises(Exception, match="invalid k"):
+        x.topk(4)
+    with pytest.raises(TypeError, match="boolean"):
+        x.masked_fill(x, 0)
+    with pytest.raises(ValueError, match="positive"):
+        x.split(0)

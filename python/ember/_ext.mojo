@@ -29,6 +29,8 @@ from ember.tensor import Device, StepGraph, capture, gpu_count
 import ember.autograd as ag
 import ember.ops as ops
 from ember.autograd import Tape, Value
+from ember.autograd.join import _product
+from ember.ops.math_ops import _scalar
 from ember.interop import from_numpy, numpy_view
 from ember.kernels.cpu.parallel import PARALLEL_GRAIN, _POOL_OWNER
 from ember.nn import Conv2d, Linear, Parameter, ParamRef
@@ -77,6 +79,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[set_precision]("set_float32_matmul_precision")
         m.def_function[get_precision]("get_float32_matmul_precision")
         m.def_function[tensor]("tensor")
+        m.def_function[factory]("factory")
         m.def_function[tensor_zeros]("tensor_zeros")
         m.def_function[capture_step]("capture")
         m.def_function[run_on_runtime]("run_on_runtime")
@@ -107,6 +110,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyTensor.storage_offset]("storage_offset")
             .def_method[PyTensor.is_contiguous]("is_contiguous")
             .def_method[PyTensor.reduce]("reduce")
+            .def_method[PyTensor.primitive]("primitive")
             .def_method[PyTensor.binary]("binary")
             .def_method[PyTensor.transform]("transform")
             .def_method[PyTensor.dtype]("dtype")
@@ -198,6 +202,7 @@ def _register_tape[
         .def_method[PyTape[dtype].device]("device")
         .def_method[PyTape[dtype].leaf]("leaf")
         .def_method[PyTape[dtype].param]("param")
+        .def_method[PyTape[dtype].primitive]("primitive")
         .def_method[PyTape[dtype].op1]("op1")
         .def_method[PyTape[dtype].op2]("op2")
         .def_method[PyTape[dtype].linear]("linear")
@@ -550,24 +555,61 @@ def _transform[
 
 
 struct PyTensor(Movable, Writable):
-    """A float32 or int32 tensor on the CPU or a GPU. One of the two fields
-    holds the data; the other is empty."""
+    """A resident tensor with a single active storage field."""
 
     var f: Tensor[F32]
     var i: Tensor[I32]
+    var wide: Optional[Tensor[DType.int64]]
+    var mask: Optional[Tensor[DType.bool]]
     var is_int: Bool
 
-    def __init__(out self, var f: Tensor[F32]) raises:
-        self.f = f^
-        self.i = Tensor[I32]([0])
+    def __init__(out self, var x: Tensor[DType.float32]) raises:
+        self.f = x^
+        self.i = Tensor[DType.int32]([0])
+        self.wide = None
+        self.mask = None
         self.is_int = False
 
-    def __init__(out self, var i: Tensor[I32]) raises:
-        self.f = Tensor[F32]([0])
-        self.i = i^
+    def __init__(out self, var x: Tensor[DType.int32]) raises:
+        self.f = Tensor[DType.float32]([0])
+        self.i = x^
+        self.wide = None
+        self.mask = None
+        self.is_int = True
+
+    def __init__(out self, var x: Tensor[DType.int64]) raises:
+        self.f = Tensor[DType.float32]([0])
+        self.i = Tensor[DType.int32]([0])
+        self.wide = x^
+        self.mask = None
+        self.is_int = True
+
+    def __init__(out self, var x: Tensor[DType.bool]) raises:
+        self.f = Tensor[DType.float32]([0])
+        self.i = Tensor[DType.int32]([0])
+        self.wide = None
+        self.mask = x^
         self.is_int = True
 
     def write_to(self, mut writer: Some[Writer]):
+        if self.wide:
+            writer.write(
+                "Tensor(",
+                self.wide.value().layout,
+                ", int64, ",
+                self.wide.value().device(),
+                ")",
+            )
+            return
+        if self.mask:
+            writer.write(
+                "Tensor(",
+                self.mask.value().layout,
+                ", bool, ",
+                self.mask.value().device(),
+                ")",
+            )
+            return
         if self.is_int:
             writer.write("Tensor(", self.i.layout, ", int32, ", self.i.device())
         else:
@@ -578,6 +620,233 @@ struct PyTensor(Movable, Writable):
 
     def write_repr_to(self, mut writer: Some[Writer]):
         self.write_to(writer)
+
+    @staticmethod
+    def primitive(
+        py_self: PythonObject, op: PythonObject, args: PythonObject
+    ) raises -> PythonObject:
+        var name = String(op)
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if name == "one_hot":
+            return PythonObject(
+                alloc=Self(ops.one_hot(_indices(py_self), Int(py=args[0])))
+            )
+        if s.mask:
+            if name == "float32":
+                return PythonObject(alloc=Self(s.mask[].cast[DType.float32]()))
+            if name == "int32":
+                return PythonObject(alloc=Self(s.mask[].cast[DType.int32]()))
+            if name == "int64":
+                return PythonObject(alloc=Self(s.mask[].cast[DType.int64]()))
+            if name == "select":
+                return PythonObject(
+                    alloc=Self(
+                        ops.select(s.mask[], Int(py=args[0]), Int(py=args[1]))
+                    )
+                )
+            if name == "narrow":
+                return PythonObject(
+                    alloc=Self(
+                        ops.narrow(
+                            s.mask[],
+                            Int(py=args[0]),
+                            Int(py=args[1]),
+                            Int(py=args[2]),
+                        )
+                    )
+                )
+            raise Error("operation requires float32")
+        if s.wide:
+            if name == "float32":
+                return PythonObject(alloc=Self(s.wide[].cast[DType.float32]()))
+            if name == "int32":
+                return PythonObject(alloc=Self(s.wide[].cast[DType.int32]()))
+            if name == "bool":
+                return PythonObject(alloc=Self(s.wide[].cast[DType.bool]()))
+            if name == "select":
+                return PythonObject(
+                    alloc=Self(
+                        ops.select(s.wide[], Int(py=args[0]), Int(py=args[1]))
+                    )
+                )
+            if name == "narrow":
+                return PythonObject(
+                    alloc=Self(
+                        ops.narrow(
+                            s.wide[],
+                            Int(py=args[0]),
+                            Int(py=args[1]),
+                            Int(py=args[2]),
+                        )
+                    )
+                )
+            raise Error("operation requires float32")
+        if s.is_int:
+            if name == "float32":
+                return PythonObject(alloc=Self(s.i.cast[DType.float32]()))
+            if name == "int64":
+                return PythonObject(alloc=Self(s.i.cast[DType.int64]()))
+            if name == "bool":
+                return PythonObject(alloc=Self(s.i.cast[DType.bool]()))
+            if name == "select":
+                return PythonObject(
+                    alloc=Self(
+                        ops.select(s.i, Int(py=args[0]), Int(py=args[1]))
+                    )
+                )
+            if name == "narrow":
+                return PythonObject(
+                    alloc=Self(
+                        ops.narrow(
+                            s.i,
+                            Int(py=args[0]),
+                            Int(py=args[1]),
+                            Int(py=args[2]),
+                        )
+                    )
+                )
+            raise Error("operation requires float32")
+        if not s.is_int:
+            if name == "int32":
+                return PythonObject(alloc=Self(s.f.cast[DType.int32]()))
+            if name == "int64":
+                return PythonObject(alloc=Self(s.f.cast[DType.int64]()))
+            if name == "bool":
+                return PythonObject(alloc=Self(s.f.cast[DType.bool]()))
+            if name == "select":
+                return PythonObject(
+                    alloc=Self(
+                        ops.select(s.f, Int(py=args[0]), Int(py=args[1]))
+                    )
+                )
+            if name == "narrow":
+                return PythonObject(
+                    alloc=Self(
+                        ops.narrow(
+                            s.f,
+                            Int(py=args[0]),
+                            Int(py=args[1]),
+                            Int(py=args[2]),
+                        )
+                    )
+                )
+        ref x = s.f
+        if name == "neg":
+            return PythonObject(alloc=PyTensor(ops.neg(x)))
+        if name == "exp":
+            return PythonObject(alloc=PyTensor(ops.exp(x)))
+        if name == "log":
+            return PythonObject(alloc=PyTensor(ops.log(x)))
+        if name == "abs":
+            return PythonObject(alloc=PyTensor(ops.abs(x)))
+        if name == "sqrt":
+            return PythonObject(alloc=PyTensor(ops.sqrt(x)))
+        if name == "scalar":
+            return PythonObject(alloc=PyTensor(_scalar(x, Float64(py=args[0]))))
+        if name == "clamp":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.clamp(x, Float64(py=args[0]), Float64(py=args[1]))
+                )
+            )
+        if name == "tril":
+            return PythonObject(alloc=PyTensor(ops.tril(x, Int(py=args[0]))))
+        if name == "triu":
+            return PythonObject(alloc=PyTensor(ops.triu(x, Int(py=args[0]))))
+        if name == "gather":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.gather(x, Int(py=args[0]), _indices(args[1]))
+                )
+            )
+        if name == "index_select":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.index_select(x, Int(py=args[0]), _indices(args[1]))
+                )
+            )
+        if name == "matmul":
+            return PythonObject(
+                alloc=PyTensor(
+                    _product(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "lt":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.lt(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "le":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.le(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "gt":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.gt(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "ge":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.ge(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "equal":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.equal(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "not_equal":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.not_equal(x, args[0].downcast_value_ptr[PyTensor]()[].f)
+                )
+            )
+        if name == "where":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.where(
+                        args[0].downcast_value_ptr[PyTensor]()[].mask[].view(),
+                        x,
+                        args[1].downcast_value_ptr[PyTensor]()[].f,
+                    )
+                )
+            )
+        if name == "masked_fill":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.masked_fill(
+                        x,
+                        args[0].downcast_value_ptr[PyTensor]()[].mask[].view(),
+                        Float64(py=args[1]),
+                    )
+                )
+            )
+        if name == "topk":
+            var pair = ops.topk(
+                x, Int(py=args[0]), Int(py=args[1]), Bool(py=args[2])
+            )
+            var out = Python.list()
+            out.append(PythonObject(alloc=PyTensor(pair[0].view())))
+            out.append(PythonObject(alloc=PyTensor(pair[1].view())))
+            return out
+        if name == "sort":
+            var pair = ops.sort(x, Int(py=args[0]), Bool(py=args[1]))
+            var out = Python.list()
+            out.append(PythonObject(alloc=PyTensor(pair[0].view())))
+            out.append(PythonObject(alloc=PyTensor(pair[1].view())))
+            return out
+        if name == "cat":
+            var xs = List[Tensor[F32]]()
+            for i in range(Int(py=args[1])):
+                xs.append(args[0][i].downcast_value_ptr[PyTensor]()[].f.view())
+            return PythonObject(alloc=PyTensor(ops.cat(xs, Int(py=args[2]))))
+        raise Error("unknown primitive ", name)
 
     @staticmethod
     def binary(
@@ -640,6 +909,14 @@ struct PyTensor(Movable, Writable):
         """Transform the tensor while retaining its dtype and device."""
         ref s = py_self.downcast_value_ptr[Self]()[]
         var axes = _ints(dims)
+        if s.wide:
+            return PythonObject(
+                alloc=Self(_transform(s.wide[], String(op), axes))
+            )
+        if s.mask:
+            return PythonObject(
+                alloc=Self(_transform(s.mask[], String(op), axes))
+            )
         if s.is_int:
             return PythonObject(alloc=Self(_transform(s.i, String(op), axes)))
         return PythonObject(alloc=Self(_transform(s.f, String(op), axes)))
@@ -648,6 +925,10 @@ struct PyTensor(Movable, Writable):
     def strides(py_self: PythonObject) raises -> PythonObject:
         """The strides in elements."""
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return _shape(s.wide[].layout.strides)
+        if s.mask:
+            return _shape(s.mask[].layout.strides)
         if s.is_int:
             return _shape(s.i.layout.strides)
         return _shape(s.f.layout.strides)
@@ -656,6 +937,10 @@ struct PyTensor(Movable, Writable):
     def storage_offset(py_self: PythonObject) raises -> PythonObject:
         """The offset in elements."""
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return PythonObject(s.wide[].storage_offset())
+        if s.mask:
+            return PythonObject(s.mask[].storage_offset())
         if s.is_int:
             return PythonObject(s.i.storage_offset())
         return PythonObject(s.f.storage_offset())
@@ -664,6 +949,10 @@ struct PyTensor(Movable, Writable):
     def is_contiguous(py_self: PythonObject) raises -> PythonObject:
         """Whether the tensor is row-major without gaps."""
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return PythonObject(s.wide[].is_contiguous())
+        if s.mask:
+            return PythonObject(s.mask[].is_contiguous())
         if s.is_int:
             return PythonObject(s.i.is_contiguous())
         return PythonObject(s.f.is_contiguous())
@@ -672,6 +961,10 @@ struct PyTensor(Movable, Writable):
     def numpy(py_self: PythonObject) raises -> PythonObject:
         """A copy in a new array; it waits for the GPU."""
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return _to_numpy(s.wide[])
+        if s.mask:
+            return _to_numpy(s.mask[])
         if s.is_int:
             return _to_numpy(s.i)
         return _to_numpy(s.f)
@@ -680,6 +973,14 @@ struct PyTensor(Movable, Writable):
     def item(py_self: PythonObject) raises -> PythonObject:
         """The one element as a Python number; it waits for the GPU."""
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            if s.wide[].size != 1:
+                raise Error("item requires one element")
+            return PythonObject(Int(s.wide[].cpu().load(0)))
+        if s.mask:
+            if s.mask[].size != 1:
+                raise Error("item requires one element")
+            return PythonObject(Bool(s.mask[].cpu().load(0)))
         if s.is_int:
             if s.i.size != 1:
                 raise Error(
@@ -693,6 +994,10 @@ struct PyTensor(Movable, Writable):
     @staticmethod
     def shape(py_self: PythonObject) raises -> PythonObject:
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return _shape(s.wide[].layout.shape)
+        if s.mask:
+            return _shape(s.mask[].layout.shape)
         if s.is_int:
             return _shape(s.i.layout.shape)
         return _shape(s.f.layout.shape)
@@ -700,11 +1005,19 @@ struct PyTensor(Movable, Writable):
     @staticmethod
     def dtype(py_self: PythonObject) raises -> PythonObject:
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return PythonObject("int64")
+        if s.mask:
+            return PythonObject("bool")
         return PythonObject("int32" if s.is_int else "float32")
 
     @staticmethod
     def device(py_self: PythonObject) raises -> PythonObject:
         ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.wide:
+            return PythonObject(String(s.wide[].device()))
+        if s.mask:
+            return PythonObject(String(s.mask[].device()))
         if s.is_int:
             return PythonObject(String(s.i.device()))
         return PythonObject(String(s.f.device()))
@@ -714,6 +1027,10 @@ struct PyTensor(Movable, Writable):
         """This tensor on `device`: a view if it is there, else a copy."""
         ref s = py_self.downcast_value_ptr[Self]()[]
         var d = _device(device)
+        if s.wide:
+            return PythonObject(alloc=PyTensor(s.wide[].to(d)))
+        if s.mask:
+            return PythonObject(alloc=PyTensor(s.mask[].to(d)))
         if s.is_int:
             return PythonObject(alloc=PyTensor(s.i.to(d)))
         return PythonObject(alloc=PyTensor(s.f.to(d)))
@@ -727,12 +1044,22 @@ struct PyTensor(Movable, Writable):
         ref s = py_self.downcast_value_ptr[Self]()[]
         if Bool(py=is_tensor):
             ref o = src.downcast_value_ptr[Self]()[]
-            if o.is_int != s.is_int:
+            if String(Self.dtype(src)) != String(Self.dtype(py_self)):
                 raise Error("Tensor.copy_from: the dtypes differ")
+            if s.wide:
+                s.wide[].copy_from(o.wide[])
+                return PythonObject(None)
+            if s.mask:
+                s.mask[].copy_from(o.mask[])
+                return PythonObject(None)
             if s.is_int:
                 s.i.copy_from(o.i)
             else:
                 s.f.copy_from(o.f)
+        elif s.wide:
+            s.wide[].copy_from(numpy_view[DType.int64](src))
+        elif s.mask:
+            s.mask[].copy_from(numpy_view[DType.bool](src))
         elif s.is_int:
             s.i.copy_from(numpy_view[I32](src))
         else:
@@ -741,9 +1068,16 @@ struct PyTensor(Movable, Writable):
 
 
 def tensor(array: PythonObject, device: PythonObject) raises -> PythonObject:
-    """A tensor on a device with a copy of a C-contiguous float32 or int32
-    array."""
+    """Copy a contiguous array onto the requested device."""
     var d = _device(device)
+    if String(array.dtype) == "int64":
+        return PythonObject(
+            alloc=PyTensor(_owned(numpy_view[DType.int64](array), d))
+        )
+    if String(array.dtype) == "bool":
+        return PythonObject(
+            alloc=PyTensor(_owned(numpy_view[DType.bool](array), d))
+        )
     if String(array.dtype) == "int32":
         return PythonObject(alloc=PyTensor(_owned(numpy_view[I32](array), d)))
     return PythonObject(alloc=PyTensor(_owned(numpy_view[F32](array), d)))
@@ -759,11 +1093,49 @@ def _owned[
     return view.to(device)
 
 
+def factory(
+    op: PythonObject,
+    shape: PythonObject,
+    device: PythonObject,
+    value: PythonObject,
+) raises -> PythonObject:
+    var d = _device(device)
+    var dims = _ints(shape)
+    if String(op) == "rand":
+        return PythonObject(alloc=PyTensor(ops.rand[F32](dims, d)))
+    if String(op) == "randn":
+        return PythonObject(alloc=PyTensor(ops.randn[F32](dims, d)))
+    if String(op) == "arange":
+        return PythonObject(
+            alloc=PyTensor(ops.arange(dims[0], dims[1], dims[2], d))
+        )
+    return PythonObject(
+        alloc=PyTensor(ops.full[F32](dims, Float32(Float64(py=value)), d))
+    )
+
+
+def _indices(obj: PythonObject) raises -> Tensor[DType.int64]:
+    ref s = obj.downcast_value_ptr[PyTensor]()[]
+    if s.wide:
+        return s.wide[].view()
+    if s.is_int and not s.mask:
+        return s.i.cast[DType.int64]()
+    raise Error("expected integer indices")
+
+
 def tensor_zeros(
     shape: PythonObject, dtype: PythonObject, device: PythonObject
 ) raises -> PythonObject:
-    """A zero-filled tensor of dtype "float32" or "int32" on a device."""
+    """Allocate zeros on the requested device."""
     var d = _device(device)
+    if String(dtype) == "int64":
+        return PythonObject(
+            alloc=PyTensor(Tensor[DType.int64].zeros(_ints(shape), d))
+        )
+    if String(dtype) == "bool":
+        return PythonObject(
+            alloc=PyTensor(Tensor[DType.bool].zeros(_ints(shape), d))
+        )
     if String(dtype) == "int32":
         return PythonObject(alloc=PyTensor(Tensor[I32].zeros(_ints(shape), d)))
     return PythonObject(alloc=PyTensor(Tensor[F32].zeros(_ints(shape), d)))
@@ -1129,6 +1501,115 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         return _id(t.param_cast(r, name=String(name)))
 
     @staticmethod
+    def primitive(
+        py_self: PythonObject,
+        ident: PythonObject,
+        op: PythonObject,
+        args: PythonObject,
+    ) raises -> PythonObject:
+        var name = String(op)
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        var x = t._handle(Int(py=ident))
+        if name == "neg":
+            return _id(ag.neg(t, x))
+        if name == "exp":
+            return _id(ag.exp(t, x))
+        if name == "log":
+            return _id(ag.log(t, x))
+        if name == "abs":
+            return _id(ag.abs(t, x))
+        if name == "sqrt":
+            return _id(ag.sqrt(t, x))
+        if name == "scalar":
+            return _id(ag.scalar(t, x, Float64(py=args[0])))
+        if name == "clamp":
+            return _id(ag.clamp(t, x, Float64(py=args[0]), Float64(py=args[1])))
+        if name == "tril":
+            return _id(ag.tril(t, x, Int(py=args[0])))
+        if name == "triu":
+            return _id(ag.triu(t, x, Int(py=args[0])))
+        if name == "gather":
+            return _id(ag.gather(t, x, Int(py=args[0]), _indices(args[1])))
+        if name == "index_select":
+            return _id(
+                ag.index_select(t, x, Int(py=args[0]), _indices(args[1]))
+            )
+        if name == "matmul":
+            return _id(ag.matmul(t, x, t._handle(Int(py=args[0]))))
+        if name == "select":
+            return _id(ag.select(t, x, Int(py=args[0]), Int(py=args[1])))
+        if name == "narrow":
+            return _id(
+                ag.narrow(
+                    t, x, Int(py=args[0]), Int(py=args[1]), Int(py=args[2])
+                )
+            )
+        if name == "lt":
+            return PythonObject(
+                alloc=PyTensor(ops.lt(t[x], t[t._handle(Int(py=args[0]))]))
+            )
+        if name == "le":
+            return PythonObject(
+                alloc=PyTensor(ops.le(t[x], t[t._handle(Int(py=args[0]))]))
+            )
+        if name == "gt":
+            return PythonObject(
+                alloc=PyTensor(ops.gt(t[x], t[t._handle(Int(py=args[0]))]))
+            )
+        if name == "ge":
+            return PythonObject(
+                alloc=PyTensor(ops.ge(t[x], t[t._handle(Int(py=args[0]))]))
+            )
+        if name == "equal":
+            return PythonObject(
+                alloc=PyTensor(ops.equal(t[x], t[t._handle(Int(py=args[0]))]))
+            )
+        if name == "not_equal":
+            return PythonObject(
+                alloc=PyTensor(
+                    ops.not_equal(t[x], t[t._handle(Int(py=args[0]))])
+                )
+            )
+        if name == "where":
+            return _id(
+                ag.where(
+                    t,
+                    args[0].downcast_value_ptr[PyTensor]()[].mask[].view(),
+                    x,
+                    t._handle(Int(py=args[1])),
+                )
+            )
+        if name == "masked_fill":
+            return _id(
+                ag.masked_fill(
+                    t,
+                    x,
+                    args[0].downcast_value_ptr[PyTensor]()[].mask[].view(),
+                    Float64(py=args[1]),
+                )
+            )
+        if name == "topk":
+            var pair = ag.topk(
+                t, x, Int(py=args[0]), Int(py=args[1]), Bool(py=args[2])
+            )
+            var out = Python.list()
+            out.append(_id(pair[0]))
+            out.append(PythonObject(alloc=PyTensor(pair[1].view())))
+            return out
+        if name == "sort":
+            var pair = ag.sort(t, x, Int(py=args[0]), Bool(py=args[1]))
+            var out = Python.list()
+            out.append(_id(pair[0]))
+            out.append(PythonObject(alloc=PyTensor(pair[1].view())))
+            return out
+        if name == "cat":
+            var xs = List[ag.Value]()
+            for i in range(Int(py=args[1])):
+                xs.append(t._handle(Int(py=args[0][i])))
+            return _id(ag.cat(t, xs, Int(py=args[2])))
+        raise Error("unknown primitive ", name)
+
+    @staticmethod
     def op1(
         py_self: PythonObject, op: PythonObject, x: PythonObject
     ) raises -> PythonObject:
@@ -1158,13 +1639,19 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         a: PythonObject,
         b: PythonObject,
     ) raises -> PythonObject:
-        """A two-input operation by name: add, mul, mse."""
+        """Record a binary arithmetic operation or a mean squared loss."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var name = String(op)
         if name == "add":
             return _id(ag.add(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         if name == "mul":
             return _id(ag.mul(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
+        if name == "sub":
+            return _id(ag.sub(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
+        if name == "div":
+            return _id(ag.div(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
+        if name == "pow":
+            return _id(ag.pow(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         if name == "mse":
             return _id(ag.mse(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         raise Error("Tape.op2: unknown operation ", name)
@@ -1338,12 +1825,17 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     def cross_entropy_tensor(
         py_self: PythonObject, logits: PythonObject, labels: PythonObject
     ) raises -> PythonObject:
-        """Cross-entropy of logits [n, classes] and an int32 `Tensor` of n
-        labels on the same device."""
+        """Cross-entropy with int32 or int64 labels on the logits device."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         ref s = labels.downcast_value_ptr[PyTensor]()[]
-        if not s.is_int:
-            raise Error("cross_entropy: the labels must be an int32 tensor")
+        if s.wide:
+            return _id(
+                ag.cross_entropy(t, t._handle(Int(py=logits)), s.wide[].view())
+            )
+        if not s.is_int or s.mask:
+            raise Error(
+                "cross_entropy: the labels must be an int32 or int64 tensor"
+            )
         return _id(ag.cross_entropy(t, t._handle(Int(py=logits)), s.i.view()))
 
     @staticmethod

@@ -31,3 +31,22 @@ from .reduce import (
     stddev,
     argmax,
 )
+from .math_ops import (
+    neg,
+    exp,
+    log,
+    abs,
+    sqrt,
+    lt,
+    le,
+    gt,
+    ge,
+    equal,
+    not_equal,
+    clamp,
+    where,
+    masked_fill,
+)
+from .factory import ones, full, rand, randn, arange, zeros_like
+from .join import narrow, select, cat, stack, split
+from .lookup import gather, index_select, sort, topk, tril, triu, one_hot

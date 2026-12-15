@@ -171,6 +171,7 @@ struct Tape[dtype: DType](Sized):
     """
 
     var _values: List[Tensor[Self.dtype]]
+    var _indices: List[Tensor[DType.int64]]
     var _shapes: List[List[Int]]
     var _devices: List[Device]
     var _grads: List[Tensor[Self.dtype]]
@@ -199,6 +200,7 @@ struct Tape[dtype: DType](Sized):
     def __init__(out self):
         """Create an empty tape."""
         self._values = List[Tensor[Self.dtype]]()
+        self._indices = List[Tensor[DType.int64]]()
         self._shapes = List[List[Int]]()
         self._devices = List[Device]()
         self._grads = List[Tensor[Self.dtype]]()
@@ -1042,6 +1044,7 @@ struct Tape[dtype: DType](Sized):
             if self._uniform[v]:
                 self._write_out(self._handle(v))
         self._finish_casts()
+        self._indices.clear()
 
     def _freeable(self, v: Value) -> Bool:
         return self._is_output[v.id] and not self._retained[v.id]
@@ -1049,6 +1052,7 @@ struct Tape[dtype: DType](Sized):
     def reset(mut self):
         """Remove all values, gradients and nodes, for the next step."""
         self._values.clear()
+        self._indices.clear()
         self._shapes.clear()
         self._devices.clear()
         self._grads.clear()

@@ -1,5 +1,6 @@
 """Mean squared error on the tape."""
 
+import ember._spark as spark
 from ember.autograd.tape import Tape, Value
 from ember.kernels.cpu.reduce import sum_squared_diff
 from ember.ops.reduce import sum as sum_on_device
@@ -36,14 +37,18 @@ def mse[
         raise Error("mse: expected a non-empty prediction")
     p._check_binary(t)
     if p.device().is_gpu():
-        var d = p - t
-        return tape.record(
-            "mse",
-            [prediction, target],
-            sum_on_device(d * d) * Scalar[dtype](1 / Float64(p.size)),
-            _mse_backward[dtype],
-            keeps=[prediction, target],
-        )
+        spark.push[spark.MSE]()
+        try:
+            var d = p - t
+            return tape.record(
+                "mse",
+                [prediction, target],
+                sum_on_device(d * d) * Scalar[dtype](1 / Float64(p.size)),
+                _mse_backward[dtype],
+                keeps=[prediction, target],
+            )
+        finally:
+            spark.pop()
     var total = sum_squared_diff(p.unsafe_ptr(), t.unsafe_ptr(), p.size)
     var loss = Tensor[dtype].scalar(Scalar[dtype](total / Float64(p.size)))
     return tape.record(

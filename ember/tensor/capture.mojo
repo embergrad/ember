@@ -49,6 +49,7 @@ from std.sys import has_accelerator
 
 from max.gpu.host import DeviceGraph, DeviceGraphBuilder
 
+import ember._spark as spark
 from ember.tensor._gpu import (
     GpuMemory,
     _set_recording,
@@ -101,7 +102,11 @@ struct StepGraph(Movable):
         Raises:
             An error if the driver rejects the graph.
         """
-        self._graph.replay()
+        spark.push[spark.GRAPH_REPLAY]()
+        try:
+            self._graph.replay()
+        finally:
+            spark.pop()
 
 
 def capture(device: Device, body: Some[def() raises]) raises -> StepGraph:

@@ -10,6 +10,7 @@ CPU is in `ember.kernels.cpu`; on the GPU, the tiled kernel of
 from std.sys import has_accelerator, simd_width_of, size_of
 from std.utils.numerics import get_accum_type
 
+import ember._spark as spark
 from ember.tensor import Tensor
 from ember.tensor._gpu import gpu_context
 import ember.kernels.gpu.gemm as gpu_gemm
@@ -185,10 +186,18 @@ def matmul_into[
     _check_destination(c, a, b)
     c._mark_write()
     if c._on_gpu():
-        if accumulate:
-            _gpu_product[False, False, True](c, a, b, m, n, k, "matmul_into")
-        else:
-            _gpu_product[False, False, False](c, a, b, m, n, k, "matmul_into")
+        spark.push[spark.MATMUL_INTO]()
+        try:
+            if accumulate:
+                _gpu_product[False, False, True](
+                    c, a, b, m, n, k, "matmul_into"
+                )
+            else:
+                _gpu_product[False, False, False](
+                    c, a, b, m, n, k, "matmul_into"
+                )
+        finally:
+            spark.pop()
         return
     if accumulate:
         gemm[_SIZE_HINT, _SIZE_HINT, _SIZE_HINT, accumulate=True](c, a, b)

@@ -1,0 +1,28 @@
+"""Optional Spark operation ranges. Enable with -D EMBER_SPARK=1 and link libspark."""
+
+from std.ffi import external_call
+from std.sys.defines import get_defined_int
+
+comptime ENABLED = get_defined_int["EMBER_SPARK", 0]() == 1
+
+# Stable operation IDs shared with the Spark collector.
+comptime MATMUL_INTO = 1
+comptime RELU_INPLACE = 2
+comptime GRAPH_REPLAY = 3
+comptime BACKWARD = 5
+comptime MSE = 6
+comptime SGD_STEP = 7
+
+
+@always_inline
+def push[operation: Int]() raises:
+    comptime if ENABLED:
+        if external_call["spark_push", Int32](UInt64(operation)) != 0:
+            raise Error("Spark could not start operation ", operation)
+
+
+@always_inline
+def pop() raises:
+    comptime if ENABLED:
+        if external_call["spark_pop", Int32]() != 0:
+            raise Error("Spark could not finish operation")

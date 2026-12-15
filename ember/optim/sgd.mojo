@@ -3,6 +3,7 @@
 from std.math import isinf
 from std.sys import has_accelerator
 
+import ember._spark as spark
 from ember.kernels.cpu.elementwise import axpy
 from ember.kernels.cpu.optim import sgd_master
 import ember.kernels.gpu.train as gpu_train
@@ -80,6 +81,14 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             If a kernel cannot be launched for a parameter on the GPU.
         """
+        spark.push[spark.SGD_STEP]()
+        try:
+            self._step()
+        finally:
+            spark.pop()
+
+    @always_inline
+    def _step(mut self) raises:
         comptime if Self.dtype != Self.state_dtype:
             self._step_master()
         else:

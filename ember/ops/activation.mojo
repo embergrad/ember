@@ -5,6 +5,7 @@ the output tensor and run a formula over every element, on the device of
 the input: the CPU, or a GPU.
 """
 
+import ember._spark as spark
 from ember.tensor import Tensor
 from ember.kernels.cpu import activation
 
@@ -39,7 +40,11 @@ def relu_[dtype: DType](mut x: Tensor[dtype]) raises:
     Raises:
         An error for a non-contiguous input or a failed device operation.
     """
-    x._map_inplace[activation.relu[dtype, ...]]()
+    spark.push[spark.RELU_INPLACE]()
+    try:
+        x._map_inplace[activation.relu[dtype, ...]]()
+    finally:
+        spark.pop()
 
 
 def relu_backward[

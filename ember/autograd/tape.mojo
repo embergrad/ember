@@ -11,6 +11,7 @@ from std.ffi import _Global
 from std.memory import unsafe_memcpy
 from std.sys import size_of
 
+import ember._spark as spark
 from ember.kernels.cpu.elementwise import add, binary, binary_inplace
 from ember.nn.param import ParamRef
 from ember.tensor import Device, Tensor, TensorLayout
@@ -974,12 +975,16 @@ struct Tape[dtype: DType](Sized):
                 "Tape.backward: the loss must have one element, not ",
                 self._values[loss.id].size,
             )
-        var seed = Tensor[Self.dtype].uninitialized(
-            self._values[loss.id].layout.shape, self._devices[loss.id]
-        )
-        seed.fill(1)
-        # `host_grad` answers 1 for the loss without a read from the GPU.
-        self._backward(loss, seed^, True)
+        spark.push[spark.BACKWARD]()
+        try:
+            var seed = Tensor[Self.dtype].uninitialized(
+                self._values[loss.id].layout.shape, self._devices[loss.id]
+            )
+            seed.fill(1)
+            # `host_grad` answers 1 for the loss without a read from the GPU.
+            self._backward(loss, seed^, True)
+        finally:
+            spark.pop()
 
     def backward(mut self, output: Value, var seed: Tensor[Self.dtype]) raises:
         """Run the backward pass from an output with a given gradient.
@@ -992,7 +997,11 @@ struct Tape[dtype: DType](Sized):
             An error if the output needs no gradient, if the shapes differ,
             or if the backward pass already ran.
         """
-        self._backward(output, seed^, False)
+        spark.push[spark.BACKWARD]()
+        try:
+            self._backward(output, seed^, False)
+        finally:
+            spark.pop()
 
     def _backward(
         mut self, output: Value, var seed: Tensor[Self.dtype], unit: Bool

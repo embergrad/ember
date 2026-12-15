@@ -1,5 +1,6 @@
 """Elementwise math and mask operations."""
 import std.math as math
+from ember.kernels.cpu import activation
 from ember.tensor import Tensor
 from ember.tensor._shape import _broadcast_shape
 from ember.ops.map import map
@@ -17,9 +18,9 @@ def _unary[d: DType, op: Int, w: Int](x: SIMD[d, w]) -> SIMD[d, w]:
     comptime if op == 0:
         return -x
     elif op == 1 and d.is_floating_point():
-        return math.exp(x)
+        return activation.exponential(x)
     elif op == 2 and d.is_floating_point():
-        return math.log(x)
+        return activation.log(x)
     elif op == 3:
         return math.abs(x)
     else:
@@ -54,7 +55,8 @@ def _cmp[d: DType, op: Int, w: Int](a: SIMD[d, w], b: SIMD[d, w]) -> SIMD[d, w]:
     elif op == 4:
         return a.eq(b).select(SIMD[d, w](1), SIMD[d, w](0))
     else:
-        return a.ne(b).select(SIMD[d, w](1), SIMD[d, w](0))
+        # SIMD.ne is ordered. Inequality must also hold for unordered pairs.
+        return a.eq(b).select(SIMD[d, w](0), SIMD[d, w](1))
 
 
 def neg[dtype: DType, //](x: Tensor[dtype]) raises -> Tensor[dtype]:

@@ -11,7 +11,8 @@ The launch functions queue the kernel on the context's stream and return
 without waiting.
 """
 
-from std.math import ceildiv, exp, log, sqrt
+from std.math import ceildiv, sqrt
+from ember.kernels.cpu.activation import exponential, log
 
 from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.host import DeviceContext
@@ -443,22 +444,39 @@ def _cross_entropy_kernel[
         row_max = max(row_max, Float32(x.unsafe_load(j)))
     comptime for e in range(5):
         row_max = max(row_max, shuffle_xor(row_max, UInt32(1 << e)))
-    var denom = Float32(0)
+    # Keep a winning target's unit contribution separate. Otherwise a
+    # small tail disappears when added to one, erasing loss and gradient.
+    var valid = label >= 0 and label < n
+    var offset = Float32(x.unsafe_load(label)) - row_max if valid else Float32(
+        0
+    )
+    var winner = valid and offset == 0
+    var tail = Float32(0)
     for j in range(lane, n, 32):
-        denom += exp(Float32(x.unsafe_load(j)) - row_max)
+        var term = exponential[DType.float32, 1](
+            Float32(x.unsafe_load(j)) - row_max
+        )
+        tail += Float32(0) if winner and j == label else term
     comptime for e in range(5):
-        denom += shuffle_xor(denom, UInt32(1 << e))
+        tail += shuffle_xor(tail, UInt32(1 << e))
+    var denom = tail + 1 if winner else tail
     var inv_rows = 1 / Float32(rows)
     # grad = (softmax - one_hot) / rows
     for j in range(lane, n, 32):
-        var p = exp(Float32(x.unsafe_load(j)) - row_max) / denom
+        var p = (
+            exponential[DType.float32, 1](Float32(x.unsafe_load(j)) - row_max)
+            / denom
+        )
         if j == label:
-            p -= 1
+            p = -tail / denom if winner else p - 1
         g.unsafe_store(j, Scalar[dtype](p * inv_rows))
     if lane == 0:
         var loss = Float32.MAX * 2  # inf for a label out of range
-        if label >= 0 and label < n:
-            loss = log(denom) - (Float32(x.unsafe_load(label)) - row_max)
+        if valid:
+            loss = log[DType.float32, 1](denom) - offset
+            if winner and tail < 1:
+                # Correct log(1 + tail) for rounding in the addition.
+                loss = tail if denom == 1 else loss * (tail / (denom - 1))
         row_loss.unsafe_store(r, Scalar[dtype](loss * inv_rows))
 
 

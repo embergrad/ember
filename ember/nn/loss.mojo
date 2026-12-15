@@ -1,7 +1,7 @@
 """Loss functions that return the loss and its gradient.
 """
 
-from std.math import exp, log
+from ember.kernels.cpu.activation import exponential, log
 from std.sys import has_accelerator
 
 import ember.kernels.gpu.train as gpu_train
@@ -65,18 +65,30 @@ def cross_entropy[
         var row_max = Float64(x.unsafe_load(0))
         for j in range(1, cols):
             row_max = max(row_max, Float64(x.unsafe_load(j)))
-        var denom = 0.0
+        var tail = Float64(0)
+        var target = Float64(0)
         for j in range(cols):
-            var e = exp(Float64(x.unsafe_load(j)) - row_max)
+            var e = exponential[DType.float64, 1](
+                Float64(x.unsafe_load(j)) - row_max
+            )
             g.unsafe_store(j, Scalar[dtype](e))
-            denom += e
-        total += log(denom) - (Float64(x.unsafe_load(label)) - row_max)
+            if j == label:
+                target = e
+            else:
+                tail += e
+        var denom = target + tail
+        var offset = Float64(x.unsafe_load(label)) - row_max
+        var loss = log[DType.float64, 1](denom) - offset
+        if offset == 0 and tail < 1:
+            # Recover the relative error in the rounded sum 1 + tail.
+            loss = tail if denom == 1 else loss * (tail / (denom - 1))
+        total += loss
 
         # grad = (softmax - one_hot) / batch
         for j in range(cols):
             var p = Float64(g.unsafe_load(j)) / denom
             if j == label:
-                p -= 1.0
+                p = -tail / denom
             g.unsafe_store(j, Scalar[dtype](p * inv_rows))
     return total * inv_rows, grad^
 

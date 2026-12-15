@@ -485,7 +485,7 @@ def _diff(n: tuple, wrt: tuple, memo: dict) -> tuple:
 
 _INFIX = {"add": "+", "sub": "-", "mul": "*", "div": "/", "and": "&", "or": "|"}
 _CALLS = {
-    "exp": "exp",
+    "exp": "activation.exponential",
     "log": "activation.log",
     "log1p": "log1p",
     "sqrt": "sqrt",
@@ -531,6 +531,9 @@ def _body(root: tuple) -> list[str]:
             text = f"~{a[0]}"
         elif op == "where":
             text = f"{a[0]}.select({a[1]}, {a[2]})"
+        elif op == "ne":
+            # SIMD.ne is ordered. Match eager inequality for NaN operands.
+            text = f"~{a[0]}.eq({a[1]})"
         else:  # comparisons
             text = f"{a[0]}.{op}({a[1]})"
         name = f"t{len(names)}"
@@ -541,6 +544,12 @@ def _body(root: tuple) -> list[str]:
     result = emit(root)
     lines.append(f"    return {result}")
     return lines
+
+
+def _contains_exp(n: tuple) -> bool:
+    return n[0] == "exp" or any(
+        _contains_exp(arg) for arg in n[1:] if isinstance(arg, tuple)
+    )
 
 
 def _formula(name: str, params: list[str], root: tuple, bf16: bool) -> str:
@@ -558,10 +567,14 @@ def _formula(name: str, params: list[str], root: tuple, bf16: bool) -> str:
     if bf16:
         narrow = ", ".join(f"{p}: SIMD[D, w]" for p in params)
         casts = ", ".join(f"{p}.cast[F32]()" for p in params)
+        value = f"{name}_f32[w]({casts})"
+        result = (
+            f"_narrow_exp({value})" if _contains_exp(root) else f"{value}.cast[D]()"
+        )
         out += [
             "@always_inline",
             f"def {name}[w: Int]({narrow}) -> SIMD[D, w]:",
-            f"    return {name}_f32[w]({casts}).cast[D]()",
+            f"    return {result}",
             "",
             "",
         ]
@@ -569,7 +582,7 @@ def _formula(name: str, params: list[str], root: tuple, bf16: bool) -> str:
 
 
 _HEADER = """# Written by ember.compile. Do not edit: it is rebuilt from the Python function.
-from std.math import exp, log1p, sqrt
+from std.math import log1p, sqrt
 from std.os import abort
 from std.python import PythonObject
 from std.python.bindings import PythonModuleBuilder
@@ -594,6 +607,27 @@ from ember.ops.map import (
 from ember.tensor import Tensor
 
 comptime F32 = DType.float32
+"""
+
+_BF16_EXP = """
+from std.memory import bitcast
+from std.sys.info import is_gpu
+
+
+@always_inline
+def _narrow_exp[w: Int](y: SIMD[F32, w]) -> SIMD[DType.bfloat16, w]:
+    # Keep formula intermediates in float32. At the final cast, x86 may
+    # flush subnormals, including small negative derivatives, to zero.
+    var narrowed = y.cast[DType.bfloat16]()
+    comptime if is_gpu():
+        return narrowed
+    else:
+        var bits = bitcast[DType.uint32, w](y)
+        var sub = (bits & 0x7F800000).eq(SIMD[DType.uint32, w](0))
+        var rounded = ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).cast[DType.uint16]()
+        return sub.select(bitcast[DType.bfloat16, w](rounded), narrowed)
+
+
 """
 
 
@@ -653,7 +687,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
     args = ", ".join(params)
     dtype = "bfloat16" if bf16 else "float32"
     out = [
-        _HEADER + f"comptime D = DType.{dtype}\n\n\n",
+        _HEADER + f"comptime D = DType.{dtype}\n\n\n" + (_BF16_EXP if bf16 else ""),
         _formula("_f", params, root, bf16),
     ]
     # The gradient of the output is the last value of each backward formula:

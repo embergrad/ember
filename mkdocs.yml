@@ -113,6 +113,7 @@ nav:
           - Training: performance/gpu-training.md
           - Optimization notes: performance/gpu-dead-ends.md
   - Roadmap: roadmap.md
+  - Mojo limitations: mojo-limitations.md
   - Contributing: contributing.md
   - Bibliography: bibliography.md
   - Changelog: changelog.md

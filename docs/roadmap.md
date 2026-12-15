@@ -20,6 +20,7 @@ Version 1.0 promises three things:
 | 0.4.3 | Autograd reliability |
 | 0.4.4 | Reductions and broadcasting |
 | 0.4.5 | Mathematical primitives |
+| 0.4.6 | Numerical correctness |
 | 0.5.0 | Stable training core |
 | 0.6 | Optimizers, losses and schedules |
 | 0.7 | Convolutional layers and ResNet |
@@ -125,6 +126,20 @@ established the storage rules used by the autograd work below.
   matrix multiplication with gradients for both operands.
 - Extend lookups and masks with `masked_fill`, `tril`, `triu`, `gather`, `index_select`,
   `one_hot`, `topk` and `sort`.
+
+### 0.4.6 — Numerical correctness
+
+1. Correct `exp` at infinities, NaNs, overflow and underflow, `log` near one,
+   and comparisons with NaNs on CPU and GPU.
+2. Check GPU cross-entropy against a higher-precision reference for confident
+   predictions and large logits. Check both the loss and its gradient.
+3. Add targeted boundary and special-value regressions for both APIs.
+4. Share validated math implementations across operations while preserving
+   the official Mojo 1.2.0 build. Keep performance claims for measured releases.
+
+In parallel, track [Mojo limitations](mojo-limitations.md). Reproduce issues on
+stable and upstream before preparing patches. An experimental toolchain is
+optional. The stable training core must work on the official distribution.
 
 ### 0.5.0 — Stable training core
 

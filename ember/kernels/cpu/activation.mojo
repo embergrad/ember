@@ -7,7 +7,6 @@ runs them.
 """
 
 import std.math as math
-from std.math import exp
 from std.memory import bitcast
 from std.sys.info import is_gpu
 
@@ -69,19 +68,19 @@ def sigmoid[d: DType, w: Int](x: SIMD[d, w]) -> SIMD[d, w]:
     comptime if d == DType.float64:
         # The library's float64 exp is 43,000 ulp off at -11, more beyond.
         var v = x.cast[DType.float64]()
-        return _keep_nan(v, 1 / (1 + _exp64(-v))).cast[d]()
+        return _keep_nan(v, 1 / (1 + _exp64[False](-v))).cast[d]()
     else:
         var v = x.cast[DType.float32]()
         comptime if d == DType.float32:
             # The library's exp is 12 ulp off at -11 on the GPU and 60 at
             # -84. On the CPU it is within 5 and 4% faster than `_exp32`.
             comptime if is_gpu():
-                return _keep_nan(v, 1 / (1 + _exp32(-v))).cast[d]()
+                return _keep_nan(v, 1 / (1 + _exp32[False](-v))).cast[d]()
             else:
-                return _keep_nan(v, 1 / (1 + exp(-v))).cast[d]()
+                return _keep_nan(v, 1 / (1 + math.exp(-v))).cast[d]()
         else:
             # 16-bit types: the library's errors round away.
-            return _keep_nan(v, 1 / (1 + exp(-v))).cast[d]()
+            return _keep_nan(v, 1 / (1 + math.exp(-v))).cast[d]()
 
 
 @always_inline
@@ -93,17 +92,49 @@ def _keep_nan[d: DType, w: Int](x: SIMD[d, w], y: SIMD[d, w]) -> SIMD[d, w]:
 
 
 @always_inline
-def _exp32[w: Int](z0: SIMD[DType.float32, w]) -> SIMD[DType.float32, w]:
-    """exp(z) in float32 for sigmoid: 2^k exp(r) with z = k ln(2) + r and
+def exponential[d: DType, w: Int](x: SIMD[d, w]) -> SIMD[d, w]:
+    """Compute exp across the full floating-point range.
+
+    Parameters:
+        d: Floating-point type.
+        w: Number of lanes.
+
+    Args:
+        x: Exponents.
+
+    Returns:
+        The exponential, preserving NaN and rounding overflow to infinity.
+    """
+    comptime assert d.is_floating_point(), "needs a float type"
+    comptime if d == DType.float64:
+        return _exp64[True](x.cast[DType.float64]()).cast[d]()
+    elif d == DType.bfloat16 and not is_gpu():
+        # Native BF16 conversion can flush subnormals on x86. Round the
+        # positive result to nearest even in bits and preserve input NaNs.
+        var y = _exp32[True](x.cast[DType.float32]())
+        var bits = bitcast[DType.uint32, w](y)
+        var rounded = (bits + 0x7FFF + ((bits >> 16) & 1)) >> 16
+        return _keep_nan(x, bitcast[d, w](rounded.cast[DType.uint16]()))
+    else:
+        return _exp32[True](x.cast[DType.float32]()).cast[d]()
+
+
+@always_inline
+def _exp32[
+    full_range: Bool, w: Int
+](z0: SIMD[DType.float32, w]) -> SIMD[DType.float32, w]:
+    """exp(z) in float32: 2^k exp(r) with z = k ln(2) + r and
     exp(r) from the polynomial of Cephes' expf. ln(2) is in two parts, the
     first with 9 bits, so that k times it is exact: with one part the
     error grows with |k|.
 
-    z is held between -87.3 (2^-126, the smallest scale) and 89, where k is
-    128 and the scale's bits are those of infinity. A NaN becomes 89: the
+    The sigmoid specialization holds z between -87.3 (2^-126, the smallest scale) and 89, where k is
+    128 and the scale's bits are those of infinity. The
     cast of a NaN to an integer is undefined."""
     comptime T = SIMD[DType.float32, w]
-    var z = z0.gt(T(-87.3)).select(z0, T(-87.3))
+    # Bound the integer conversion even for NaNs and infinities.
+    comptime low = -104.0 if full_range else -87.3
+    var z = z0.gt(T(low)).select(z0, T(low))
     z = z.lt(T(89)).select(z, T(89))
     var k = math.floor(z.fma(T(1.44269504088896341), T(0.5)))
     var r = k.fma(T(-0.693359375), z)
@@ -115,15 +146,30 @@ def _exp32[w: Int](z0: SIMD[DType.float32, w]) -> SIMD[DType.float32, w]:
     p = p.fma(r, 1.6666665459e-1)
     p = p.fma(r, 5.0000001201e-1)
     var e = p.fma(r * r, r) + 1
-    return e * bitcast[DType.float32, w]((k.cast[DType.int32]() + 127) << 23)
+    comptime if full_range:
+        # Keep both factors normal. Only the final product may overflow
+        # or round into the subnormal range.
+        var power = k.cast[DType.int32]()
+        var half = power >> 1
+        var a = bitcast[DType.float32, w]((half + 127) << 23)
+        var b = bitcast[DType.float32, w]((power - half + 127) << 23)
+        return _keep_nan(z0, (e * a) * b)
+    else:
+        return e * bitcast[DType.float32, w](
+            (k.cast[DType.int32]() + 127) << 23
+        )
 
 
 @always_inline
-def _exp64[w: Int](z0: SIMD[DType.float64, w]) -> SIMD[DType.float64, w]:
-    """exp(z) in float64 for sigmoid, as `_exp32`: the Taylor series to
-    degree 13 for exp(r), z held between -708.3 and 710."""
+def _exp64[
+    full_range: Bool, w: Int
+](z0: SIMD[DType.float64, w]) -> SIMD[DType.float64, w]:
+    """exp(z) in float64, as `_exp32`: the Taylor series to
+    degree 13 for exp(r), with a narrower range for sigmoid."""
     comptime T = SIMD[DType.float64, w]
-    var z = z0.gt(T(-708.3)).select(z0, T(-708.3))
+    # Bound the integer conversion even for NaNs and infinities.
+    comptime low = -746.0 if full_range else -708.3
+    var z = z0.gt(T(low)).select(z0, T(low))
     z = z.lt(T(710)).select(z, T(710))
     var k = math.floor(z.fma(T(1.4426950408889634), T(0.5)))
     var r = k.fma(T(-6.93147180369123816490e-01), z)
@@ -142,7 +188,18 @@ def _exp64[w: Int](z0: SIMD[DType.float64, w]) -> SIMD[DType.float64, w]:
     e = e.fma(r, 0.5)
     e = e.fma(r, 1.0)
     e = e.fma(r, 1.0)
-    return e * bitcast[DType.float64, w]((k.cast[DType.int64]() + 1023) << 52)
+    comptime if full_range:
+        # Keep both factors normal. Only the final product may overflow
+        # or round into the subnormal range.
+        var power = k.cast[DType.int64]()
+        var half = power >> 1
+        var a = bitcast[DType.float64, w]((half + 1023) << 52)
+        var b = bitcast[DType.float64, w]((power - half + 1023) << 52)
+        return _keep_nan(z0, (e * a) * b)
+    else:
+        return e * bitcast[DType.float64, w](
+            (k.cast[DType.int64]() + 1023) << 52
+        )
 
 
 @always_inline

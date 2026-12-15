@@ -2,6 +2,10 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.4.6](https://github.com/nico-byte/ember/releases/tag/v0.4.6) - 2026-12-15
+
+- Fix exponential and logarithm accuracy, NaN comparisons and cross-entropy gradients on CPU and GPU ([1b1b9bb](https://github.com/nico-byte/ember/commit/1b1b9bbe2ae3e3d69f7f0d7686124bd72fd07b28))
+
 ## [0.4.5](https://github.com/nico-byte/ember/releases/tag/v0.4.5) - 2026-12-15
 
 - Add differentiable math, batched matmul, indexing, masks and ordered selections to Mojo and Python ([2fc4c49](https://github.com/nico-byte/ember/commit/2fc4c494b4898673ca7204cd7c7cc947134205ee))

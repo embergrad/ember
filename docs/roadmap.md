@@ -1,6 +1,7 @@
 # Roadmap
 
-See the [road to version 1.0](#road-to-10), [scope](#not-planned) and [known limits](#known-limits).
+See the [road to version 1.0](#road-to-10), [OI-20 and Spark](#oi-20-and-spark),
+[scope](#not-planned) and [known limits](#known-limits).
 
 ## Road to 1.0
 
@@ -33,6 +34,41 @@ During development and for patch releases, run targeted regression tests
 for the affected operations. Schedule the [full benchmark suite](performance/gpu-playbook.md)
 for minor releases such as 0.5.0. Keep published results tied to the
 release that was measured.
+
+### OI-20 and Spark
+
+This experiment runs alongside the release milestones. It has no bearing on
+release readiness. Use only the OI-20 subset of Open Images. Inspect annotations
+first and fetch only the source images selected for the subset. Never download
+the full image collection.
+
+OI-20 contains single-object crops from 20 classes, with 50,000 training,
+5,000 validation and 5,000 test examples at 128 × 128 RGB. OI-Small uses
+5,000 training and 500 validation examples from the corresponding OI-20
+splits. Use the same crops at 64 × 64 for quick checks and at 128 × 128
+for the runtime estimate. Keep the test split out of calibration.
+
+| Phase | Work and verification |
+| ----- | --------------------- |
+| 1 | Inspect the annotations and generate a deterministic manifest of classes, splits, image IDs and crop boxes. Keep each source image in one split. |
+| 2 | Pack the crops into binary shards. Check that the batch loader reproduces the manifest's labels and split counts. |
+| 3 | Implement an RGB CNN and its Ember training loop with mixed BF16 precision, batches of 128, SGD and cross-entropy. |
+| 4 | Save and restore training state. Compare resumed steps with uninterrupted training on the same batches. |
+| 5 | Extend the optional Spark tracing in Ember to convolution and pooling. Check that GPU work is attributed to the right steps and operations. |
+| 6 | Use the Spark 0.1 local dashboard to inspect training metrics, throughput and GPU telemetry. |
+| 7 | Check correctness on OI-Small at 64 × 64. Measure throughput again on the same samples at 128 × 128 and present an OI-20 runtime estimate for review. |
+| 8 | Only after reviewing the estimate, run 25 sustained epochs on OI-20. Record training time, validation metrics and final test results. |
+| 9 | Compare with PyTorch eager and compiled runs using the same model, splits, inputs, precision, optimizer, partial-batch learning rate and timing boundaries. |
+
+**Phase 7 complete. Pause for review before phase 8.** The pilot shards, RGB
+CNN, exact resume check, Spark operation traces and local dashboard are in
+place. The [OI-Small pilot](https://github.com/nico-byte/ember/blob/master/experiments/openimages/TRAINING.md#pilot-results)
+reached 18.8% validation accuracy after five epochs at 128 × 128. On the RTX
+5060 Ti the pilot projects about 93 seconds for 25 OI-20 epochs including
+startup, loading prepared shards, validation and checkpointing. Downloading
+and preparing data takes additional time. Review both costs before expanding
+the subset or starting training. The full run, held-out evaluation and
+matched PyTorch comparisons remain pending.
 
 ### 0.4.0 — Safety and error handling
 

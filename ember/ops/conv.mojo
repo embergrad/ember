@@ -24,7 +24,7 @@ from std.sys import (
 )
 from std.utils.numerics import get_accum_type
 
-
+import ember._spark as spark
 from ember.kernels.cpu.conv import (
     ConvGeometry,
     col2im_add,
@@ -219,7 +219,11 @@ def _conv2d[
 ) raises -> Tensor[dtype]:
     var g = conv_geometry(x, weight, stride, padding)
     if x._on_gpu() or weight._on_gpu() or (has_bias and bias._on_gpu()):
-        return _conv2d_gpu(x, weight, bias, has_bias, g)
+        spark.push[spark.CONV2D]()
+        try:
+            return _conv2d_gpu(x, weight, bias, has_bias, g)
+        finally:
+            spark.pop()
     comptime if dtype.is_half_float():
         # In float32, rounded once: in bfloat16 the bias would be added to
         # a rounded product, and the gradients add many rounded parts.
@@ -638,16 +642,20 @@ def _conv2d_grads[
     ):
         raise Error("conv2d: the weight ", weight.layout, " does not fit ", g)
     if dy._on_gpu():
-        return _conv2d_grads_gpu(
-            dy,
-            x,
-            weight,
-            g,
-            input_grad=input_grad,
-            dw=dw,
-            db=db,
-            accumulate=accumulate,
-        )
+        spark.push[spark.CONV2D_BACKWARD]()
+        try:
+            return _conv2d_grads_gpu(
+                dy,
+                x,
+                weight,
+                g,
+                input_grad=input_grad,
+                dw=dw,
+                db=db,
+                accumulate=accumulate,
+            )
+        finally:
+            spark.pop()
     comptime if dtype.is_half_float():
         # In float32, rounded once. In bfloat16 the sums of the tasks and
         # of their steps were rounded at every add, and a bias gradient of
@@ -994,9 +1002,13 @@ def max_pool2d[
         max_pool(y.unsafe_ptr(), x.unsafe_ptr(), g)
         return y^
     comptime if has_accelerator():
-        gpu_pool.max_pool(
-            gpu_context(device), y._gpu_ptr(), x._gpu_ptr(), _pool_shape(g)
-        )
+        spark.push[spark.MAX_POOL2D]()
+        try:
+            gpu_pool.max_pool(
+                gpu_context(device), y._gpu_ptr(), x._gpu_ptr(), _pool_shape(g)
+            )
+        finally:
+            spark.pop()
     return y^
 
 
@@ -1046,13 +1058,17 @@ def max_pool2d_backward[
         max_pool_backward(dx.unsafe_ptr(), x.unsafe_ptr(), dy.unsafe_ptr(), g)
         return dx^
     comptime if has_accelerator():
-        gpu_pool.max_pool_backward(
-            gpu_context(device),
-            dx._gpu_ptr(),
-            x._gpu_ptr(),
-            dy._gpu_ptr(),
-            _pool_shape(g),
-        )
+        spark.push[spark.MAX_POOL2D_BACKWARD]()
+        try:
+            gpu_pool.max_pool_backward(
+                gpu_context(device),
+                dx._gpu_ptr(),
+                x._gpu_ptr(),
+                dy._gpu_ptr(),
+                _pool_shape(g),
+            )
+        finally:
+            spark.pop()
     return dx^
 
 

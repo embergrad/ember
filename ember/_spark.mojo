@@ -12,6 +12,10 @@ comptime GRAPH_REPLAY = 3
 comptime BACKWARD = 5
 comptime MSE = 6
 comptime SGD_STEP = 7
+comptime CONV2D = 8
+comptime CONV2D_BACKWARD = 9
+comptime MAX_POOL2D = 10
+comptime MAX_POOL2D_BACKWARD = 11
 
 
 @always_inline

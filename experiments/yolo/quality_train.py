@@ -220,6 +220,7 @@ def held_out(checkpoint, folder, with_telemetry=False):
             "run",
             run_id=folder.name,
             config=cfg,
+            loader=loader_info(ds),
             checkpoint_sha256=info["sha256"],
             restored_map50=restored["map50"],
         )
@@ -233,6 +234,10 @@ def held_out(checkpoint, folder, with_telemetry=False):
             **metrics,
         )
     print(metrics)
+
+
+def loader_info(ds):
+    return getattr(ds, "loader_info", dict(backend="numpy", workers=1))
 
 
 def main(a):
@@ -361,6 +366,7 @@ def main(a):
                 "run",
                 run_id=folder.name,
                 config=final_cfg,
+                loader=loader_info(train),
                 epochs=a.epochs,
                 interval=a.interval,
                 startup_s=time.perf_counter() - start,

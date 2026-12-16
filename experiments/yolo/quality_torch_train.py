@@ -101,6 +101,7 @@ def main(args):
             "run",
             run_id=folder.name,
             config=cfg,
+            loader=train.loader_info,
             epochs=epoch_count,
             interval=interval,
             startup_s=time.perf_counter() - start,

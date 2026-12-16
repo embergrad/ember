@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -201,6 +202,8 @@ def sparse(boxes, size, multiscale, flip, assignment=False):
 
 
 class Dataset:
+    _loader = None
+
     def __init__(
         self,
         split,
@@ -277,6 +280,12 @@ class Dataset:
             self._targets.append(sparse(boxes, size, multiscale, True, assignment))
         self.positives = len(self._targets[0][0])
         self._epoch = None
+        self.loader_info = dict(backend="numpy", workers=1)
+        if "OI_LOADER_LIB" in os.environ:
+            from quality_loader import Loader
+
+            self._loader = Loader(os.environ["OI_LOADER_LIB"], boxes)
+            self.loader_info = self._loader.info
         fingerprint = dict(
             version=2,
             split=split,
@@ -292,6 +301,11 @@ class Dataset:
 
     def __len__(self):
         return len(self.ids)
+
+    def close(self):
+        """Release optional worker threads after the last batch."""
+        if self._loader is not None:
+            self._loader.close()
 
     def fill(self, indices, x, y, weights, epoch=0):
         indices = np.asarray(indices)
@@ -315,6 +329,8 @@ class Dataset:
         ):
             raise ValueError("Expected contiguous float32 batch buffers")
         flip = np.zeros(n, dtype=bool)
+        if self._loader is not None:
+            indices = np.require(indices, dtype=np.int64, requirements=["C", "A"])
         targets = self._targets
         rows_in_cache = indices
         if self.augment and epoch > 0:
@@ -332,6 +348,17 @@ class Dataset:
             random = self._random[indices]
             flip = random[:, 0] < 0.5
             gain = (0.8 + 0.4 * random[:, 1]).reshape(n, 1, 1, 1)
+            if self._loader is not None:
+                return self._loader.fill(
+                    self,
+                    indices,
+                    x,
+                    y,
+                    weights,
+                    flip,
+                    gain.reshape(n) * (1 / 255),
+                    self._windows[indices] if self.geometric else None,
+                )
             if self.geometric:
                 raw = np.empty(x.shape, dtype=np.uint8)
                 boxes = []
@@ -354,6 +381,10 @@ class Dataset:
             np.multiply(raw, gain * (1 / 255), out=x)
             np.minimum(x, 1, out=x)
         else:
+            if self._loader is not None:
+                return self._loader.fill(
+                    self, indices, x, y, weights, flip, np.full(n, 1 / 255, np.float32)
+                )
             np.multiply(self.images[indices], np.float32(1 / 255), out=x)
         out = y.reshape(n, 25, -1)
         w = weights.reshape(n, 25, -1)

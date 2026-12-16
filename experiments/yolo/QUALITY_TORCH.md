@@ -1,5 +1,8 @@
 # Matched detector comparison
 
+These are the original NumPy loader measurements. See the [loader
+comparison](LOADER.md) for updated measurements with native CPU staging.
+
 On this RTX 5060 Ti, Ember processed **6,781 training images/s** after
 warmup, 2.19× the eager PyTorch rate and 4.1% above compiled PyTorch.
 Compiled PyTorch led warm inference by 7.0%. The smaller differences

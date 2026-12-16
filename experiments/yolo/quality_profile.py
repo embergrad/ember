@@ -113,7 +113,9 @@ def profile(args):
     start = time.perf_counter()
     with ExitStack() as stack:
         log = stack.enter_context((folder / "metrics.jsonl").open("x"))
-        event(log, "run", run_id=folder.name, config=cfg, epochs=1)
+        event(
+            log, "run", run_id=folder.name, config=cfg, epochs=1, loader=ds.loader_info
+        )
         pipeline, snapshot = backend(cfg, initial, ds.shape, stack)
         pipe = stack.enter_context(pipeline)
         pipe.prepare(len(order))

@@ -277,3 +277,46 @@ NumPy implementation. Both implementations keep the full ranking and
 use stable score order across the two heads. The NumPy fallback processes
 at most 256 candidate rows at a time for each class. Larger frame sizes
 decode in chunks of at most 32 images.
+
+### Optional native CPU batch preparation
+
+The expanded detector dataset uses NumPy by default. From
+`experiments/yolo`, build the [native loader](loader.cpp) with a C++17
+compiler and opt in before starting the training process.
+
+```bash
+export OI_LOADER_LIB
+OI_LOADER_LIB=$(bash build_loader.sh)
+export OI_LOADER_WORKERS=4
+python -m pytest -q test_quality_loader.py
+```
+
+The script prints the absolute path of a fresh shared library optimized
+for this CPU. Build again on another machine. Only load a library you
+trust. Both Ember and PyTorch trainers use these settings, independently
+of the CPU NMS helper. An unavailable or incompatible library fails
+explicitly. Run `unset OI_LOADER_LIB OI_LOADER_WORKERS` to restore NumPy.
+The original v1 dataset keeps its precomputed data path.
+
+The worker count ranges from 1 to 16, including the calling thread.
+Each dataset lazily starts up to that many workers minus one, and
+`dataset.close()` joins them. Every call finishes before handing the
+buffers back for upload. The loader keeps NumPy's seeded random draws,
+then writes pixels, targets and weights directly to the existing
+contiguous float32 buffers. It fuses crop sampling, flipping, padding,
+brightness and clipping, and applies the same assignment and weighting
+rules to the transformed boxes. Keep one caller per dataset.
+
+To check a complete shuffled 50,000-image epoch and its final 16-image
+batch without training, run the following with a fresh directory.
+
+```bash
+export SPARK_ROOT="$HOME/dev/spark"
+python loader_parity.py --run-dir "$HOME/dev/data/openimages/runs/yolo-loader-parity-50k"
+```
+
+The [verification script](loader_parity.py) compares every output bit
+and records SHA-256 digests, the order hash, build identifiers, CPU fill
+times and GPU telemetry in Spark. Per-batch throughput excludes the
+comparison and hashing work. Use the [training comparison](LOADER.md)
+for end-to-end throughput.

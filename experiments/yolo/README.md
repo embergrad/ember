@@ -8,6 +8,11 @@ deeper networks, cross-scale target assignment and learning rate schedules
 with small-object recall and false positives at matched operating points.
 The [resolution study](HIRES.md) covers the feature pyramid, crop
 augmentation, 135-epoch training and live Spark monitoring.
+The [loader comparison](LOADER.md) measures CPU batch preparation
+and end-to-end training with Ember and PyTorch.
+
+The [YOLOv1 reproduction plan](YOLOV1_PLAN.md) describes a separate
+future experiment on PASCAL VOC 2007 and 2012.
 
 ## Original single-scale experiment
 

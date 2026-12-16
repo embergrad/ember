@@ -6,6 +6,9 @@ part of the **46.896 s** difference was sustained training after subtracting
 the loader (**34.411 s**, 73.4%). We used separate Spark traces to investigate
 that part. The [full comparison](COMPARISON.md) covers quality, hardware,
 software, the other modes and how to reproduce the training runs.
+The [five follow-up investigations](BOTTLENECKS.md) compare matched
+operations, measure transfers, test graph boundaries and use hardware
+counters to prioritize Ember optimizations.
 
 ## Accounting for the original runs
 

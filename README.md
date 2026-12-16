@@ -44,6 +44,8 @@ tape.reset()
 
 The first import compiles Ember for your CPU (a few seconds). See
 [Use Ember from Python](https://nico-byte.github.io/ember/getting-started/python/).
+The development version also supports [overlapping input uploads with GPU
+training](docs/guide/pipeline.md) through `ember.data.BatchPipeline`.
 
 ## GPU tuning
 

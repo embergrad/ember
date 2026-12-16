@@ -4,8 +4,8 @@ Run from this directory after [preparing OI-Small](README.md). Use a Python
 environment with a GPU-capable Ember wheel built from this checkout. The first
 import compiles the extension. The ordinary training commands require no Spark
 installation. Use a fresh run directory for each command.
-An [optional pinned upload experiment](PIPELINE.md) overlaps training
-input transfers with graph execution on a dedicated CUDA build.
+Pass [`--pipeline`](PIPELINE.md) to overlap pinned training uploads with
+graph execution using the same wheel. The default remains synchronous.
 
 ```sh
 python -m unittest test_train

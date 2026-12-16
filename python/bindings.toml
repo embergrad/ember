@@ -24,6 +24,21 @@
 status = "bound"
 python = "matmul"
 
+["ember.tensor.PinnedBuffer"]
+status = "bound"
+python = "gpu.PinnedBuffer"
+
+["ember.tensor.Stream"]
+status = "bound"
+python = "gpu.Stream"
+
+["ember.tensor.Event"]
+status = "bound"
+python = "gpu.Event"
+
+[python_only."data.BatchPipeline"]
+note = "Schedules Python batch loaders, step factories and read callbacks with Ember streams and events."
+
 ["ember.ops.matmul_nt"]
 status = "bound"
 python = "matmul_nt"

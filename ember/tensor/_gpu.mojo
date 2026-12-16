@@ -54,6 +54,7 @@ comptime GpuMemory = ArcPointer[_GpuMemory]
 
 struct _Contexts(Movable):
     var contexts: List[Optional[DeviceContext]]
+    var transfers: List[Optional[DeviceContext]]
     var recording: Optional[DeviceContext]
     """The context that records a captured step, if one is being recorded."""
     var recording_gpu: Int
@@ -65,6 +66,7 @@ struct _Contexts(Movable):
 
     def __init__(out self):
         self.contexts = List[Optional[DeviceContext]]()
+        self.transfers = List[Optional[DeviceContext]]()
         self.recording = None
         self.recording_gpu = -1
         self.recordings = 0
@@ -116,6 +118,21 @@ def gpu_context(device: Device) raises -> DeviceContext:
             _register(ctx)
             state[].contexts[device.index] = ctx^
         return state[].contexts[device.index].value()
+
+
+def _transfer_context(device: Device, index: Int) raises -> DeviceContext:
+    # MAX 26.7 default contexts have one selectable stream. Each additional
+    # context supplies an independent queue on the same physical GPU.
+    var base = gpu_context(device)
+    if index == 0:
+        return base^
+    var state = _CONTEXTS.get_or_create_ptr()
+    var slot = device.index * 31 + index - 1
+    while len(state[].transfers) <= slot:
+        state[].transfers.append(None)
+    if not state[].transfers[slot]:
+        state[].transfers[slot] = DeviceContext(device_id=device.index)
+    return state[].transfers[slot].value()
 
 
 def allocate_gpu(device: Device, bytes: Int) raises -> GpuMemory:

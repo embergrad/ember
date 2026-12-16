@@ -37,7 +37,7 @@ with warnings.catch_warnings():
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
     from . import _ext  # compiled from _ext.mojo on the first import
-from . import autograd, nn, optim
+from . import autograd, data, gpu, nn, optim
 from ._api import (
     ones,
     full,
@@ -111,7 +111,9 @@ __all__ = [
     "autograd",
     "capture",
     "compile",
+    "data",
     "get_float32_matmul_precision",
+    "gpu",
     "gpu_count",
     "no_grad",
     "matmul",

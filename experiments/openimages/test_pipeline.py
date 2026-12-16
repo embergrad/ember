@@ -2,7 +2,6 @@
 
 import contextlib
 import io
-import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,31 +25,6 @@ class PipelineTests(unittest.TestCase):
             for report in (read_run, analyze):
                 with self.assertRaisesRegex(ValueError, "Overlapped staging"):
                     report(Path("."))
-
-    @unittest.skipUnless(os.environ.get("OI_UPLOAD") == "1", "requires upload build")
-    def test_upload_guards(self):
-        import ember
-        from pipeline import pinned_inputs
-
-        upload = ember._ext._oi20_upload
-        x = ember.Tensor.zeros((2, 3, 64, 64), device="gpu")
-        y = ember.Tensor.zeros((2,), device="gpu", dtype="int32")
-        x.numpy()
-        with pinned_inputs(2, 64) as (images, labels):
-            a, b = images[0], labels[0]
-            a.fill(0.25)
-            b[:] = [5, 6]
-            upload(x._t, y._t, a, b)
-            np.testing.assert_array_equal(x.numpy(), a)
-            np.testing.assert_array_equal(y.numpy(), b)
-            for args in [
-                (y._t, x._t, a, b),
-                (x._t, y._t, a, b[:1]),
-                (x._t, y._t, a, b.astype(np.int64)),
-                (x._t, y._t, a[..., ::-1], b),
-            ]:
-                with self.assertRaisesRegex(Exception, "Expected|numpy_view|stride"):
-                    upload(*args)
 
     def test_opt_in(self):
         self.assertFalse(parse_args([]).pipeline)

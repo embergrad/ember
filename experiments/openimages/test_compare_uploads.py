@@ -9,7 +9,7 @@ from compare_uploads import load_pair
 
 
 class UploadPairs(unittest.TestCase):
-    def pair(self, arrays=(b"a", b"a"), metrics=(1, 1)):
+    def pair(self, arrays=(b"a", b"a"), metrics=(1, 1), same=False, api=None):
         cfg = dict.fromkeys(MATCH, "same") | dict(
             seed=42, lr=0.01, mode="graph", ember="0.4.6"
         )
@@ -34,8 +34,10 @@ class UploadPairs(unittest.TestCase):
                 kind="run",
                 trainer_sha256="hash",
                 mojo="1.2",
-                extension_sha256=path.parent.name.split("-")[3],
+                extension_sha256="shared" if same else path.parent.name.split("-")[3],
             )
+            if api and "-pipeline-train-" in path.parent.name:
+                head["upload_api"] = api
             return [head, dict(kind="metric"), dict(kind="end")]
 
         with (
@@ -54,3 +56,13 @@ class UploadPairs(unittest.TestCase):
             self.pair(arrays=(b"a", b"b"))
         with self.assertRaisesRegex(ValueError, "quality"):
             self.pair(metrics=(1, 2))
+
+    def test_api_identifies_expected_build(self):
+        api = "ember.data.BatchPipeline"
+        self.assertEqual(self.pair(same=True, api=api)[-1]["wall_ratio"], 1)
+        with self.assertRaisesRegex(ValueError, "same Ember"):
+            self.pair(api=api)
+        with self.assertRaisesRegex(ValueError, "legacy"):
+            self.pair(same=True)
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.pair(same=True, api="other")

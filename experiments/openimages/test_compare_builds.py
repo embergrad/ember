@@ -41,6 +41,19 @@ class BuildControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate extension"):
             compare_builds(runs[0], runs[1], runs[1])
 
+        def modern(path):
+            entry = event(path)[0]
+            if path.parent.name == "pipeline":
+                entry.update(
+                    extension_sha256="default", upload_api="ember.data.BatchPipeline"
+                )
+            return [entry]
+
+        read.side_effect = modern
+        self.assertEqual(
+            compare_builds(*runs)["pipeline"]["extension_sha256"], "default"
+        )
+
     def test_hashes_are_evidence_not_a_float_gate(self):
         a, b = (
             dict(call_median_ms=10, final_sha256="hash1"),

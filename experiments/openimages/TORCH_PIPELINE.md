@@ -72,7 +72,7 @@ matched the initialization supplied to PyTorch.
   callable. Device inputs and convolution weights used channels-last
   storage. Input conversion was inside the measured path.
 
-All pipelines used the [same two-slot loop](pipeline.py), including
+All pipelines used the [same two-slot loop](https://github.com/nico-byte/ember/blob/0708f0c62c6a64348e3ce2be6a0224cb936b06f1/experiments/openimages/pipeline.py), including
 per-batch synchronized loss and prediction reads. Each prepared the
 next batch in pinned memory while the current update ran. The PyTorch
 implementation used an additional CUDA stream and asynchronous transfers
@@ -95,11 +95,15 @@ establish a quality ranking.
 Use the full dataset, Ember 0.4.6 environment and GPU setup in the
 [training guide](TRAINING.md). Build the default and pipeline extensions
 following the [extension commands](OPTIMIZATION_RESULTS.md#reproduce).
-Run from `experiments/openimages` with those two package directories
-under `$scratch` and the Spark repository in `$SPARK_ROOT`.
+For this historical comparison use the original trainer and validator.
+Run the following from the repository root with those two package
+directories under `$scratch` and the Spark repository in `$SPARK_ROOT`.
 
 ```bash
 set -e
+mkdir "$scratch/matched"
+git archive 0708f0c62c6a64348e3ce2be6a0224cb936b06f1 | tar -x -C "$scratch/matched"
+cd "$scratch/matched/experiments/openimages"
 out=$(mktemp -d)
 suffix=$(date -u +%Y%m%dT%H%M%SZ)
 export TORCHINDUCTOR_COMPILE_THREADS=3

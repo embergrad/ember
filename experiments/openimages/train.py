@@ -6,7 +6,8 @@ import json
 import math
 import statistics
 import time
-from contextlib import ExitStack
+from collections import deque
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from importlib.metadata import metadata, version
 from pathlib import Path
@@ -47,11 +48,13 @@ def build_model(size, seed):
 class Batch:
     """Fixed GPU buffers for one shape. Capture only full training batches."""
 
-    def __init__(self, model, size, count, optimizer=None, graph=False):
+    def __init__(self, model, size, count, optimizer=None, graph=False, inputs=None):
         import ember
 
-        self.x = ember.Tensor.zeros((count, 3, size, size), device="gpu")
-        self.y = ember.Tensor.zeros((count,), device="gpu", dtype="int32")
+        self.x, self.y = inputs or (
+            ember.Tensor.zeros((count, 3, size, size), device="gpu"),
+            ember.Tensor.zeros((count,), device="gpu", dtype="int32"),
+        )
         self.loss = ember.Tensor.zeros((), device="gpu")
         self.scores = ember.Tensor.zeros((count, CLASSES), device="gpu")
         tape = ember.autograd.Tape("bfloat16")
@@ -98,16 +101,61 @@ def batch_lr(lr, count, batch_size):
     return lr * (count / batch_size)
 
 
+class _TrainingInputs:
+    def __init__(self, pipeline):
+        self.pipeline = pipeline
+
+    def steps(self, dataset, indices, batches, batch_size):
+        prepared = deque()
+
+        def fill(order, x, y):
+            start = time.perf_counter()
+            np.multiply(dataset.images[order], np.float32(1 / 255), out=x)
+            np.take(dataset.labels, order, out=y)
+            # Keep only an owned copy of the labels for CPU accuracy accounting.
+            prepared.append((y.copy(), time.perf_counter() - start))
+
+        for _, (loss, predicted) in self.pipeline.run(indices, fill):
+            labels, staging = prepared.popleft()
+            yield labels, loss, predicted, staging
+
+
+@contextmanager
+def training_pipeline(model, size, batch_size, lr, count):
+    """Share one stateless SGD update across the two captured full batches."""
+    import ember
+
+    optimizer = ember.optim.SGD(model.parameters(), lr=lr)
+
+    def make_step(x, y):
+        n = x.shape[0]
+        opt = optimizer
+        if n != batch_size:
+            opt = ember.optim.SGD(model.parameters(), lr=batch_lr(lr, n, batch_size))
+        batch = Batch(model, size, n, opt, graph=n == batch_size, inputs=(x, y))
+        return batch.run, batch.read
+
+    inputs = [((3, size, size), "float32"), ((), "int32")]
+    with ember.data.BatchPipeline(batch_size, inputs, make_step, device="gpu") as pipe:
+        pipe.prepare(count)
+        yield _TrainingInputs(pipe)
+
+
 def run_split(dataset, indices, batches, batch_size, step=0, trace=None, pipeline=None):
     start = time.perf_counter()
     load_s = loss_sum = 0.0
     confusion = np.zeros((CLASSES, CLASSES), dtype=np.int64)
-    steps = pipeline.steps(dataset, indices, batches, batch_size) if pipeline else None
-    for offset in range(0, len(indices), batch_size):
-        if steps is not None:
-            y, loss, predicted, staging = next(steps)
+    steps = (
+        pipeline.steps(dataset, indices, batches, batch_size)
+        if pipeline is not None
+        else range(0, len(indices), batch_size)
+    )
+    for item in steps:
+        if pipeline is not None:
+            y, loss, predicted, staging = item
             load_s += staging
         else:
+            offset = item
             begin = time.perf_counter()
             x, y = dataset.batch(indices[offset : offset + batch_size])
             load_s += time.perf_counter() - begin
@@ -149,7 +197,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--pipeline",
         action="store_true",
-        help="overlap pinned training uploads with graph execution (experimental build)",
+        help="overlap pinned training uploads with graph execution",
     )
     parser.add_argument(
         "--limit", type=int, help="first N examples per split for smoke checks"
@@ -363,7 +411,9 @@ def main(args):
         )
     if not args.evaluate_test and args.epochs <= completed:
         raise ValueError("--epochs must exceed the completed epoch in --resume")
-    train_batches = {} if args.evaluate_test else batches(count, training=True)
+    train_batches = (
+        {} if args.evaluate_test or args.pipeline else batches(count, training=True)
+    )
     val_batches = batches(vcount)
     run_dir = args.run_dir or args.root / "runs" / datetime.now(timezone.utc).strftime(
         "%Y%m%dT%H%M%S.%fZ"
@@ -377,19 +427,9 @@ def main(args):
     with ExitStack() as stack:
         pipeline = None
         if args.pipeline:
-            from pipeline import Pipeline, pinned_inputs
-
-            upload = getattr(ember._ext, "_oi20_upload", None)
-            if upload is None:
-                raise RuntimeError("--pipeline needs the EMBER_OI20_UPLOAD build")
-            alternate = None
-            if count >= 2 * args.batch_size:
-                alternate = batches(args.batch_size, training=True)[args.batch_size]
-                alternate.loss.item()
-            buffers = stack.enter_context(
-                pinned_inputs(min(count, args.batch_size), args.size)
+            pipeline = stack.enter_context(
+                training_pipeline(model, args.size, args.batch_size, args.lr, count)
             )
-            pipeline = Pipeline(buffers, alternate, upload)
         run_dir.mkdir(parents=True, exist_ok=True)
         print("Run directory", run_dir, flush=True)
         startup = time.perf_counter() - started
@@ -431,7 +471,14 @@ def main(args):
             epochs=args.epochs,
             trace_start=args.trace_start,
             trace_steps=args.trace_steps,
-            **({"upload_protocol": "pinned-double-buffer"} if pipeline else {}),
+            **(
+                dict(
+                    upload_protocol="pinned-double-buffer",
+                    upload_api="ember.data.BatchPipeline",
+                )
+                if pipeline
+                else {}
+            ),
         )
         if args.evaluate_test:
             test = Dataset(args.root, "test", args.size, pilot=False)

@@ -1,42 +1,8 @@
-"""Private double-buffered OI-20 upload experiment for graph training."""
+"""PyTorch timing control preserving the original OI-20 upload protocol."""
 
-import ctypes
-import mmap
 import time
-from contextlib import contextmanager
 
 import numpy as np
-
-
-@contextmanager
-def pinned_inputs(count, size):
-    """Own two page-locked host slots for the lifetime of the training loop."""
-    cuda = ctypes.CDLL("libcuda.so.1")
-    register = cuda.cuMemHostRegister_v2
-    register.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
-    register.restype = ctypes.c_int
-    unregister = cuda.cuMemHostUnregister
-    unregister.argtypes = [ctypes.c_void_p]
-    unregister.restype = ctypes.c_int
-    n = count * 3 * size * size
-    length = 2 * (n + count) * 4
-    # A dedicated page-aligned mapping avoids registering unrelated allocations.
-    # NumPy keeps it alive even if an exception retains a view after unregister.
-    memory = mmap.mmap(-1, length)
-    images = np.ndarray((2, count, 3, size, size), np.float32, memory)
-    labels = np.ndarray((2, count), np.int32, memory, offset=2 * n * 4)
-    status = register(images.ctypes.data, length, 0)
-    if status:
-        raise RuntimeError(
-            f"cuMemHostRegister({length}) failed with CUDA error {status}"
-        )
-    try:
-        yield images, labels
-    finally:
-        # Every bridge call drains its independent stream before returning.
-        status = unregister(images.ctypes.data)
-        if status:
-            raise RuntimeError(f"cuMemHostUnregister failed with CUDA error {status}")
 
 
 class Pipeline:

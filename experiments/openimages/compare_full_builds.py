@@ -8,12 +8,11 @@ import argparse
 import json
 from pathlib import Path
 
-from compare import read, require, summarize
+from compare import check_ember_upload, read, require, summarize
 
 
 def compare_builds(stock, default, pipeline):
     result = {}
-    binaries = set()
     reference = None
     for name, pair in (("stock", stock), ("default", default), ("pipeline", pipeline)):
         config, test_hash, gpu, summary = summarize(*pair, pipeline=name == "pipeline")
@@ -30,8 +29,13 @@ def compare_builds(stock, default, pipeline):
             reference = evidence
         require(reference == evidence, "Unmatched builds, dataset, trainer or hardware")
         binary = start["extension_sha256"]
-        require(binary not in binaries, "Expected separate extension binaries")
-        binaries.add(binary)
+        if name != "stock":
+            require(
+                binary != result["stock"]["extension_sha256"],
+                "Expected separate extension binaries",
+            )
+        if name == "pipeline":
+            check_ember_upload(result["default"]["extension_sha256"], start)
         result[name] = dict(
             extension_sha256=binary,
             **{

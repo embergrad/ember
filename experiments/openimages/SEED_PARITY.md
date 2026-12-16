@@ -77,7 +77,8 @@ Follow the [build and run instructions](OPTIMIZATION_RESULTS.md) with
 `--seed` set explicitly on both training and evaluation. Use separate
 directories named `oi20-rgb-{stock,default,pipeline}-{train,test}-SUFFIX`
 under one parent. Keep each training directory's telemetry and final
-checkpoint. The local run IDs for this report are below.
+checkpoint. Return to the current checkout root for the validator.
+The local run IDs for this report are below.
 
 ```bash
 cd experiments/openimages

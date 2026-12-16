@@ -22,11 +22,11 @@ from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
-from std.sys.defines import get_defined_int
 from max.algorithm import parallelize
 
 from ember import Tensor, matmul_into, matmul_nt_into
-from ember.tensor import Device, StepGraph, capture, gpu_count
+from ember.tensor import Device, Event, StepGraph, Stream, capture, gpu_count
+from ember.tensor.stream import _Pinned
 import ember.autograd as ag
 import ember.ops as ops
 from ember.autograd import Tape, Value
@@ -83,8 +83,21 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[factory]("factory")
         m.def_function[tensor_zeros]("tensor_zeros")
         m.def_function[capture_step]("capture")
-        comptime if get_defined_int["EMBER_OI20_UPLOAD", 0]() == 1:
-            m.def_function[_oi20_upload]("_oi20_upload")
+        m.def_function[pinned]("pinned")
+        m.def_function[stream]("stream")
+        _ = m.add_type[PyPinned]("Pinned").def_method[PyPinned.address](
+            "address"
+        )
+        _ = m.add_type[PyEvent]("Event").def_method[PyEvent.synchronize](
+            "synchronize"
+        )
+        _ = (
+            m.add_type[PyStream]("Stream")
+            .def_method[PyStream.synchronize]("synchronize")
+            .def_method[PyStream.record_event]("record_event")
+            .def_method[PyStream.wait_event]("wait_event")
+            .def_method[PyStream.copy_from_async]("copy_from_async")
+        )
         m.def_function[run_on_runtime]("run_on_runtime")
         # Constructors of the training types.
         m.def_function[parameter]("parameter")
@@ -1070,68 +1083,111 @@ struct PyTensor(Movable, Writable):
         return PythonObject(None)
 
 
-def _oi20_upload(
-    images: PythonObject,
-    labels: PythonObject,
-    host_images: PythonObject,
-    host_labels: PythonObject,
+struct PyPinned(Movable, Writable):
+    var buffer: _Pinned
+
+    def __init__(out self, var buffer: _Pinned):
+        self.buffer = buffer^
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Pinned(", self.buffer.device, ")")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        self.write_to(writer)
+
+    @staticmethod
+    def address(py_self: PythonObject) raises -> PythonObject:
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        return PythonObject(Int(s.buffer.memory[].ptr))
+
+
+def pinned(
+    shape: PythonObject, dtype: PythonObject, device: PythonObject
 ) raises -> PythonObject:
-    """Upload to an idle OI-20 slot while the other slot executes.
-
-    Only built for this experiment. Keep all four owners alive until the
-    independent stream drains, including on failure of the second enqueue.
-    """
-    from ember.tensor._gpu import is_recording
-
-    if is_recording():
-        raise Error("OI-20 uploads must run outside graph capture")
-    if (
-        String(PyTensor.dtype(images)) != "float32"
-        or String(PyTensor.dtype(labels)) != "int32"
-    ):
-        raise Error("Expected float32 images and int32 labels")
-    ref x = images.downcast_value_ptr[PyTensor]()[].f
-    ref y = labels.downcast_value_ptr[PyTensor]()[].i
-    var a = numpy_view[F32](host_images)
-    var b = numpy_view[I32](host_labels)
-    if (
-        x.device() != Device.gpu()
-        or y.device() != Device.gpu()
-        or x.rank() != 4
-        or y.rank() != 1
-        or y.size <= 0
-        or x.layout.shape[0] != y.size
-        or x.layout.shape[1] != 3
-        or x.layout.shape[2] != x.layout.shape[3]
-        or (x.layout.shape[2] != 64 and x.layout.shape[2] != 128)
-        or x.layout.shape != a.layout.shape
-        or y.layout.shape != b.layout.shape
-        or not x.is_contiguous()
-        or not y.is_contiguous()
-        or not a.is_contiguous()
-        or not b.is_contiguous()
-    ):
-        raise Error("Expected matching contiguous OI-20 inputs on GPU 0")
-    var stream = Int(0)
-    var code = external_call["cuStreamCreate", Int32](
-        UnsafePointer(to=stream), UInt32(1)
-    )
-    if code != 0:
-        raise Error("Failed to create OI-20 upload stream: ", code)
-    x._mark_write()
-    y._mark_write()
-    code = external_call["cuMemcpyHtoDAsync_v2", Int32](
-        Int(x._gpu_ptr()), a.unsafe_ptr(), 4 * x.size, stream
-    )
-    if code == 0:
-        code = external_call["cuMemcpyHtoDAsync_v2", Int32](
-            Int(y._gpu_ptr()), b.unsafe_ptr(), 4 * y.size, stream
+    var dims = _ints(shape)
+    var d = _device(device)
+    var name = String(dtype)
+    if name == "float32":
+        return PythonObject(alloc=PyPinned(_Pinned.allocate[F32](dims, d)))
+    if name == "int32":
+        return PythonObject(alloc=PyPinned(_Pinned.allocate[I32](dims, d)))
+    if name == "int64":
+        return PythonObject(
+            alloc=PyPinned(_Pinned.allocate[DType.int64](dims, d))
         )
-    var synced = external_call["cuStreamSynchronize", Int32](stream)
-    var closed = external_call["cuStreamDestroy_v2", Int32](stream)
-    if code != 0 or synced != 0 or closed != 0:
-        raise Error("OI-20 upload failed: ", code, "/", synced, "/", closed)
-    return PythonObject(None)
+    if name == "bool":
+        return PythonObject(
+            alloc=PyPinned(_Pinned.allocate[DType.bool](dims, d))
+        )
+    raise Error("unsupported pinned dtype")
+
+
+struct PyEvent(Movable, Writable):
+    var event: Event
+
+    def __init__(out self, var event: Event):
+        self.event = event^
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Event(", self.event._device, ")")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        self.write_to(writer)
+
+    @staticmethod
+    def synchronize(py_self: PythonObject) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].event.synchronize()
+        return PythonObject(None)
+
+
+struct PyStream(Movable, Writable):
+    var queue: Stream
+
+    def __init__(out self, var queue: Stream):
+        self.queue = queue^
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Stream(", self.queue._device, ")")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        self.write_to(writer)
+
+    @staticmethod
+    def synchronize(py_self: PythonObject) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].queue.synchronize()
+        return PythonObject(None)
+
+    @staticmethod
+    def record_event(py_self: PythonObject) raises -> PythonObject:
+        ref queue = py_self.downcast_value_ptr[Self]()[].queue
+        return PythonObject(alloc=PyEvent(queue.record_event()))
+
+    @staticmethod
+    def wait_event(
+        py_self: PythonObject, event: PythonObject
+    ) raises -> PythonObject:
+        ref queue = py_self.downcast_value_ptr[Self]()[].queue
+        queue.wait_event(event.downcast_value_ptr[PyEvent]()[].event)
+        return PythonObject(None)
+
+    @staticmethod
+    def copy_from_async(
+        py_self: PythonObject, dst: PythonObject, src: PythonObject
+    ) raises -> PythonObject:
+        ref queue = py_self.downcast_value_ptr[Self]()[].queue
+        ref d = dst.downcast_value_ptr[PyTensor]()[]
+        ref p = src.downcast_value_ptr[PyPinned]()[].buffer
+        if d.wide:
+            return PythonObject(alloc=PyEvent(queue._upload(d.wide[], p)))
+        if d.mask:
+            return PythonObject(alloc=PyEvent(queue._upload(d.mask[], p)))
+        if d.is_int:
+            return PythonObject(alloc=PyEvent(queue._upload(d.i, p)))
+        return PythonObject(alloc=PyEvent(queue._upload(d.f, p)))
+
+
+def stream(device: PythonObject, index: PythonObject) raises -> PythonObject:
+    return PythonObject(alloc=PyStream(Stream(_device(device), Int(py=index))))
 
 
 def tensor(array: PythonObject, device: PythonObject) raises -> PythonObject:

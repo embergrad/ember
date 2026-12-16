@@ -14,6 +14,7 @@ kgen**
 
 # Downloaded datasets
 data/
+!python/ember/data/
 
 # Docs: generated API pages and the built site
 docs/reference/*.md

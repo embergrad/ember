@@ -102,14 +102,17 @@ From the repository root with the Ember 0.4.6 Python environment active,
 prepare three extension roots outside the checkout. The following Bash
 commands use a fresh temporary directory. They leave the source checkout
 and installed package unchanged. Supply the Spark checkout path in
-`SPARK_ROOT`. The optional bridge shown here uses the WSL CUDA driver.
+`SPARK_ROOT`. The private bridge shown here uses the WSL CUDA driver.
+These are historical builds. Current [pipeline runs](PIPELINE.md) use
+one standard wheel for both modes.
 
 ```bash
 scratch=$(mktemp -d)
-mkdir "$scratch/old"
+mkdir "$scratch/old" "$scratch/optimized"
 git archive 396ef6630ca3a9af6cb339f0f1c7ea8049e9240f | tar -x -C "$scratch/old"
+git archive 7fc277806d2783f3503ce6d9e46c516271eecca1 | tar -x -C "$scratch/optimized"
 for name in stock default pipeline; do
-  src=$PWD
+  src=$scratch/optimized
   flags=()
   if [[ $name == stock ]]; then src=$scratch/old; fi
   if [[ $name == pipeline ]]; then
@@ -122,7 +125,7 @@ for name in stock default pipeline; do
   mojo build "$target/ember/_ext.mojo" --emit shared-lib "${flags[@]}" \
     -o "$target/ember/_ext.so"
 done
-cd experiments/openimages
+cd "$scratch/optimized/experiments/openimages"
 PYTHONPATH="$scratch/pipeline" OI_UPLOAD=1 python -m unittest test_pipeline
 ```
 

@@ -137,7 +137,6 @@ def setup(args, stack, config):
     pipe = None
     if args.mode == "ember":
         import ember
-        from pipeline import Pipeline, pinned_inputs
 
         model = train.build_model(SIZE, SEED)
         require(digest(model.state_dict()) == info["sha256"], "Wrong Ember weights")
@@ -157,13 +156,12 @@ def setup(args, stack, config):
                 graph=True,
             )
 
-        batches = {BATCH: capture()}
         if args.pipeline:
-            alternate = capture()
-            alternate.loss.item()
-            buffers = stack.enter_context(pinned_inputs(BATCH, SIZE))
-            pipe = Pipeline(buffers, alternate, ember._ext._oi20_upload)
-        return model, batches, pipe
+            pipe = stack.enter_context(
+                train.training_pipeline(model, SIZE, BATCH, LR, WARMUP * BATCH)
+            )
+            return model, {}, pipe
+        return model, {BATCH: capture()}, None
 
     import torch
 

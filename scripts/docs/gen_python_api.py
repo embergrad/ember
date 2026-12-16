@@ -34,9 +34,18 @@ MODULE_GROUPS = {
     "__init__": "Matrix products",
     "_compile": "Compiled formulas",
     "autograd/__init__": "Tape and values",
+    "gpu/__init__": "GPU transfers and events",
+    "data/__init__": "Training batches",
 }
 # The order of the modules on the page.
-MODULES = ["__init__", "_api", "autograd/__init__", "_compile"]
+MODULES = [
+    "__init__",
+    "_api",
+    "autograd/__init__",
+    "_compile",
+    "gpu/__init__",
+    "data/__init__",
+]
 SKIPPED_METHODS = {"__init__", "__repr__"}
 WIDTH = 88
 
@@ -147,15 +156,20 @@ class Source:
         self.intro: dict[str, str] = {}
         self.summary = ""
         self.paths: dict[str, list[str]] = {}
-        for path in sorted(python_exports(lambda f: (package / f).read_text(encoding="utf-8"))):
+        for path in sorted(
+            python_exports(lambda f: (package / f).read_text(encoding="utf-8"))
+        ):
             self.paths.setdefault(path.split(".")[-1], []).append(path)
         for module in MODULES:
             text = (package / f"{module}.py").read_text(encoding="utf-8")
             tree = ast.parse(text)
             # Inline public methods from private mixins in the classes that
             # expose them. Keep implementation-only base types out of the API.
-            mixins = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)
-                      and n.name.startswith("_")}
+            mixins = {
+                n.name: n
+                for n in tree.body
+                if isinstance(n, ast.ClassDef) and n.name.startswith("_")
+            }
             for cls in tree.body:
                 if isinstance(cls, ast.ClassDef):
                     for base in cls.bases.copy():
@@ -222,7 +236,9 @@ def top_anchor(src: "Source", name: str) -> str:
     return anchor(name, "class" if is_class else "")
 
 
-def function_md(src: Source, name: str, fn: ast.FunctionDef, missing: list[str]) -> list[str]:
+def function_md(
+    src: Source, name: str, fn: ast.FunctionDef, missing: list[str]
+) -> list[str]:
     out = [f"### `{name}` {{ #{anchor(name)} }}", ""]
     for path in src.paths[name]:
         out += code(signature(f"ember.{path}", fn, drop_first=False))

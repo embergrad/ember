@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from compare import MATCH, read, require, summarize
+from compare import MATCH, check_ember_upload, read, require, summarize
 from seed_parity import checkpoint, quality
 from torch_train import read_initial
 
@@ -70,10 +70,7 @@ def load_pair(root, suffix, mode, initial):
         if field != "extension_sha256":
             require(a[3][field] == b[3][field], f"{mode} mismatched {field}")
     if mode == "ember":
-        require(
-            a[3]["extension_sha256"] != b[3]["extension_sha256"],
-            "Expected separate Ember builds",
-        )
+        check_ember_upload(a[3]["extension_sha256"], b[3])
     require(a[4] == b[4], f"{mode} per-epoch quality differs between protocols")
     require(a[5] == b[5], f"{mode} checkpoint arrays differ between protocols")
     sync, pipe = results["sync"], results["pipeline"]

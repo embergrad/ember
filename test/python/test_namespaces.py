@@ -15,13 +15,15 @@ def test_training_namespaces():
     assert Linear is nn.Linear
     assert Tape is ember.autograd.Tape and Value is ember.autograd.Value
     assert Adam is ember.optim.Adam
-    for module in (ember, nn, F, ember.optim, ember.autograd):
+    for module in (ember, nn, F, ember.optim, ember.autograd, ember.gpu, ember.data):
         for name in module.__all__:
             assert hasattr(module, name)
     for name in (
         *nn.__all__,
         *ember.optim.__all__,
         *ember.autograd.__all__,
+        *ember.data.__all__,
+        *ember.gpu.__all__,
         "linear",
         "conv2d",
         "max_pool2d",

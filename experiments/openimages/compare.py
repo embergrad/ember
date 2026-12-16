@@ -77,6 +77,19 @@ def metric(event, epoch, split):
     )
 
 
+def check_ember_upload(sync_binary, pipeline_run):
+    """Current uploads share a binary. Archived runs used a private bridge."""
+    same = pipeline_run["extension_sha256"] == sync_binary
+    if "upload_api" in pipeline_run:
+        require(
+            pipeline_run["upload_api"] == "ember.data.BatchPipeline",
+            "Unknown upload API",
+        )
+        require(same, "Expected the same Ember extension for batch pipeline and sync")
+    else:
+        require(not same, "Expected separate extension binaries for the legacy bridge")
+
+
 def read_run(path, test=False, *, pipeline=False):
     events = read(path / "metrics.jsonl")
     require(
@@ -92,6 +105,9 @@ def read_run(path, test=False, *, pipeline=False):
         f"Incomplete or unexpected event count in {path}",
     )
     first, end = events[0], events[-1]
+    require(
+        pipeline or "upload_api" not in first, "Upload API marker on synchronous run"
+    )
     require(
         first["kind"] == "run" and first["schema"] == 1 and end["kind"] == "end",
         "Missing run boundaries",

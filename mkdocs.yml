@@ -74,6 +74,7 @@ nav:
       - Tensors: guide/tensors.md
       - Matmul: guide/matmul.md
       - The GPU: guide/gpu.md
+      - Overlap training uploads: guide/pipeline.md
       - Training a network: guide/training.md
       - A convolutional network: guide/cnn.md
       - Save and load a model: guide/save-load.md

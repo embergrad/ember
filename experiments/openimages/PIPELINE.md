@@ -1,11 +1,15 @@
 # Overlapping training uploads with CUDA graphs
 
 The [trainer](train.py) defaults to synchronous input copies. The
-`--pipeline` experiment keeps two captured training graphs and two
-page-locked image and label slots. It requires a separate build, extra
-GPU memory and about 48 MiB of pinned memory at batch 128 and side 128.
-The host must support CUDA host memory registration. These costs and the
-single-device evidence are why this remains opt-in.
+`--pipeline` option uses [Ember's batch API](../../docs/guide/pipeline.md)
+on the same wheel. It keeps two captured training graphs and two
+page-locked image and label slots. At batch 128 and side 128 these slots
+use about 48 MiB of pinned memory. A tail of 80 adds another 15 MiB.
+The extra GPU allocations, pinned memory and single-device evidence
+are why this remains opt-in.
+
+See the [core transfer comparison](CORE_TRANSFERS.md) for paired timings,
+GPU copy overlap and checkpoint parity with the original private bridge.
 
 ## What overlaps
 
@@ -13,21 +17,20 @@ single-device evidence are why this remains opt-in.
    the same model parameters and plain SGD. Each has its own inputs,
    loss, scores and capture allocations.
 2. Launch one update and gather the next batch from the same permutation.
-   The [staging code](pipeline.py) normalizes uint8 images directly into
+   The [staging code](train.py) normalizes uint8 images directly into
    the alternate FP32 slot. It copies int32 labels in the same order.
-3. The [private bridge](../../python/ember/_ext.mojo) issues both copies
-   on a separate nonblocking stream. It synchronizes and destroys that
-   stream before returning, including when a copy fails. This host wait
-   can overlap the current graph. Stream setup and teardown are included
-   in training time. No device addresses cross the Python boundary.
+3. [BatchPipeline](../../python/ember/data/__init__.py) queues both copies
+   on stream 1. Events order replay after uploads and slot reuse after
+   reads. The host waits for pending copies before refilling each slot.
 4. Read the current loss and scores, check finiteness and update metrics
    before launching the next optimizer step. A partial batch uses the
    original eager step and proportional learning rate. Validation and
    held-out evaluation use the synchronous path.
 
-The trainer registers dedicated host memory outside capture and releases
-it on exit. Checkpoints contain the same model and epoch state. The run
-event records `upload_protocol=pinned-double-buffer`. Training `load_s`
+The trainer allocates pinned host memory outside capture and drains the
+streams on exit. Checkpoints contain the same model and epoch state.
+The run event records `upload_protocol=pinned-double-buffer` and
+`upload_api=ember.data.BatchPipeline`. Training `load_s`
 measures CPU staging that can overlap device work. Use the complete
 `elapsed_s` for throughput. The synchronous comparison and time-budget
 tools reject these runs because subtracting staging would count the
@@ -36,20 +39,12 @@ requires synchronous uploads.
 
 ## Reproduce the pilot
 
-Use the prepared OI-Small shards, the matching installed Ember dependencies
-and stock Mojo 1.2.0. In WSL from the repository root, build a separate
-extension in a fresh directory. Adjust the CUDA driver path for other
-installations. The ordinary extension omits the experiment.
+Use the prepared OI-Small shards and an Ember wheel built from this checkout.
+Run both upload modes in the same environment from the repository root.
 
 ```bash
-target=$(mktemp -d)
-cp -r python/ember "$target/"
-mojo build -I . "$target/ember/_ext.mojo" --emit shared-lib \
-  -D EMBER_OI20_UPLOAD=1 -Xlinker /usr/lib/wsl/lib/libcuda.so.1 \
-  -o "$target/ember/_ext.so"
-export PYTHONPATH="$target"
 cd experiments/openimages
-OI_UPLOAD=1 python -m unittest test_pipeline
+python -m unittest test_pipeline
 out=$(mktemp -d)
 for run in sync1 pipeline1 pipeline2 sync2; do
   flags=()
@@ -62,7 +57,12 @@ python train.py --size 128 --epochs 6 --resume "$out/pipeline1/last.npz" \
   --run-dir "$out/sync6"
 ```
 
-## Local results
+## Historical pilot results
+
+These measurements predate the public batch API. The pilot used a private
+CUDA bridge that created and synchronized an upload stream for each batch.
+See the [later archived full run](OPTIMIZATION_RESULTS.md#reproduce) for
+the historical build procedure.
 
 On 2026-12-16 on a GeForce RTX 5060 Ti under WSL2, we ran the four
 fresh processes above on one development build with both [RGB kernel

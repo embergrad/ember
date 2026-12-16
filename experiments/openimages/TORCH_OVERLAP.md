@@ -97,7 +97,11 @@ Set `SPARK_ROOT` to a Spark checkout with the native collector built
 with memcpy support. Set `DEFAULT` and `PIPELINE` to the two Python
 package roots containing `ember/_ext.so`. Set `INIT` to the initial
 parameter archive exported with `torch_train.py --export-init`. Run
-from this directory with a fresh destination and no competing GPU jobs.
+from the archived trainer directory created in the
+[matched run instructions](TORCH_PIPELINE.md#reproduction) with a fresh
+destination and no competing GPU jobs. For current
+[BatchPipeline](PIPELINE.md) diagnostics, use this checkout's script and
+point both variables at the same current Ember package root.
 
 ```bash
 set -e

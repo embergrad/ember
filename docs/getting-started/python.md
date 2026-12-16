@@ -113,6 +113,7 @@ np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
 | `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
 | `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
+| `data.BatchPipeline`, `gpu.PinnedBuffer`, `gpu.Stream`, `gpu.Event` | [Overlap training uploads](../guide/pipeline.md) using reusable input slots. |
 | `set_float32_matmul_precision(p)`, `get_float32_matmul_precision()` | `"high"` (or `"medium"`) runs float32 matrix products on the GPU in TF32 on tensor cores. `"highest"`, the default, keeps them in float32. As in PyTorch. |
 
 Rules of the tape:

@@ -1,6 +1,8 @@
 # OI-20 crop classification
 
 See [training, checkpoints and runtime estimates](TRAINING.md) after preparing the pilot.
+The [framework comparison](COMPARISON.md) covers Ember graph mode, PyTorch eager
+and compiled PyTorch on the full subset.
 
 This experiment classifies a supplied object crop. It does not evaluate detection
 or multilabel prediction on whole images. The 20 output classes in index order

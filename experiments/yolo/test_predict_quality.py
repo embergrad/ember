@@ -6,16 +6,28 @@ from PIL import Image
 
 
 @pytest.mark.parametrize(
-    "size,multiscale,deeper",
-    [(128, False, False), (160, True, False), (128, True, True), (128, False, True)],
+    "size,multiscale,deeper,pyramid",
+    [
+        (128, False, False, False),
+        (160, True, False, False),
+        (128, True, True, False),
+        (128, False, True, False),
+        (256, True, True, True),
+    ],
 )
-def test_quality_cpu(tmp_path, capsys, size, multiscale, deeper):
+def test_quality_cpu(tmp_path, capsys, size, multiscale, deeper, pyramid):
     pytest.importorskip("ember")
     import predict_quality
     from train import save
 
     model = predict_quality.build_model(
-        20, seed=42, device="cpu", bn=True, multiscale=multiscale, deeper=deeper
+        20,
+        seed=42,
+        device="cpu",
+        bn=True,
+        multiscale=multiscale,
+        deeper=deeper,
+        pyramid=pyramid,
     )
     state = model.state_dict()
     ckpt = tmp_path / "best.npz"
@@ -29,6 +41,8 @@ def test_quality_cpu(tmp_path, capsys, size, multiscale, deeper):
     )
     if deeper:
         cfg["deeper"] = True
+    if pyramid:
+        cfg["pyramid"] = True
     save(ckpt, state, config=cfg, epoch=1)
     image = tmp_path / "frame.png"
     Image.new("RGB", (96, 48), (50, 70, 90)).save(image)

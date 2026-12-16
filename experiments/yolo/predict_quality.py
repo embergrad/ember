@@ -24,6 +24,8 @@ def detector(path, device):
         or cfg["size"] not in SIZES
         or type(cfg["multiscale"]) is not bool
         or type(cfg.get("deeper", False)) is not bool
+        or type(cfg.get("pyramid", False)) is not bool
+        or (cfg.get("pyramid") and (not cfg["multiscale"] or cfg["stage"] == "base"))
         or not isinstance(classes, list)
         or len(classes) != 20
         or not all(isinstance(s, str) and s.strip() for s in classes)
@@ -39,6 +41,7 @@ def detector(path, device):
         bn=cfg["stage"] != "base",
         multiscale=cfg["multiscale"],
         deeper=cfg.get("deeper", False),
+        pyramid=cfg.get("pyramid", False),
     )
     model.load_state_dict(state)
     inference = Inference(model, 1, cfg["size"], 20, graph=False)

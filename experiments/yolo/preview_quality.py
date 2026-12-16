@@ -30,7 +30,11 @@ def test_run(folder, baseline=False):
         heads = "two heads" if cfg["multiscale"] else "one head"
         name = "Previous" if baseline else "Selected"
         stage = "Deeper" if cfg.get("deeper") else cfg["stage"].upper()
-        label = f"{name} · {stage} · {cfg['size']}px · {heads}"
+        if cfg.get("pyramid"):
+            stage = "Pyramid"
+        label = (
+            f"{name} · {stage} · {cfg['size']}px · {heads} · epoch {metric['epoch']}"
+        )
     if original or cfg["dataset"] == "original":
         ds = data.Dataset("test")
         scorer = evaluate
@@ -56,16 +60,16 @@ def test_run(folder, baseline=False):
 
 def summary(name, stats):
     fp = stats["at_recall15"]
-    count = f"{fp['fp']:,}" if fp else "unreached"
+    count = f"{fp['fp']:,}" if fp else "Unreached"
     recall = stats["at_one_fp"]["small_recall"]
     return (
-        f"<p><strong>{name}</strong> · mAP50 {stats['map50']:.2%} · "
-        f"{count} false positives at 15% recall · "
-        f"{recall:.2%} small-object recall at 1 false positive/image</p>"
+        f'<tr><th scope="row">{name}</th><td>{stats["map50"]:.2%}</td>'
+        f"<td>{stats['small_map50']:.2%}</td><td>{count}</td>"
+        f"<td>{recall:.2%}</td></tr>"
     )
 
 
-def build(baseline, selected, cutoff=0.79):
+def build(baseline, selected, cutoff=0.79, baseline_cutoff=None):
     old, a, sa, pa, before = test_run(baseline, True)
     new, b, sb, pb, after = test_run(selected)
     if (
@@ -81,17 +85,30 @@ def build(baseline, selected, cutoff=0.79):
         data.SOURCE,
         {b: pb, a: pa},
         {b: sb, a: sa},
-        "Adam comparison",
+        "Checkpoint comparison" if a.startswith("Previous") else "Adam comparison",
         "FIXED TEST FRAMES",
         cutoff,
+        cutoffs={a: baseline_cutoff, b: cutoff}
+        if baseline_cutoff is not None
+        else None,
     )
     if a.startswith("Previous"):
         overview = (
             f"<small>MATCHED OPERATING POINTS · ALL {len(old):,} TEST IMAGES · "
             f"{before['small']:,} BOXES BELOW 4% OF FRAME AREA</small>"
+            '<div class="comparison"><table><thead><tr><th>Checkpoint</th><th>mAP50</th>'
+            "<th>Small AP50</th><th>False positives at 15% recall</th>"
+            "<th>Small recall at 1 FP/image</th></tr></thead><tbody>"
             + summary("Previous", before)
             + summary("Selected", after)
-            + "<small>The slider changes only the six examples below. The same score can mean different things for each model.</small>"
+            + "</tbody></table></div>"
+            + "<small>The slider changes only the six examples below. "
+            + (
+                f"Switching checkpoints restores each initial score (previous {baseline_cutoff:.2f}, selected {cutoff:.2f})."
+                if baseline_cutoff is not None
+                else "The same score can mean different things for each model."
+            )
+            + "</small>"
         )
         page = page.replace("</header>", overview + "</header>")
     return page
@@ -103,8 +120,13 @@ if __name__ == "__main__":
     p.add_argument("selected", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--score", type=float, default=0.79, help="Initial display cutoff")
+    p.add_argument(
+        "--baseline-score",
+        type=float,
+        help="Separate initial cutoff for the previous checkpoint",
+    )
     args = p.parse_args()
-    page = build(args.baseline, args.selected, args.score)
+    page = build(args.baseline, args.selected, args.score, args.baseline_score)
     with args.out.open("x", encoding="utf-8") as file:
         file.write(page)
     print(args.out)

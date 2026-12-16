@@ -20,7 +20,13 @@ HEADER = """<!doctype html>
 *{box-sizing:border-box}body{margin:0 auto;padding:24px;max-width:1450px;background:#10171e;color:#eef3f8;font:16px/1.5 system-ui,sans-serif}
 header{margin-bottom:18px}h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:4px 0}p{margin:6px 0;color:#bdcbd7}
 nav{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;position:sticky;top:0;background:#10171eeb;padding:12px 0;z-index:3}
-select{color:white;background:#202f3f;padding:8px 14px;border:1px solid #53697c;border-radius:6px;font:inherit}
+select,button{color:white;background:#202f3f;padding:8px 14px;border:1px solid #53697c;border-radius:6px;font:inherit;cursor:pointer}
+button:hover{border-color:#ffc969}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #ffc969;outline-offset:3px}
+.comparison{overflow-x:auto;border:1px solid #344355;border-radius:10px;margin-top:12px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+td,th{text-align:right;padding:10px 16px}th:first-child{text-align:left}
+thead{font-size:13px;color:#bdcbd7;background:#1a2531}tbody tr+tr{border-top:1px solid #344355}
+tbody tr:last-child{color:#71efdc}tr:hover{background:#202f3f}
 input{accent-color:#ffc969;vertical-align:middle}output{color:#ffc969;font-variant-numeric:tabular-nums}
 article{border-top:1px solid #3c5264;margin:16px 0 32px;padding-top:12px}
 h2{font-size:15px;font-weight:600;letter-spacing:.04em;color:#a6bbc9}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
@@ -62,7 +68,14 @@ function update() {
   el.querySelector('.best').textContent='Strongest scores regardless of cutoff · '+predictions.slice(0,3).map(r=>names[r[0]]+' '+r[1].toFixed(3)).join('  /  ');
  });
 }
-threshold.oninput=update;model.onchange=update;update();
+function resetScore(){
+ if(cutoffs) threshold.value=cutoffs[model.value];
+ update();
+}
+threshold.oninput=update;
+model.onchange=resetScore;
+if(cutoffs)document.querySelector('#reset').onclick=resetScore;
+resetScore();
 </script></html>
 """
 
@@ -99,16 +112,33 @@ def build(dataset, runs, source):
 
 
 def render(
-    dataset, source, models, scores, title, inputs="128 × 128 INPUT", cutoff=0.1
+    dataset,
+    source,
+    models,
+    scores,
+    title,
+    inputs="128 × 128 INPUT",
+    cutoff=0.1,
+    cutoffs=None,
 ):
     if not 0 <= cutoff <= 1:
         raise ValueError("Expected display score between zero and one")
+    if cutoffs is not None and (
+        cutoffs.keys() != models.keys()
+        or not all(0 <= v <= 1 for v in cutoffs.values())
+    ):
+        raise ValueError("Expected one valid display score per model")
     pages = [
         HEADER.replace("OPTIMIZER", escape(title))
         .replace("128 × 128 INPUT", escape(inputs))
         .replace("DISPLAY_SCORE", f"{cutoff:.2f}")
         .replace("DEFAULT_SCORE", f"{cutoff:.2f}")
     ]
+    if cutoffs is not None:
+        pages[0] = pages[0].replace(
+            '<small id="score">',
+            '<button type="button" id="reset">Reset score</button><small id="score">',
+        )
     truth = []
     for i, ident in enumerate(dataset.ids[:6]):
         if not re.fullmatch("[0-9a-f]{16}", ident):
@@ -128,9 +158,12 @@ def render(
             f'<article><h2>0{i + 1} &nbsp; / &nbsp; {ident}</h2><section><figure><figcaption>Annotations · {len(boxes)}</figcaption>{image}<div class="legend">{labels}</div></figure><figure><figcaption class="status"></figcaption>{image}<div class="shown legend"></div><small class="best"></small></figure></section></article>'
         )
     payload = json.dumps(
-        [list(map(escape, dataset.classes)), truth, models, scores], allow_nan=False
+        [list(map(escape, dataset.classes)), truth, models, scores, cutoffs],
+        allow_nan=False,
     ).replace("<", "\\u003c")
-    pages.append("<script>const [names,truth,runs,scores]=" + payload + ";" + SCRIPT)
+    pages.append(
+        "<script>const [names,truth,runs,scores,cutoffs]=" + payload + ";" + SCRIPT
+    )
     return "".join(pages)
 
 

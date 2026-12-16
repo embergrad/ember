@@ -199,6 +199,25 @@ to saved held-out predictions with
 `python quality_diagnostics.py "$out/$winner" --held-out "$out/test"`.
 To compare two frozen runs visually, pass their test directories to
 `preview_quality.py` and set `--score` to the new validation cutoff.
+Add `--baseline-score` for the previous model's validation cutoff.
+Switching checkpoints or selecting **Reset score** then restores each
+model's own display cutoff. The matched metrics above the photos use
+all 1,024 held-out frames and stay fixed as the slider moves.
+
+For progressive runs, audit validation predictions separately. The low
+phase reads `low_best.npz` and `low_best_logits.npy` at 128px. The high
+phase reads `best.npz` and `best_logits.npy` at the final resolution.
+Both verify the checkpoint's own validation manifest and class order.
+
+```bash
+python quality_diagnostics.py "$run" --low
+python quality_diagnostics.py "$run"
+```
+
+Select using validation before scoring held-out images. Add `--held-out
+"$test_run"` to the corresponding command above to audit saved test logits.
+The preview gets the resolution from each test run independently and
+requires exact agreement on ordered IDs and ground truth.
 
 For live monitoring use a fresh output directory directly inside Spark's
 watched folder. From the Spark checkout run
@@ -208,3 +227,53 @@ Start training via `quality_run.sh` as above and open
 the GPU tab shows telemetry sampled every quarter second. The precision
 and recall in this live view use the logged score threshold (0.1),
 which differs from the later validation-selected operating point.
+
+## Higher resolutions and crop augmentation
+
+After running `quality_data.py`, use the existing JPEG cache and
+annotation manifests to prepare larger frames. Each resolution uses
+a separate checksummed uint8 array. Preparing the full training split
+leaves the pilot arrays unchanged. These commands require no downloads.
+
+```bash
+python prepare_hires.py --sizes 256 320 448
+python prepare_hires.py --full --sizes 256
+# Only for final held-out evaluation at the selected resolution
+python prepare_hires.py --test --sizes 256
+```
+
+By default the first command uses the same 8,192 training IDs as the
+original pilot and the same 1,024 validation IDs. The second uses all
+50,000 training IDs. Each image is resized directly from its verified
+original JPEG, without upsampling the 128px inputs. Allow about 10 GiB
+for these pilots and another 9.2 GiB for full 256px training.
+
+Add `--geometry` alongside `--augment` for deterministic training-only
+crop jitter. After the optional flip, each image takes a square crop
+with integer side sampled uniformly from 81.25% to 100% of the frame,
+translated by up to 1/16 of the frame in each direction. Output pixel
+centers use nearest-neighbor sampling with RGB 114 padding before the
+brightness adjustment. Boxes follow the same flip and crop, are clipped
+to the new frame and retained when at least half the area remains.
+If none survive, use the unwarped frame and original targets. Recompute
+scale and cell assignment after these transforms. Epoch zero, validation
+and test use unaugmented inputs.
+
+### Optional CPU NMS
+
+To accelerate class-aware suppression, compile the local helper with
+floating-point contraction disabled. Use the same setting throughout a
+timed comparison, including PyTorch runs.
+
+```bash
+libdir=$(mktemp -d)
+g++ -std=c++17 -O3 -ffp-contract=off -fPIC -shared nms.cpp -o "$libdir/oi20-nms.so"
+export OI_NMS_LIB="$libdir/oi20-nms.so"
+python -m pytest -q test_quality_data.py
+```
+
+Only set this variable to a trusted library you built. Unset it for the
+NumPy implementation. Both implementations keep the full ranking and
+use stable score order across the two heads. The NumPy fallback processes
+at most 256 candidate rows at a time for each class. Larger frame sizes
+decode in chunks of at most 32 images.

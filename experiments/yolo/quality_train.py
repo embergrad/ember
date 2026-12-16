@@ -19,8 +19,8 @@ def parse(argv=None):
     p.add_argument("--run-dir", type=Path, required=True)
     p.add_argument("--with-telemetry", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--stage", choices=("base", "bn", "bce", "iou"), default="base")
-    p.add_argument("--size", type=int, choices=(128, 160), default=128)
-    p.add_argument("--batch", type=int, choices=(64, 128), default=128)
+    p.add_argument("--size", type=int, choices=(128, 160, 256, 320, 448), default=128)
+    p.add_argument("--batch", type=int, choices=(8, 16, 32, 64, 128), default=128)
     p.add_argument("--count", type=int, choices=(8192, 50000), default=8192)
     p.add_argument("--epochs", type=int, default=25)
     p.add_argument("--interval", type=int, default=5)
@@ -28,10 +28,19 @@ def parse(argv=None):
     p.add_argument("--multiscale", action="store_true")
     p.add_argument("--deeper", action="store_true")
     p.add_argument("--assignment", action="store_true")
+    p.add_argument("--pyramid", action="store_true")
+    p.add_argument("--geometry", action="store_true")
+    p.add_argument(
+        "--low-epochs",
+        type=int,
+        default=0,
+        help="Train this many epochs at 128 px before the requested size",
+    )
+    p.add_argument("--low-batch", type=int, choices=(8, 16, 32, 64, 128), default=64)
     p.add_argument(
         "--schedule",
         action="store_true",
-        help="Drop Adam LR at epochs 13 and 18 (31 and 44 in a 50-epoch run)",
+        help="Drop Adam LR at epochs 13/18, 31/44 for 50 epochs, 108/125 for 135",
     )
     p.add_argument("--sync", action="store_true")
     p.add_argument(
@@ -51,9 +60,27 @@ def parse(argv=None):
         p.error("Multi-scale and deeper models require the normalized detector")
     if a.assignment and not a.multiscale:
         p.error("Assignment rescue requires --multiscale")
+    if a.pyramid and not a.multiscale:
+        p.error("Pyramid requires --multiscale")
+    if a.geometry and not a.augment:
+        p.error("Geometry requires --augment")
     if a.schedule and a.epochs < 13:
         p.error("Schedule requires at least 13 epochs")
+    if not 0 <= a.low_epochs < a.epochs or (a.low_epochs and a.size == 128):
+        p.error("Low-resolution phase must precede higher-resolution training")
+    if a.low_epochs and a.schedule and a.low_epochs >= milestones(a.epochs)[0]:
+        p.error("Switch to the requested resolution before the first LR drop")
     return a
+
+
+def milestones(epochs):
+    return {50: [31, 44], 135: [108, 125]}.get(epochs, [13, 18])
+
+
+def validation_epochs(epochs, interval, low_epochs=0, drops=()):
+    return {0, 1, epochs, *range(interval, epochs + 1, interval), *drops} | (
+        {low_epochs, low_epochs + 1} if low_epochs else set()
+    )
 
 
 def dataset(cfg, split):
@@ -69,6 +96,7 @@ def dataset(cfg, split):
         seed=SEED,
         multiscale=cfg["multiscale"],
         assignment=cfg.get("assignment", False) and split == "train",
+        **({"geometric": True} if cfg.get("geometry") and split == "train" else {}),
     )
 
 
@@ -154,6 +182,7 @@ def build(cfg):
         bn=cfg["stage"] != "base",
         multiscale=cfg["multiscale"],
         deeper=cfg.get("deeper", False),
+        **({"pyramid": True} if cfg.get("pyramid") else {}),
     )
 
 
@@ -231,16 +260,45 @@ def main(a):
         multiscale=a.multiscale,
         deeper=a.deeper,
         assignment=a.assignment,
+        pyramid=a.pyramid,
+        geometry=a.geometry,
         schedule=a.schedule,
-        drops=[31, 44] if a.epochs == 50 else [13, 18],
+        drops=milestones(a.epochs),
+        low_epochs=a.low_epochs,
+        low_batch=a.low_batch,
         overlap=not a.sync,
         pool_first=not a.original_inference,
         dataset="original" if original else "expanded",
     )
-    train = dataset(cfg, "train")
-    val = dataset(cfg, "validation")
-    if train.classes != val.classes or len(train) != a.count or len(val) != 1024:
-        raise ValueError("Invalid train or validation split")
+    final_cfg = cfg
+    if a.low_epochs:
+        cfg = dict(cfg, size=128, batch=a.low_batch)
+
+    def load(phase):
+        train = dataset(phase, "train")
+        val = dataset(phase, "validation")
+        if train.classes != val.classes or len(train) != a.count or len(val) != 1024:
+            raise ValueError("Invalid train or validation split")
+        phase.update(
+            classes=train.classes,
+            train_sha256=train.manifest_sha256,
+            val_sha256=val.manifest_sha256,
+        )
+        return train, val
+
+    train, val = load(cfg)
+    if a.low_epochs:
+        high_train, high_val = load(final_cfg)
+        if (
+            train.ids != high_train.ids
+            or val.ids != high_val.ids
+            or cfg["classes"] != final_cfg["classes"]
+        ):
+            raise ValueError(
+                "Progressive training requires identical images and labels"
+            )
+        final_cfg["low_train_sha256"] = cfg["train_sha256"]
+        final_cfg["low_val_sha256"] = cfg["val_sha256"]
     model = build(cfg)
     state = model.state_dict()
     initial = digest(state)
@@ -253,7 +311,7 @@ def main(a):
         batch = Batch(
             model,
             x.shape[0],
-            a.size,
+            cfg["size"],
             20,
             graph=True,
             inputs=(x, y, w),
@@ -262,21 +320,17 @@ def main(a):
         )
         return batch.run, batch.read
 
-    grid = a.size // 16
-    shape = (25, grid, grid) if original else train.shape
-    inputs = [((3, a.size, a.size), "float32"), (shape, "float32"), (shape, "float32")]
-    cfg.update(
-        classes=train.classes,
-        initial_sha256=initial,
-        base_sha256=base,
-        train_sha256=train.manifest_sha256,
-        val_sha256=val.manifest_sha256,
-    )
+    for phase in (cfg, final_cfg):
+        phase.update(initial_sha256=initial, base_sha256=base)
 
     def prepare(stack):
+        size = cfg["size"]
+        grid = size // 16
+        shape = (25, grid, grid) if original else train.shape
+        inputs = [((3, size, size), "float32"), (shape, "float32"), (shape, "float32")]
         pipe = stack.enter_context(
             ember.data.BatchPipeline(
-                a.batch, inputs, factory, device="gpu", overlap=not a.sync
+                cfg["batch"], inputs, factory, device="gpu", overlap=not a.sync
             )
         )
         pipe.prepare(len(train))
@@ -285,17 +339,28 @@ def main(a):
     with ExitStack() as stack:
         pipe = prepare(stack)
         lr = cfg["lr"]
-        infer = Inference(model, a.batch, a.size, 20, pool_first=cfg["pool_first"])
+        infer = Inference(
+            model, cfg["batch"], cfg["size"], 20, pool_first=cfg["pool_first"]
+        )
         if digest(model.state_dict()) != initial:
             raise RuntimeError("Capture changed initial state")
         folder = a.run_dir
         folder.mkdir(parents=True, exist_ok=a.with_telemetry)
+        save(
+            folder / "initial.npz",
+            state,
+            config=final_cfg,
+            epoch=0,
+            step=0,
+            epochs=a.epochs,
+            interval=a.interval,
+        )
         with (folder / "metrics.jsonl").open("x") as log:
             event(
                 log,
                 "run",
                 run_id=folder.name,
-                config=cfg,
+                config=final_cfg,
                 epochs=a.epochs,
                 interval=a.interval,
                 startup_s=time.perf_counter() - start,
@@ -310,33 +375,75 @@ def main(a):
             )
             step = 0
             best = -1
+            checks = validation_epochs(
+                a.epochs,
+                a.interval,
+                a.low_epochs,
+                cfg["drops"] if a.schedule and a.epochs == 135 else (),
+            )
             for epoch in range(a.epochs + 1):
                 if epoch:
+                    switch = a.low_epochs and epoch == a.low_epochs + 1
                     new_lr = learning_rate(cfg, epoch)
                     recapture_s = 0.0
-                    if new_lr != lr:
+                    if new_lr != lr or switch:
                         # The graph captured a scalar LR. Keep parameters and
                         # Adam moments, replace both full slots and the tail.
                         before = time.perf_counter()
                         stack.close()
                         del pipe
                         snapshot = digest(model.state_dict())
-                        opt.lr = lr = new_lr
+                        if switch:
+                            cfg = final_cfg
+                            train, val = high_train, high_val
+                            best = -1
+                            del infer
+                            infer = Inference(
+                                model, a.batch, a.size, 20, pool_first=cfg["pool_first"]
+                            )
+                        if new_lr != lr:
+                            opt.lr = lr = new_lr
                         pipe = prepare(stack)
                         if digest(model.state_dict()) != snapshot:
                             raise RuntimeError("Recapture changed model state")
                         recapture_s = time.perf_counter() - before
                     stats = epoch_train(pipe, train, cfg, epoch)
-                    stats.update(lr=lr, recapture_s=recapture_s)
+                    stats.update(
+                        lr=lr,
+                        recapture_s=recapture_s,
+                        size=cfg["size"],
+                        batch=cfg["batch"],
+                    )
                     step += stats["steps"]
                     event(log, "metric", epoch=epoch, step=step, split="train", **stats)
                     print(epoch, "train", stats["loss"], stats["elapsed_s"], flush=True)
-                if epoch not in (0, 1, a.epochs) and epoch % a.interval:
+                if epoch not in checks:
                     continue
                 logits, metrics = validate(val, infer, cfg)
-                event(log, "metric", epoch=epoch, step=step, split="val", **metrics)
+                event(
+                    log,
+                    "metric",
+                    epoch=epoch,
+                    step=step,
+                    split="val",
+                    size=cfg["size"],
+                    batch=cfg["batch"],
+                    **metrics,
+                )
                 print(epoch, "val", metrics["map50"], metrics["elapsed_s"], flush=True)
+                if epoch and a.low_epochs:
+                    tmp = folder / "latest.tmp"
+                    save(
+                        tmp,
+                        model.state_dict(),
+                        config=cfg,
+                        epoch=epoch,
+                        step=step,
+                        map50=metrics["map50"],
+                    )
+                    tmp.replace(folder / "latest.npz")
                 if epoch and metrics["map50"] > best:
+                    name = "low_best" if epoch <= a.low_epochs else "best"
                     best = metrics["map50"]
                     temp = folder / "best.tmp"
                     sha = save(
@@ -347,8 +454,8 @@ def main(a):
                         step=step,
                         map50=best,
                     )
-                    temp.replace(folder / "best.npz")
-                    np.save(folder / "best_logits.npy", logits)
+                    temp.replace(folder / f"{name}.npz")
+                    np.save(folder / f"{name}_logits.npy", logits)
                     event(
                         log,
                         "checkpoint",

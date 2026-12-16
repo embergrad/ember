@@ -96,14 +96,15 @@ def diagnostics(classes, truth, predictions, cutoff=None):
     return result
 
 
-def validation(folder):
+def validation(folder, *, low=False):
     from quality_report import weights
     from quality_train import dataset
 
-    info = weights(folder / "best.npz")
+    key = "low_best" if low else "best"
+    info = weights(folder / f"{key}.npz")
     cfg = info["config"]
     ds = dataset(cfg, "validation")
-    logits = np.load(folder / "best_logits.npy", allow_pickle=False)
+    logits = np.load(folder / f"{key}_logits.npy", allow_pickle=False)
     if (
         ds.manifest_sha256 != cfg["val_sha256"]
         or ds.classes != cfg["classes"]
@@ -116,13 +117,13 @@ def validation(folder):
     return report
 
 
-def held_out(folder, test_folder):
+def held_out(folder, test_folder, *, low=False):
     """Audit the already scored frozen checkpoint at its validation F1 cutoff."""
     from quality_report import weights
     from quality_train import dataset
 
-    cutoff = validation(folder)["f1"]["threshold"]
-    info = weights(folder / "best.npz")
+    cutoff = validation(folder, low=low)["f1"]["threshold"]
+    info = weights(folder / ("low_best.npz" if low else "best.npz"))
     cfg = info["config"]
     run, metric = [
         json.loads(row)
@@ -149,11 +150,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", type=Path, nargs="+")
     parser.add_argument("--held-out", type=Path)
+    parser.add_argument(
+        "--low", action="store_true", help="Use a progressive run's 128 px checkpoint"
+    )
     args = parser.parse_args()
     if args.held_out and len(args.folders) != 1:
         parser.error("Use a single checkpoint folder for a held-out audit")
     for folder in args.folders:
         report = (
-            held_out(folder, args.held_out) if args.held_out else validation(folder)
+            held_out(folder, args.held_out, low=args.low)
+            if args.held_out
+            else validation(folder, low=args.low)
         )
         print(json.dumps(dict(run=str(folder), **report), allow_nan=False))

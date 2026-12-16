@@ -92,6 +92,36 @@ def test_normalization_and_running_moments():
     assert np.isfinite(leaf.grad).all()
 
 
+def test_pyramid_upsampling():
+    tape = ember.autograd.Tape()
+    rng = np.random.default_rng(42)
+    a = rng.standard_normal((2, 3, 7, 5)).astype(np.float32)
+    grad = rng.standard_normal((2, 3, 14, 10)).astype(np.float32)
+    x = tape.leaf(a)
+    y = q.nearest2x(x)
+    np.testing.assert_array_equal(y.numpy(), a.repeat(2, axis=2).repeat(2, axis=3))
+    tape.backward((y * tape.input(grad)).sum())
+    np.testing.assert_allclose(
+        x.grad, grad.reshape(2, 3, 7, 2, 5, 2).sum((3, 5)), atol=5e-7
+    )
+
+
+def test_pyramid_fine_head_gradient_reaches_coarse_path():
+    with pytest.raises(ValueError, match="both heads"):
+        q.build_model(device="cpu", pyramid=True)
+    m = q.build_model(device="cpu", multiscale=True, pyramid=True, deeper=True)
+    plain = q.build_model(device="cpu", multiscale=True, deeper=True)
+    tape = ember.autograd.Tape()
+    x = tape.input(np.random.default_rng(3).random((2, 3, 64, 64), dtype=np.float32))
+    z = m.forward(tape, x, True)
+    ref = plain.forward(tape, x, True)
+    np.testing.assert_array_equal(z.numpy()[..., 64:], ref.numpy()[..., 64:])
+    tape.backward(z[..., :64].sum())
+    for layer in (m.projection, m.residual, m.base[6]):
+        assert np.isfinite(layer.weight.grad).all()
+        assert np.linalg.norm(layer.weight.grad) > 0
+
+
 def same(model, state):
     for k, v in model.state_dict().items():
         np.testing.assert_array_equal(v, state[k], err_msg=k)

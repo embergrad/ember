@@ -6,6 +6,8 @@ prediction. See [quality results](QUALITY.md) for the validation trials
 and selected checkpoint. The [depth comparison](DEPTH.md) measures
 deeper networks, cross-scale target assignment and learning rate schedules
 with small-object recall and false positives at matched operating points.
+The [resolution study](HIRES.md) covers the feature pyramid, crop
+augmentation, 135-epoch training and live Spark monitoring.
 
 ## Original single-scale experiment
 

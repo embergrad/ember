@@ -4,7 +4,13 @@ import numpy as np
 import pytest
 
 from quality_report import select, weights
-from quality_train import epoch_train, learning_rate, parse
+from quality_train import (
+    epoch_train,
+    learning_rate,
+    milestones,
+    parse,
+    validation_epochs,
+)
 from train import save
 
 
@@ -104,3 +110,38 @@ def test_depth_selection():
     near = row(0.229, 0.5, 0.01)
     small = row(0.228, 0.5, 0.02)
     assert choose([top, near, small, row(0.227, 0.4, 0.05)]) is small
+
+
+def test_progressive_phases():
+    args = ["--run-dir", "unused"]
+    for opts in (
+        ["--pyramid"],
+        ["--geometry"],
+        ["--low-epochs", "6"],
+        ["--low-epochs", "0", "--low-batch", "3"],
+        ["--size", "256", "--epochs", "6", "--low-epochs", "6"],
+        ["--size", "160", "--epochs", "135", "--schedule", "--low-epochs", "108"],
+    ):
+        with pytest.raises(SystemExit):
+            parse(args + opts)
+    drops = milestones(135)
+    assert drops == [108, 125]
+    assert validation_epochs(135, 5, 100, drops) == {0, 1, *range(5, 136, 5), 101, 108}
+    cfg = dict(lr=0.001, drops=drops, schedule=True)
+    assert [
+        learning_rate(cfg, i) for i in [100, 101, 107, 108, 124, 125, 135]
+    ] == pytest.approx([0.001, 0.001, 0.001, 0.0003, 0.0003, 0.0001, 0.0001])
+
+
+def test_progressive_selection():
+    from hires_report import select_phase
+
+    low = dict(best_map50=0.25, fp_at_15=0.6, small_recall=0.04)
+    high = dict(best_map50=0.252, fp_at_15=0.7, small_recall=0.08)
+    assert select_phase([low, high]) is low
+    high["fp_at_15"] = 0.6
+    assert select_phase([low, high]) is high
+    high["fp_at_15"] = None
+    assert select_phase([low, high]) is low
+    high["best_map50"] = 0.26
+    assert select_phase([low, high]) is high

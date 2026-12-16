@@ -15,7 +15,9 @@ from PIL import Image
 import data
 
 ROOT = data.SOURCE / "yolo-family"
-SIZES = (128, 160)
+BASE_SIZES = (128, 160)
+HIGH_SIZES = (256, 320, 448)
+SIZES = BASE_SIZES + HIGH_SIZES
 COUNTS = dict(data.COUNTS, train=50000)
 SMALL = 0.04
 
@@ -27,7 +29,7 @@ ANNOTATIONS = {
 }
 
 
-def resize_pair(path):
+def resize_pair(path, sizes=BASE_SIZES):
     raw = path.read_bytes()
     if (
         hashlib.sha256(raw).hexdigest()
@@ -38,7 +40,7 @@ def resize_pair(path):
         rgb = im.convert("RGB")
         return [
             np.asarray(rgb.resize((s, s), Image.Resampling.BILINEAR)).transpose(2, 0, 1)
-            for s in SIZES
+            for s in sizes
         ]
 
 
@@ -75,7 +77,7 @@ def prepare(source, root, workers):
                     dtype=np.uint8,
                     shape=(len(ids), 3, s, s),
                 )
-                for s in SIZES
+                for s in BASE_SIZES
             ]
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for start in range(0, len(ids), 256):
@@ -89,7 +91,7 @@ def prepare(source, root, workers):
                     if start % 4096 == 0:
                         print(split, start + len(paths), flush=True)
             del images, arrays
-            hashes = {str(s): data.checksum(stage / f"{s}.npy") for s in SIZES}
+            hashes = {str(s): data.checksum(stage / f"{s}.npy") for s in BASE_SIZES}
             manifest = dict(
                 version=2,
                 split=split,
@@ -115,6 +117,37 @@ def grids(size, multiscale):
 def layout(size, multiscale):
     g = grids(size, multiscale)
     return (25, 1, sum(v * v for v in g)) if multiscale else (25, g[0], g[0])
+
+
+def transform(image, boxes, mirror, window):
+    """Translate a square crop, then sample at output pixel centers."""
+    size = image.shape[-1]
+    span, dx, dy = map(int, window)
+    left = (size - span) // 2 + dx
+    top = (size - span) // 2 + dy
+    retained = []
+    for label, x, y, r, b in boxes:
+        if mirror:
+            x, r = 1 - r, 1 - x
+        x, r = (x * size - left) / span, (r * size - left) / span
+        y, b = (y * size - top) / span, (b * size - top) / span
+        area = (r - x) * (b - y)
+        x, y, r, b = max(0, x), max(0, y), min(1, r), min(1, b)
+        if x < r and y < b and (r - x) * (b - y) >= area * 0.5:
+            retained.append([int(label), x, y, r, b])
+    if not retained:
+        return image, boxes
+    centers = ((2 * np.arange(size) + 1) * span) // (2 * size)
+    xs = centers + left
+    ys = centers + top
+    cols = np.clip(xs, 0, size - 1)
+    if mirror:
+        cols = size - 1 - cols
+    linear = np.clip(ys, 0, size - 1)[:, None] * size + cols
+    cropped = np.take(image.reshape(3, -1), linear, axis=1, mode="clip")
+    cropped[:, (ys < 0) | (ys >= size), :] = 114
+    cropped[:, :, (xs < 0) | (xs >= size)] = 114
+    return cropped, retained
 
 
 def sparse(boxes, size, multiscale, flip, assignment=False):
@@ -178,13 +211,17 @@ class Dataset:
         augment=False,
         multiscale=False,
         assignment=False,
+        geometric=False,
     ):
         if split not in COUNTS or (augment and split != "train"):
             raise ValueError("Augmentation is training-only")
+        if geometric and not augment:
+            raise ValueError("Geometric augmentation requires augment=True")
         self.size = size
         self.shape = layout(size, multiscale)
         self.multiscale = multiscale
         self.assignment = assignment
+        self.geometric = geometric
         self.seed = seed
         self.augment = augment
         self.split = split
@@ -220,14 +257,23 @@ class Dataset:
         self.ids = meta["ids"][:n]
         self.classes = meta["classes"]
         boxes = meta["boxes"][:n]
-        if data.checksum(path) != meta["images_sha256"][str(size)]:
+        if geometric:
+            self._annotations = boxes
+        if size in HIGH_SIZES:
+            length = 8192 if split == "train" and n <= 8192 else COUNTS[split]
+            cache = folder / f"{size}-{length}"
+            path = cache / "images.npy"
+            image_hash = (cache / "sha256").read_text().strip()
+        else:
+            image_hash = meta["images_sha256"][str(size)]
+        if data.checksum(path) != image_hash:
             raise ValueError("Image checksum mismatch")
         self.images = np.load(path, mmap_mode="r")[:n]
         if self.images.shape != (n, 3, size, size) or self.images.dtype != np.uint8:
             raise ValueError("Unexpected image layout")
         self.boxes = [np.asarray(b, dtype=np.float32) for b in boxes]
         self._targets = [sparse(boxes, size, multiscale, False, assignment)]
-        if augment:
+        if augment and not geometric:
             self._targets.append(sparse(boxes, size, multiscale, True, assignment))
         self.positives = len(self._targets[0][0])
         self._epoch = None
@@ -238,7 +284,7 @@ class Dataset:
             classes=self.classes,
             ids=self.ids,
             boxes=boxes,
-            images_sha256=meta["images_sha256"][str(size)],
+            images_sha256=image_hash,
         )
         self.manifest_sha256 = hashlib.sha256(
             json.dumps(fingerprint, separators=(",", ":")).encode()
@@ -269,16 +315,42 @@ class Dataset:
         ):
             raise ValueError("Expected contiguous float32 batch buffers")
         flip = np.zeros(n, dtype=bool)
+        targets = self._targets
+        rows_in_cache = indices
         if self.augment and epoch > 0:
             if self._epoch != epoch:
                 rng = np.random.default_rng([self.seed, epoch, 177])
                 self._random = rng.random((len(self), 2), dtype=np.float32)
+                if self.geometric:
+                    drift = self.size // 16
+                    self._windows = rng.integers(
+                        [self.size - 3 * drift, -drift, -drift],
+                        [self.size + 1, drift + 1, drift + 1],
+                        size=(len(self), 3),
+                    )
                 self._epoch = epoch
             random = self._random[indices]
             flip = random[:, 0] < 0.5
             gain = (0.8 + 0.4 * random[:, 1]).reshape(n, 1, 1, 1)
-            raw = self.images[indices]
-            raw[flip] = raw[flip, :, :, ::-1]
+            if self.geometric:
+                raw = np.empty(x.shape, dtype=np.uint8)
+                boxes = []
+                for j, idx in enumerate(indices):
+                    raw[j], labels = transform(
+                        self.images[idx],
+                        self._annotations[idx],
+                        flip[j],
+                        self._windows[idx],
+                    )
+                    boxes.append(labels)
+                targets = [
+                    sparse(boxes, self.size, self.multiscale, False, self.assignment)
+                ]
+                rows_in_cache = np.arange(n)
+                flip.fill(False)
+            else:
+                raw = self.images[indices]
+                raw[flip] = raw[flip, :, :, ::-1]
             np.multiply(raw, gain * (1 / 255), out=x)
             np.minimum(x, 1, out=x)
         else:
@@ -287,11 +359,11 @@ class Dataset:
         w = weights.reshape(n, 25, -1)
         out.fill(0)
         w.fill(0)
-        for flipped, (entries, offsets) in enumerate(self._targets):
+        for flipped, (entries, offsets) in enumerate(targets):
             batch = np.flatnonzero(flip == flipped)
             if not len(batch):
                 continue
-            rows = indices[batch].astype(np.int64)
+            rows = rows_in_cache[batch].astype(np.int64)
             starts = offsets[rows]
             counts = offsets[rows + 1] - starts
             w[batch, 0, :] = (1 / np.maximum(1, out.shape[-1] - counts))[:, None]
@@ -339,7 +411,7 @@ if __name__ == "__main__":
     prepare(args.source, args.root, args.workers)
     names, splits = image_ids(args.source)
     for split in COUNTS:
-        for size in SIZES:
+        for size in BASE_SIZES:
             ds = Dataset(split, args.root, size)
             if ds.ids != splits[split] or ds.classes != names:
                 raise ValueError("Wrong image IDs or names")

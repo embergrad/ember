@@ -1,31 +1,63 @@
 """Evaluate the single- or two-head detector with the same AP50 protocol as v1."""
 
 import argparse
+import ctypes
+from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import numpy as np
 
 from evaluate import metrics
-from quality_data import Dataset, ROOT, grids, layout
+from quality_data import Dataset, ROOT, SIZES, grids, layout
+
+
+@lru_cache(maxsize=1)
+def host_nms(path):
+    func = ctypes.CDLL(path).oi20_nms
+    func.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_void_p]
+    func.restype = ctypes.c_int
+    return func
 
 
 def nms(rows, threshold):
     """Sort once, suppress per class across both heads, keep original tie order."""
     rows = rows[np.argsort(-rows[:, 1], kind="stable")]
     keep = np.ones(len(rows), dtype=bool)
+    if (path := os.getenv("OI_NMS_LIB")) and rows.dtype == np.float32:
+        rows = np.ascontiguousarray(rows)
+        if rows.shape[1] != 6 or host_nms(path)(
+            rows.ctypes.data, len(rows), threshold, keep.ctypes.data
+        ):
+            raise RuntimeError("Host NMS failed")
+        return rows[keep]
     for label in np.unique(rows[:, 0]):
         ids = np.flatnonzero(rows[:, 0] == label)
         if len(ids) < 2:
             continue
         x, y, r, b = rows[ids, 2:].T
         area = (r - x) * (b - y)
-        w = np.maximum(0, np.minimum(r[:, None], r) - np.maximum(x[:, None], x))
-        h = np.maximum(0, np.minimum(b[:, None], b) - np.maximum(y[:, None], y))
-        inter = w * h
-        suppress = np.triu(inter > threshold * (area[:, None] + area - inter), 1)
-        for i in np.flatnonzero(np.any(suppress, axis=1)):
-            if keep[ids[i]]:
-                keep[ids[suppress[i]]] = False
+        # Bound temporary allocations even if every cell predicts one class.
+        for start in range(0, len(ids), 256):
+            block = slice(start, start + 256)
+            tail = slice(start, None)
+            w = np.maximum(
+                0,
+                np.minimum(r[block, None], r[tail])
+                - np.maximum(x[block, None], x[tail]),
+            )
+            h = np.maximum(
+                0,
+                np.minimum(b[block, None], b[tail])
+                - np.maximum(y[block, None], y[tail]),
+            )
+            inter = w * h
+            suppress = np.triu(
+                inter > threshold * (area[block, None] + area[tail] - inter), 1
+            )
+            for i in np.flatnonzero(np.any(suppress, axis=1)):
+                if keep[ids[start + i]]:
+                    keep[ids[tail][suppress[i]]] = False
     return rows[keep]
 
 
@@ -37,9 +69,15 @@ def decode(logits, score_threshold=0.0, nms_iou=0.5):
     if not (0 <= score_threshold <= 1 and 0 <= nms_iou <= 1):
         raise ValueError("Invalid thresholds")
     multi = z.shape[-2] == 1
-    size = next((s for s in (128, 160) if z.shape[1:] == layout(s, multi)), None)
+    size = next((s for s in SIZES if z.shape[1:] == layout(s, multi)), None)
     if size is None:
         raise ValueError("Unsupported head layout")
+    if size >= 256 and len(z) > 32:
+        return [
+            rows
+            for i in range(0, len(z), 32)
+            for rows in decode(z[i : i + 32], score_threshold, nms_iou)
+        ]
     heads = []
     start = 0
     for g in grids(size, multi):
@@ -78,7 +116,7 @@ if __name__ == "__main__":
     p.add_argument("logits", type=Path)
     p.add_argument("--root", type=Path, default=ROOT)
     p.add_argument("--split", choices=("validation", "test"), default="validation")
-    p.add_argument("--size", type=int, choices=(128, 160), default=160)
+    p.add_argument("--size", type=int, choices=SIZES, default=160)
     p.add_argument("--multiscale", action="store_true")
     args = p.parse_args()
     ds = Dataset(args.split, args.root, args.size, multiscale=args.multiscale)

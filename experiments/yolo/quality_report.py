@@ -96,7 +96,9 @@ def inspect(folder):
     require(len(devices) == 1 and None not in devices, "Missing or ambiguous GPU")
     warm = sum(r["elapsed_s"] for r in train[1:])
     shared = (
-        run["extension_sha256"],
+        run["torch"]
+        if cfg.get("mode", "").startswith("torch-")
+        else run["extension_sha256"],
         devices.pop(),
         cfg["classes"],
         cfg["seed"],

@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -25,6 +26,8 @@ def fixture(multi=False, augment=False, assignment=False):
     ds.seed = 42
     ds._epoch = None
     ds.augment = augment
+    ds.geometric = False
+    ds._annotations = boxes
     ds.size = 128
     ds.multiscale = multi
     ds.assignment = assignment
@@ -37,6 +40,40 @@ def fixture(multi=False, augment=False, assignment=False):
 
 
 class QualityData(unittest.TestCase):
+    def test_geometry(self):
+        image = np.arange(3 * 16 * 16, dtype=np.uint8).reshape(3, 16, 16)
+        boxes = [[0, 0.25, 0.25, 0.75, 0.75], [1, 0, 0, 0.1, 0.1]]
+        crop, labels = q.transform(image, boxes, True, (12, 1, -1))
+        # left=3, top=1 in mirrored coordinates, scale 16/12.
+        self.assertEqual(len(labels), 1)
+        np.testing.assert_allclose(labels[0], [0, 1 / 12, 3 / 12, 9 / 12, 11 / 12])
+        self.assertEqual(crop[0, 0, 0], image[0, 1, 12])
+        self.assertEqual(crop[0, -1, -1], image[0, 12, 1])
+        shifted, _ = q.transform(image, boxes, False, (16, -1, 1))
+        self.assertTrue((shifted[:, :, 0] == 114).all())
+        self.assertTrue((shifted[:, -1] == 114).all())
+        unchanged, original = q.transform(image, boxes[1:], False, (12, 1, -1))
+        np.testing.assert_array_equal(unchanged, image)
+        self.assertEqual(original, boxes[1:])
+        ds = fixture(True, True, True)
+        ds.geometric = True
+        a = ds.batch([0, 1, 2], epoch=2)
+        b = ds.batch([2, 0, 1], epoch=2)
+        for left, right in zip(a, b, strict=True):
+            np.testing.assert_array_equal(left[[2, 0, 1]], right)
+        np.testing.assert_allclose(a[2][:, 0].sum(axis=(1, 2)), 2 / 3, atol=1e-6)
+
+    def test_high_resolution_nms(self):
+        rng = np.random.default_rng(42)
+        for size in q.HIGH_SIZES:
+            z = rng.standard_normal((1, *q.layout(size, True)), dtype=np.float32)
+            # One heavily populated class spans multiple NMS blocks.
+            z[:, 5, :, :700] = 15
+            with patch.dict(os.environ, OI_NMS_LIB=""):
+                expected = qe.decode(z)
+            np.testing.assert_array_equal(expected[0], qe.decode(z)[0])
+            self.assertEqual(z.shape[-1], 5 * (size // 16) ** 2)
+
     def test_assignment(self):
         boxes = [[[0, 0.4, 0.4, 0.5, 0.5], [1, 0.41, 0.41, 0.49, 0.49]]]
         with self.assertRaises(ValueError):

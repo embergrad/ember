@@ -7,6 +7,13 @@ import ember_model
 from quality_loss import objective_loss
 
 
+def nearest2x(x):
+    """Replicate each stride-16 feature into its four stride-8 cells."""
+    n, c, h, w = x.shape
+    tiled = x.reshape(n * c, h, 1, w, 1).expand(n * c, h, 2, w, 2)
+    return tiled.contiguous().view(n, c, 2 * h, 2 * w)
+
+
 class BatchNorm:
     """Channel normalization with trainable affine parameters and FP32 EMA."""
 
@@ -53,9 +60,13 @@ class BatchNorm:
 
 
 class Detector:
-    def __init__(self, classes, seed, device, bn, multiscale, deeper=False):
+    def __init__(
+        self, classes, seed, device, bn, multiscale, deeper=False, pyramid=False
+    ):
         if deeper and not bn:
             raise ValueError("The deeper backbone requires batch normalization")
+        if pyramid and not (bn and multiscale):
+            raise ValueError("The pyramid requires normalization and both heads")
         self.base = ember_model.build_model(classes, seed, device)
         self.norms = [BatchNorm(c, device) for c in (64, 96, 96)] if bn else []
         self.multiscale = multiscale
@@ -80,6 +91,11 @@ class Detector:
             norm = BatchNorm(96, device)
             norm.gamma.assign(np.full(96, 0.1, np.float32))
             self.norms.append(norm)
+        # Project at the smaller resolution. The lateral features are already
+        # 64 channels wide, so no additional convolution is needed there.
+        self.projection = None
+        if pyramid:
+            self.projection = ember.nn.Conv2d(96, 64, 1, bias=False, device=device)
 
     def parameters(self):
         return (
@@ -87,6 +103,7 @@ class Detector:
             + [p for norm in self.norms for p in (norm.gamma, norm.beta)]
             + (self.small.parameters() if self.multiscale else [])
             + (self.residual.parameters() if self.residual is not None else [])
+            + (self.projection.parameters() if self.projection is not None else [])
         )
 
     def _buffers(self):
@@ -127,7 +144,10 @@ class Detector:
             if self.norms and block >= 2:
                 x = self.norms[block - 2](tape, x, training)
             if self.multiscale and block == 2:
-                fine = self.small(x)
+                if self.projection is None:
+                    fine = self.small(x)
+                else:
+                    lateral = x
         x = self.base[12](x)
         if self.norms:
             x = self.norms[2](tape, x, training)
@@ -135,6 +155,8 @@ class Detector:
         if self.residual is not None:
             branch = self.norms[3](tape, self.residual(x), training)
             x = (x + branch).relu_()
+        if self.projection is not None:
+            fine = self.small(lateral + nearest2x(self.projection(x)))
         x = self.base[14](x)
         if self.multiscale:
             batch, channels, _, _ = x.shape
@@ -145,9 +167,16 @@ class Detector:
 
 
 def build_model(
-    classes=20, seed=42, device="gpu", *, bn=True, multiscale=False, deeper=False
+    classes=20,
+    seed=42,
+    device="gpu",
+    *,
+    bn=True,
+    multiscale=False,
+    deeper=False,
+    pyramid=False,
 ):
-    return Detector(classes, seed, device, bn, multiscale, deeper)
+    return Detector(classes, seed, device, bn, multiscale, deeper, pyramid)
 
 
 def output_shape(count, size, classes, multiscale):

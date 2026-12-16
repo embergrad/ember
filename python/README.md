@@ -62,6 +62,21 @@ backward pass frees each intermediate value as soon as it is not needed.
 
 See the [Python guide](https://nico-byte.github.io/ember/getting-started/python/) for the full API.
 
+## Training state in the 0.5.0 API
+
+Use `model.named_parameters()` and `model.named_buffers()` to inspect a model.
+`model.train()` and `model.eval()` set child modes recursively. Move the
+model to its target device before constructing the optimizer. Master weights
+remain float32 when using a BF16 tape.
+
+Call `ember.checkpoint.save("run.npz", model, opt, step=completed)` between
+updates. Recreate the same model and optimizer in parameter order, then
+call `completed = ember.checkpoint.load("run.npz", model, opt)`. The numeric
+archive contains weights, persistent buffers, training and freeze flags,
+SGD or Adam state and Ember's host RNG. Keep external random generators
+and data order separately. Use a fresh tape and recapture any GPU graphs.
+See the [checkpoint guide](https://nico-byte.github.io/ember/guide/save-load/).
+
 ## Training on a GPU
 
 Create the layers with `device="gpu"` and put the batches in `ember.Tensor`s on the GPU.
@@ -163,8 +178,9 @@ result dtype.
 | -------------------- | ------------------------------------------------------------------------ |
 | `matmul(a, b)`       | `a @ b`, with the shape rules of `numpy.matmul` (1D, 2D, batches, broadcasting). |
 | `matmul_nt(a, b)`    | `a @ b.T` for 2D arrays.                                                 |
+| `matmul_tn(a, b)`    | `a.T @ b` for 2D arrays.                                                 |
 
-Both accept float32 and float64 arrays. The result is float64 if an operand is float64.
+All three accept float32 and float64 arrays. The result is float64 if an operand is float64.
 `out=` writes the result into an array you give, which saves the page faults of a new
 array for a large result.
 

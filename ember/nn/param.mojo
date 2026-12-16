@@ -65,6 +65,16 @@ struct Parameter[dtype: DType](Copyable):
         self.value = value^
         self._flag = ArcPointer(_GradFlag(False))
 
+    def __init__(out self, *, share: Self):
+        """Tie another layer to this parameter, including gradient storage.
+
+        Args:
+            share: The parameter whose values, gradient and flags to share.
+        """
+        self.value = share.value.view()
+        self.grad = share.grad.view()
+        self._flag = share._flag.copy()
+
     def __init__(out self, *, copy: Self):
         """Deep copy: the value, the gradient and the flag.
 

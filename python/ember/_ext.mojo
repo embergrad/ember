@@ -26,6 +26,7 @@ from std.python.bindings import PythonModuleBuilder
 from max.algorithm import parallelize
 
 from ember import Tensor, matmul_into, matmul_nt_into
+from ember.ops import matmul_tn_into
 from ember.tensor import Device, Event, StepGraph, Stream, capture, gpu_count
 from ember.tensor.stream import _Pinned
 import ember.autograd as ag
@@ -38,6 +39,7 @@ from ember.interop import from_numpy, numpy_view
 from ember.kernels.cpu.parallel import PARALLEL_GRAIN, _POOL_OWNER
 from ember.nn import Conv2d, Linear, Parameter, ParamRef
 from ember.nn import seed as seed_layers
+from ember.nn import get_rng_state as get_state, set_rng_state as set_state
 from ember.ops import (
     get_float32_matmul_precision,
     set_float32_matmul_precision,
@@ -47,7 +49,7 @@ from ember.ops import (
     sigmoid as sigmoid_eager,
     tanh as tanh_eager,
 )
-from ember.optim import Adam, SGD
+from ember.optim import Adam, OptimizerState, SGD
 
 comptime F32 = DType.float32
 comptime BF16 = DType.bfloat16
@@ -65,7 +67,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[gemm](
             "gemm",
             docstring=(
-                "gemm(result, a, b, transpose_b): write a @ b (or a @ b.T) into"
+                "gemm(result, a, b, mode): write NN (0), NT (1) or TN (2) into"
                 " result. All three must be C-contiguous 2D arrays of one"
                 " dtype, float32 or float64."
             ),
@@ -77,6 +79,8 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[conv2d]("conv2d")
         m.def_function[max_pool2d]("max_pool2d")
         m.def_function[seed]("seed")
+        m.def_function[get_rng_state]("get_rng_state")
+        m.def_function[set_rng_state]("set_rng_state")
         # Devices, tensors and step capture.
         m.def_function[gpus]("gpu_count")
         m.def_function[set_precision]("set_float32_matmul_precision")
@@ -145,11 +149,15 @@ def PyInit__ext() abi("C") -> PythonObject:
         _register_tape[BF16](m, "TapeBF16")
         _ = (
             m.add_type[PySGD]("SGD")
+            .def_method[PySGD.snapshot]("snapshot")
+            .def_method[PySGD.restore]("restore")
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
         )
         _ = (
             m.add_type[PyAdam]("Adam")
+            .def_method[PyAdam.snapshot]("snapshot")
+            .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
@@ -167,11 +175,13 @@ def PyInit__ext() abi("C") -> PythonObject:
 def _gemm[
     dtype: DType
 ](
-    result: PythonObject, a: PythonObject, b: PythonObject, transpose_b: Bool
+    result: PythonObject, a: PythonObject, b: PythonObject, mode: Int
 ) raises:
     # Views without copies; the Python side made the arrays C-contiguous.
     var c = numpy_view[dtype](result)
-    if transpose_b:
+    if mode == 2:
+        matmul_tn_into(c, numpy_view[dtype](a), numpy_view[dtype](b))
+    elif mode == 1:
         matmul_nt_into(c, numpy_view[dtype](a), numpy_view[dtype](b))
     else:
         matmul_into(c, numpy_view[dtype](a), numpy_view[dtype](b))
@@ -181,15 +191,15 @@ def gemm(
     result: PythonObject,
     a: PythonObject,
     b: PythonObject,
-    transpose_b: PythonObject,
+    mode: PythonObject,
 ) raises -> PythonObject:
-    """Write `a @ b`, or `a @ b.T`, into `result`.
+    """Write `a @ b`, `a @ b.T` or `a.T @ b` into `result`.
 
     Args:
         result: The output array, C-contiguous, shape [m, n].
-        a: The left operand, C-contiguous, shape [m, k].
+        a: The left operand, C-contiguous, shape [m, k] or [k, m].
         b: The right operand, C-contiguous, shape [k, n] or [n, k].
-        transpose_b: If true, calculate `a @ b.T`.
+        mode: 0 for NN, 1 for NT, 2 for TN.
 
     Returns:
         None.
@@ -199,11 +209,13 @@ def gemm(
         fit.
     """
     var dtype = String(result.dtype)
-    var nt = Int(py=transpose_b) != 0
+    var op = Int(py=mode)
+    if op < 0 or op > 2:
+        raise Error("ember: invalid GEMM mode")
     if dtype == "float32":
-        _gemm[DType.float32](result, a, b, nt)
+        _gemm[DType.float32](result, a, b, op)
     elif dtype == "float64":
-        _gemm[DType.float64](result, a, b, nt)
+        _gemm[DType.float64](result, a, b, op)
     else:
         raise Error("ember: unsupported dtype " + dtype)
     return PythonObject(None)
@@ -386,6 +398,15 @@ def max_pool2d(
     return _to_numpy(
         max_pool2d_eager(_array(x), Int(py=kernel), Int(py=stride))
     )
+
+
+def get_rng_state() raises -> PythonObject:
+    return _shape(get_state())
+
+
+def set_rng_state(words: PythonObject) raises -> PythonObject:
+    set_state(_ints(words))
+    return PythonObject(None)
 
 
 def seed(value: PythonObject) raises -> PythonObject:
@@ -2183,6 +2204,18 @@ struct PySGD(Movable, Writable):
     def __init__(out self, var opt: SGD[F32]):
         self.opt = opt^
 
+    @staticmethod
+    def snapshot(py_self: PythonObject) raises -> PythonObject:
+        var s = py_self.downcast_value_ptr[Self]()[].opt.state_dict()
+        return PythonObject(Float64(s.lr))
+
+    @staticmethod
+    def restore(py_self: PythonObject, rate: PythonObject) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[].opt
+        var state = OptimizerState[F32](opt.params, adam=False, lr=Float32(Float64(py=rate)))
+        opt.load_state_dict(state)
+        return PythonObject(None)
+
     def write_to(self, mut writer: Some[Writer]):
         writer.write("SGD")
 
@@ -2205,6 +2238,29 @@ struct PyAdam(Movable, Writable):
 
     def __init__(out self, var opt: Adam[F32]):
         self.opt = opt^
+
+    @staticmethod
+    def snapshot(py_self: PythonObject) raises -> PythonObject:
+        var s = py_self.downcast_value_ptr[Self]()[].opt.state_dict()
+        var out = Python.list(s.steps)
+        for i in range(len(s.m)):
+            out.append(_to_numpy(s.m[i]))
+            out.append(_to_numpy(s.v[i]))
+        return out
+
+    @staticmethod
+    def restore(py_self: PythonObject, args: PythonObject) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[].opt
+        var state = OptimizerState[F32](opt.params, adam=True, lr=Float32(Float64(py=args[0])))
+        state.beta1 = Float32(Float64(py=args[1]))
+        state.beta2 = Float32(Float64(py=args[2]))
+        state.eps = Float32(Float64(py=args[3]))
+        state.steps = Int(py=args[4])
+        for i in range(len(opt.params)):
+            state.m.append(from_numpy[F32](args[5 + 2*i]))
+            state.v.append(from_numpy[F32](args[6 + 2*i]))
+        opt.load_state_dict(state)
+        return PythonObject(None)
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Adam")

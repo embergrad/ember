@@ -36,6 +36,7 @@ MODULE_GROUPS = {
     "autograd/__init__": "Tape and values",
     "gpu/__init__": "GPU transfers, events and tuning",
     "data/__init__": "Training batches",
+    "checkpoint/__init__": "Training checkpoints",
 }
 # The order of the modules on the page.
 MODULES = [
@@ -45,6 +46,7 @@ MODULES = [
     "_compile",
     "gpu/__init__",
     "data/__init__",
+    "checkpoint/__init__",
 ]
 SKIPPED_METHODS = {"__init__", "__repr__"}
 WIDTH = 88

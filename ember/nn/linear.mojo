@@ -7,7 +7,7 @@ from std.sys import simd_width_of
 
 from ember.autograd import linear
 from ember.autograd.tape import Tape, Value
-from ember.nn.module import Module
+from ember.nn.module import Module, _Transfer
 from ember.nn.param import Parameter, ParamRef
 from ember.ops.matmul import matmul_nt
 from ember.ops.scale import add_rows_
@@ -48,6 +48,78 @@ struct Linear[dtype_: DType](Module, Writable):
     var bias: Parameter[Self.dtype]
     """The bias, shape [1, out_features]."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def __init__[
+        src: DType
+    ](
+        out self, source: Linear[src], mut transfer: _Transfer[src, Self.dtype]
+    ) raises:
+        """Copy a layer using a shared parameter conversion.
+
+        Parameters:
+            src: Original element type.
+
+        Args:
+            source: Layer to copy.
+            transfer: Conversion cache for tied parameters.
+
+        Raises:
+            An error if copying fails.
+        """
+        self.in_features = source.in_features
+        self.out_features = source.out_features
+        self.has_bias = source.has_bias
+        self.training = source.training
+        self.name = source.name.copy()
+        self.weight = transfer.convert(source.weight)
+        self.bias = transfer.convert(source.bias)
+
+    def to[dst: DType = Self.dtype](self, device: Device) raises -> Linear[dst]:
+        """Copy parameters to a fresh model with empty gradients.
+
+        Parameters:
+            dst: Destination element type.
+
+        Args:
+            device: Destination device.
+
+        Returns:
+            An independent copy preserving training mode and frozen weights.
+
+        Raises:
+            An error if allocation or transfer fails.
+        """
+        var transfer = _Transfer[Self.dtype, dst](device)
+        return Linear[dst](self, transfer)
+
+    def named_parameters(self) -> List[Tuple[String, ParamRef[Self.dtype]]]:
+        """List distinct parameters in declaration order.
+
+        Returns:
+            Local names and shared parameter references.
+        """
+        var result = List[Tuple[String, ParamRef[Self.dtype]]]()
+        result.append(("weight", ParamRef(self.weight)))
+        if self.has_bias and not ParamRef(self.weight).same_as(
+            ParamRef(self.bias)
+        ):
+            result.append(("bias", ParamRef(self.bias)))
+        return result^
+
     def __init__(
         out self,
         in_features: Int,
@@ -75,6 +147,7 @@ struct Linear[dtype_: DType](Module, Writable):
             raise Error("linear: invalid layer dimensions")
         self.in_features = in_features
         self.out_features = out_features
+        self.training = True
         self.has_bias = bias
         self.name = name
 
@@ -144,7 +217,7 @@ struct Linear[dtype_: DType](Module, Writable):
         """
         var params = List[ParamRef[Self.dtype]]()
         params.append(ParamRef(self.weight))
-        if self.has_bias:
+        if self.has_bias and not params[0].same_as(ParamRef(self.bias)):
             params.append(ParamRef(self.bias))
         return params^
 

@@ -198,10 +198,24 @@ optional. The stable training core must work on the official distribution.
 
 ### 0.5.0 — Stable training core
 
-Complete named parameters, buffers, device and dtype conversion, `train()` and
-`eval()`. Save and restore model, optimizer and random state. Test resumed training
-against uninterrupted steps. Verify Python coverage and CPU/GPU behavior for the
-core, including gradient tests for every differentiable operation.
+The [0.5.0 release checklist](release-readiness.md) describes how to
+verify an installation and publish measurements.
+
+- [x] Add named Python parameters, persistent and transient buffers, recursive
+  `train()` and `eval()`, and device movement with float32 master weights.
+- [x] Expose SGD and Adam snapshots and exact host Philox stream restoration.
+- [x] Save [Python training checkpoints](guide/save-load.md#resume-python-training)
+  and compare resumed updates against uninterrupted CPU and GPU runs.
+- [x] Check the operation and gradient inventory, generated Mojo and Python
+  references, binding coverage and strict site build.
+- [x] Run installed-wheel tests with a visible GPU and recheck checkpoint,
+  module and optimizer behavior with CUDA masked.
+- [x] Verify the release script preview and generated package metadata in
+  an isolated checkout. List the versioned benchmark suite.
+- [x] Complete native CPU and GPU regression checks, including the updated
+  strided transfer test.
+- [ ] Verify the published artifacts and run the minor-release suite on
+  the tagged build before publishing new measurements.
 
 ### 0.6: optimizers and losses
 

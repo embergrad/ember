@@ -75,6 +75,18 @@ See [compiled handles](performance/gpu-kernels.md#why-the-compiled-kernels-are-n
 [ordered slices](performance/gpu-matmul.md#ordered-slices) and
 [graph lifetimes](performance/gpu-training.md#step-capture).
 
+## Random state
+
+Mojo 1.2.0 exposes seeding but lacks a public snapshot of the shared
+Philox generator. Ember isolates its dependency on the private
+`std.random._rng._get_global_random_state` in `ember/nn/init.mojo`.
+The checkpoint stores the two key words, four counter words, four cached
+lanes and next lane index individually. Saving just the seed or counter
+loses the position after an odd number of float draws. When upgrading
+Mojo, check the seeded sequence and partial-block restore tests in
+`test/python/test_checkpoint.py`. Change the checkpoint RNG identifier
+if the algorithm or state representation changes.
+
 ## CPU runtime
 
 | ID | Observation | Consequence or response |

@@ -19,7 +19,7 @@ Requires **Mojo 1.2.0** (pinned in `pyproject.toml`) and Linux or macOS. On Wind
 pip install ember-mojo
 ```
 
-The training examples require **Ember 0.4.0 or later**. Upgrading from 0.3.x?
+The training step below requires **Ember 0.4.0 or later**. Upgrading from 0.3.x?
 See the [Python migration guide](docs/getting-started/python.md#moving-from-03x)
 for the new layer, loss and optimizer imports.
 
@@ -42,10 +42,28 @@ opt.zero_grad()
 tape.reset()
 ```
 
-The first import compiles Ember for your CPU (a few seconds). See
+The first import compiles the native extension and can take several minutes. See
 [Use Ember from Python](https://nico-byte.github.io/ember/getting-started/python/).
-The development version also supports [overlapping input uploads with GPU
-training](docs/guide/pipeline.md) through `ember.data.BatchPipeline`.
+
+### Training state in the 0.5.0 API
+
+Modules track named parameters and registered buffers. `train()` and `eval()`
+set the mode of child layers recursively. Move the model to its device before
+building the optimizer. Python uses float32 master weights and supports a
+BF16 tape for mixed precision.
+
+```python
+ember.checkpoint.save("run.npz", model, opt, step=1)
+# In a new process, first recreate the model and optimizer in the same order.
+completed = ember.checkpoint.load("run.npz", model, opt)
+```
+
+[Training checkpoints](docs/guide/save-load.md) include persistent buffers,
+training and freeze flags, SGD or Adam state and Ember's random stream.
+Save sampler and external RNG state separately. Recreate tapes and recapture
+GPU graphs after loading. Mojo provides typed in-memory snapshots.
+[Overlapping input uploads](docs/guide/pipeline.md) is opt-in through
+`ember.data.BatchPipeline`.
 
 ## GPU tuning
 
@@ -60,15 +78,16 @@ for measurements, supported settings and instructions for testing another card.
   does not.
 - `map`: a formula over the elements of up to eight tensors and scalars, compiled into one
   loop or one GPU kernel, with no temporary tensors.
-- `matmul` with `torch.matmul` semantics (1-D, 2-D, batched, broadcasting), and `matmul_nt`
-  for `a @ b.T` without copying `b.T`.
+- `matmul` with `torch.matmul` semantics (1-D, 2-D, batched, broadcasting).
+  `matmul_nt` and `matmul_tn` compute `a @ b.T` and `a.T @ b` without materializing
+  the transpose.
 - `autograd.Tape`: reverse-mode automatic differentiation. The forward pass records each
   operation on a tape, and `tape.backward(loss)` writes the gradients into the parameters.
 - `nn.Linear`, `nn.Conv2d`, `nn.MaxPool2d`, `nn.ReLU` (also in place), `nn.Sigmoid`,
   `nn.Tanh`, `nn.Flatten`, `nn.Sequential` and the `nn.Module` trait for models. MSE and
   cross-entropy losses. `optim.SGD` and `optim.Adam`
   update the parameters from their gradients.
-- The same training API from Python, on NumPy arrays (`pip install ember-mojo`).
+- Python bindings for training on NumPy arrays (`pip install ember-mojo`).
 - `ember.compile` in Python: a function of NumPy operations becomes one loop or one GPU
   kernel, with its derivative, on arrays and on the tape.
 

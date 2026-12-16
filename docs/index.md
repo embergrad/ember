@@ -20,17 +20,24 @@ Explore the [benchmark results](performance/results.md) or
   one loop or one GPU kernel.
 - **`matmul`**: matrix products with the semantics of `torch.matmul`, including
   batches and broadcasting.
-- **`matmul_nt`**: `a @ b.T` without a copy of `b.T`.
+- **`matmul_nt`** and **`matmul_tn`** compute `a @ b.T` and `a.T @ b`
+  without materializing the transpose.
 - **`autograd.Tape`**: reverse-mode automatic differentiation. The forward pass records each
   operation on a tape. `tape.backward(loss)` runs the backward functions in reverse order.
 - **`nn.Linear`, `nn.Conv2d`, `nn.MaxPool2d`, `nn.Sequential`, `nn.Module`**: layers and
   models whose parameters the tape trains.
 - **`optim.SGD`, `optim.Adam`**: optimizers that update the parameters of the layers.
-- **GPU kernels**: every operation of a training step runs on the GPU. `capture` records a
+- **[Training state](guide/save-load.md)** in the 0.5.0 API includes named
+  parameters, persistent buffers, recursive training modes, optimizer history
+  and Ember's random stream. Python saves numeric NPZ checkpoints. Mojo uses
+  typed in-memory snapshots. Keep the data cursor and sampler state separately.
+- **GPU kernels**: `capture` records a
   step once and replays it with one call. Float32 products can run on tensor cores in TF32,
   and a tape can compute a step in bfloat16.
-- **Python**: `pip install ember-mojo` gives the same training API on NumPy arrays.
+- **Python**: `pip install ember-mojo` provides training on NumPy arrays.
   `ember.compile` turns a Python function into one loop or one GPU kernel.
+  Python modules keep float32 master weights. Move them before optimizer
+  construction and recapture training graphs after restoring a checkpoint.
 
 The [autograd design](autograd/design.md) describes how the tape works, and the
 [training guide](guide/training.md) shows a complete training step.

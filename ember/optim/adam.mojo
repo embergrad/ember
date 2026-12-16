@@ -8,6 +8,7 @@ from ember.kernels.cpu.optim import adam_update
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
+from ember.optim.state import OptimizerState, _independent
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
@@ -126,6 +127,70 @@ struct Adam[dtype_: DType](Optimizer):
         self.beta2 = beta2
         self.eps = eps
         self.steps = 0
+
+    def state_dict(self) raises -> OptimizerState[Self.dtype]:
+        """Snapshot settings and buffers at a step boundary.
+
+        Returns:
+            Independent CPU state in parameter order.
+
+        Raises:
+            During capture or if a transfer fails.
+        """
+        var state = OptimizerState[Self.dtype](
+            self.params, adam=True, lr=self.lr
+        )
+        state.beta1 = self.beta1
+        state.beta2 = self.beta2
+        state.eps = self.eps
+        state.steps = self.steps
+        if len(self._counts):
+            state.steps = Int(self._counts[0].cpu().load(0))
+            for p in self.params:
+                if p.device().is_cpu() and self.steps != state.steps:
+                    raise Error("Adam: inconsistent CPU and GPU step counts")
+        for i in range(len(self.params)):
+            state.m.append(_independent(self._m[i], Device.cpu()))
+            state.v.append(_independent(self._v[i], Device.cpu()))
+        for ref master in self._master:
+            state.master.append(_independent(master, Device.cpu()))
+        return state^
+
+    def load_state_dict(mut self, state: OptimizerState[Self.dtype]) raises:
+        """Restore after loading model weights. Recapture all training graphs.
+
+        Args:
+            state: CPU snapshot in the same parameter order.
+
+        Raises:
+            For invalid state, capture or failed transfer before replacement.
+        """
+        state._check(self.params, adam=True)
+        var masters = List[Tensor[Self.state_dtype]]()
+        for i in range(len(state.master)):
+            masters.append(
+                _independent(state.master[i], self.params[i].device())
+            )
+        var moments = List[Tensor[Self.state_dtype]]()
+        var variances = List[Tensor[Self.state_dtype]]()
+        for i in range(len(self.params)):
+            var device = self.params[i].device()
+            moments.append(_independent(state.m[i], device))
+            variances.append(_independent(state.v[i], device))
+        var counts = List[Tensor[DType.float64]]()
+        if len(self._counts):
+            var counter = Tensor[DType.float64].zeros([3], Device.cpu())
+            counter.store(0, Float64(state.steps))
+            counts.append(counter.to(self._counts[0].device()))
+        self._counts = counts^
+        self._m = moments^
+        self._v = variances^
+        self.steps = state.steps
+        self.beta1 = state.beta1
+        self.beta2 = state.beta2
+        self.eps = state.eps
+        self._master = masters^
+        self.lr = state.lr
 
     def step(mut self) raises:
         """Update every parameter that has a gradient with one Adam step.

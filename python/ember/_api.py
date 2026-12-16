@@ -38,6 +38,7 @@ import math
 import operator
 from numbers import Real
 import threading
+import weakref
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1069,6 +1070,27 @@ def seed(value: int) -> None:
     _ext.seed(int(value))
 
 
+def get_rng_state() -> np.ndarray:
+    """Return a detached uint32 snapshot of Ember's shared host Philox stream."""
+    return np.array(_ext.get_rng_state(), dtype=np.uint32)
+
+
+def _validate_rng_state(state):
+    if (
+        not isinstance(state, np.ndarray)
+        or state.dtype != np.uint32
+        or state.shape != (11,)
+        or state[10] > 4
+    ):
+        raise ValueError("expected 11 uint32 Philox words with cache index 0..4")
+
+
+def set_rng_state(state: np.ndarray) -> None:
+    """Restore a get_rng_state() snapshot between random operations."""
+    _validate_rng_state(state)
+    _ext.set_rng_state(state.tolist())
+
+
 # --------------------------------------------------------------------------- #
 # Parameters and layers
 # --------------------------------------------------------------------------- #
@@ -1085,6 +1107,12 @@ class Parameter:
             else _ext.parameter(_f32(data), _device(device))
         )
         self.name = name
+        self._optimizers = weakref.WeakSet()
+
+    @property
+    def dtype(self) -> str:
+        """The master weight dtype. Mixed-precision tapes also keep float32 masters."""
+        return "float32"
 
     @property
     def shape(self) -> tuple:
@@ -1133,6 +1161,8 @@ class Module:
     module on a Value records it on that value's tape, calling it on an
     array runs it directly."""
 
+    training = True
+
     def forward(self, x):
         """The output for `x`. A `Value` is recorded on its tape and gives
         a `Value`; an array runs directly and gives an array. A subclass
@@ -1149,31 +1179,245 @@ class Module:
             parameter.requires_grad_(enabled)
         return self
 
+    def _walk(self, *, persistent_only=False):
+        # Parameters and buffers can be shared through several module paths.
+        # Keep the first path and break cycles, even through Python containers.
+        seen = set()
+
+        def visit(value, path, persistent=None):
+            if (
+                not isinstance(value, (Parameter, Module, list, tuple, dict))
+                and persistent is None
+            ):
+                return
+            if id(value) in seen:
+                return
+            seen.add(id(value))
+            if isinstance(value, Module):
+                yield path, value, None
+                buffers = vars(value).get("_registered_buffers", {})
+                for key, child in vars(value).items():
+                    if key == "_registered_buffers":
+                        continue
+                    if isinstance(value, Sequential) and key == "modules":
+                        yield from visit(child, path)
+                        continue
+                    flag = buffers.get(key)
+                    if flag is not None and not isinstance(child, Tensor):
+                        raise TypeError(f"registered buffer {key!r} must be a Tensor")
+                    if flag is not None and not child.is_contiguous():
+                        raise ValueError(
+                            f"registered buffer {key!r} must be contiguous"
+                        )
+                    if persistent_only and flag is False:
+                        continue
+                    yield from visit(child, f"{path}.{key}" if path else key, flag)
+            elif isinstance(value, (list, tuple, dict)):
+                pairs = value.items() if isinstance(value, dict) else enumerate(value)
+                for key, child in pairs:
+                    if isinstance(child, (Parameter, Module, list, tuple, dict)):
+                        if (
+                            not isinstance(key, (int, str))
+                            or not str(key)
+                            or "." in str(key)
+                        ):
+                            raise ValueError(
+                                "expected a nonempty module key without dots"
+                            )
+                        yield from visit(child, f"{path}.{key}" if path else str(key))
+            else:
+                yield path, value, persistent
+
+        paths = set()
+        for path, obj, flag in visit(self, ""):
+            if path in paths:
+                raise ValueError(f"duplicate module path {path!r}")
+            paths.add(path)
+            yield path, obj, flag
+
+    def named_modules(self) -> list[tuple[str, Module]]:
+        """Unique modules in depth-first order, including self at the empty path."""
+        return [(n, v) for n, v, _ in self._walk() if isinstance(v, Module)]
+
+    def named_parameters(self) -> list[tuple[str, Parameter]]:
+        """Unique parameters, including frozen ones, by dotted attribute path."""
+        return [(n, v) for n, v, _ in self._walk() if isinstance(v, Parameter)]
+
     def parameters(self) -> list[Parameter]:
-        """The trainable parameters of this module and of its sub-modules."""
-        out: list[Parameter] = []
-        for v in vars(self).values():
+        """All parameters once, in the order of `named_parameters()`."""
+        return [v for _, v in self.named_parameters()]
+
+    def register_buffer(
+        self, name: str, tensor: Tensor, persistent: bool = True
+    ) -> None:
+        """Attach a non-parameter tensor. Nonpersistent buffers move but are not saved."""
+        if (
+            not isinstance(name, str)
+            or not name.isidentifier()
+            or name == "_registered_buffers"
+        ):
+            raise ValueError("a buffer name must be an attribute name")
+        if not isinstance(tensor, Tensor) or type(persistent) is not bool:
+            raise TypeError("expected a Tensor and a boolean persistence flag")
+        if not tensor.is_contiguous():
+            raise ValueError("registered buffers must be contiguous")
+        buffers = vars(self).get("_registered_buffers", {})
+        if name not in buffers and hasattr(self, name):
+            raise ValueError(f"attribute {name!r} already exists")
+        setattr(self, name, tensor)
+        buffers[name] = persistent
+        self._registered_buffers = buffers
+
+    def named_buffers(self) -> list[tuple[str, Tensor]]:
+        """Unique registered buffers, including nonpersistent ones, by path."""
+        return [(n, v) for n, v, flag in self._walk() if flag is not None]
+
+    def buffers(self) -> list[Tensor]:
+        """All buffers once, in the order of `named_buffers()`."""
+        return [v for _, v in self.named_buffers()]
+
+    def train(self, mode: bool = True) -> Module:
+        """Set `training` recursively. Gradient recording is independent of this flag."""
+        if type(mode) is not bool:
+            raise TypeError("training mode must be a bool")
+        for _, module in self.named_modules():
+            module.training = mode
+        return self
+
+    def eval(self) -> Module:
+        """Set evaluation mode recursively, equivalent to `train(False)`."""
+        return self.train(False)
+
+    def to(self, device=None, *, dtype=None) -> Module:
+        """Move parameters and buffers in place before optimizer setup and capture.
+
+        Only float32 master weights are supported. Integer and boolean buffers
+        keep their dtype. Use a bfloat16 tape for mixed-precision computation.
+        """
+        if dtype is not None and _dtype(dtype) != "float32":
+            raise TypeError("modules require float32 master weights")
+        if device is None:
+            return self
+        target = _device(device)
+        if target == "gpu":
+            target = "gpu:0"
+        if target.startswith("gpu:") and int(target[4:]) >= gpu_count():
+            raise ValueError(f"unavailable device {target!r}")
+        items = [
+            v
+            for _, v, _ in self._walk()
+            if isinstance(v, (Parameter, Tensor)) and v.device != target
+        ]
+        for v in items:
+            if isinstance(v, Parameter) and (v._optimizers or v.grad is not None):
+                raise RuntimeError(
+                    "move the model before optimizer construction and before backward"
+                )
+        replacements = []
+        for v in items:
             if isinstance(v, Parameter):
-                out.append(v)
-            elif isinstance(v, Module):
-                out.extend(v.parameters())
-            elif isinstance(v, (list, tuple)):
-                for m in v:
-                    if isinstance(m, Module):
-                        out.extend(m.parameters())
-        return out
+                moved = Parameter(v.numpy(), v.name, device=target)
+                moved.requires_grad_(v.requires_grad)
+                replacements.append((v, "_p", moved._p))
+            else:
+                replacements.append((v, "_t", v.to(target)._t))
+        for obj, attr, handle in replacements:
+            setattr(obj, attr, handle)
+        return self
 
-    def state_dict(self) -> dict[str, np.ndarray]:
-        """Copies of the parameters by name, e.g. for `np.savez`."""
-        return {f"p{i}": p.numpy() for i, p in enumerate(self.parameters())}
+    def _state(self, named):
+        state = {}
+        index = 0
+        for path, obj, persistent in self._walk(persistent_only=True):
+            if isinstance(obj, Parameter):
+                key = path if named else f"p{index}"
+                index += 1
+            elif persistent:
+                key = path if named else f"buffer.{path}"
+            else:
+                continue
+            state[key] = obj
+        return state
 
-    def load_state_dict(self, state: dict) -> None:
-        """Overwrite the parameters with arrays from `state_dict`."""
-        params = self.parameters()
-        if len(state) != len(params):
-            raise ValueError(f"expected {len(params)} arrays, got {len(state)}")
-        for i, p in enumerate(params):
-            p.assign(state[f"p{i}"])
+    def _legacy_parameters(self, limit):
+        # 0.4.x traversed direct parameters and modules (including modules
+        # in lists), writing tied values more than once. Reject truncated
+        # states, cycles and aliases with contradictory arrays.
+        params = []
+        stack = set()
+
+        def append(module):
+            if id(module) in stack:
+                raise ValueError("cyclic legacy module")
+            stack.add(id(module))
+            for value in vars(module).values():
+                if isinstance(value, Parameter):
+                    params.append(value)
+                    if len(params) > limit:
+                        raise ValueError("incomplete legacy state")
+                elif isinstance(value, Module):
+                    append(value)
+                elif isinstance(value, (list, tuple)):
+                    for child in value:
+                        if isinstance(child, Module):
+                            append(child)
+            stack.remove(id(module))
+
+        append(self)
+        return {f"p{i}": p for i, p in enumerate(params)}
+
+    def state_dict(self, *, named: bool = False) -> dict[str, np.ndarray]:
+        """Copy weights and persistent buffers to host arrays.
+
+        Pass `named=True` for dotted paths. The default keeps the positional
+        `p0`, `p1`, … keys and prefixes buffer paths with `buffer.`.
+        """
+        return {k: v.numpy() for k, v in self._state(named).items()}
+
+    def _validate_state_dict(self, state, *, named=None):
+        if named is not None and type(named) is not bool:
+            raise TypeError("named must be a bool or None")
+        targets = self._state(named is True)
+        keys = set(state.keys())
+        if named is None and keys != targets.keys():
+            targets = self._state(True)
+        if (
+            named is not True
+            and len(keys) > len(targets)
+            and keys == {f"p{i}" for i in range(len(keys))}
+        ):
+            legacy = self._legacy_parameters(len(keys))
+            if set(map(id, legacy.values())) == set(map(id, targets.values())):
+                targets = legacy
+        if keys != targets.keys():
+            raise ValueError(
+                f"state keys do not match: missing {targets.keys() - keys}, unexpected {keys - targets.keys()}"
+            )
+        copies = {}
+        for key, obj in targets.items():
+            value = np.asarray(state[key])
+            if value.shape != obj.shape or value.dtype != np.dtype(obj.dtype):
+                raise ValueError(
+                    f"{key}: expected {obj.dtype} {obj.shape}, got {value.dtype} {value.shape}"
+                )
+            if id(obj) in copies:
+                if copies[id(obj)][1].tobytes() != value.tobytes():
+                    raise ValueError(f"{key}: conflicting values for a tied parameter")
+            else:
+                copies[id(obj)] = (obj, value.copy(order="C"))
+        return list(copies.values())
+
+    def load_state_dict(self, state: dict, *, named: bool | None = None) -> None:
+        """Validate all keys, shapes and dtypes before restoring in place.
+
+        By default positional keys are tried first, then dotted names. Set
+        `named=True` to require dotted names, including for fields named `p0`.
+        """
+        for obj, value in self._validate_state_dict(state, named=named):
+            if isinstance(obj, Parameter):
+                obj.assign(value)
+            else:
+                obj.copy_from(value)
 
 
 class Linear(Module):
@@ -1408,12 +1652,99 @@ def _params(params: Iterable[Parameter]) -> list:
     return [p._p for p in params]
 
 
+def _optimizer_header(params, kind, lr):
+    return {
+        "version": np.array(1, dtype=np.int64),
+        "kind": np.array(kind, dtype=np.int64),
+        "lr": np.array(lr, dtype=np.float64),
+        **{
+            f"shape.{i}": np.asarray(p.shape, dtype=np.int64)
+            for i, p in enumerate(params)
+        },
+    }
+
+
+def _checked_optimizer_state(params, state, *, adam):
+    header = _optimizer_header(params, int(adam), 0)
+    keys = set(header)
+    if adam:
+        keys.update(("beta1", "beta2", "eps", "steps"))
+        keys.update(f"{m}.{i}" for i in range(len(params)) for m in ("m", "v"))
+    if set(state) != keys:
+        raise ValueError("optimizer state has missing or unexpected entries")
+
+    def array(key, dtype, shape=()):
+        x = state[key]
+        if not isinstance(x, np.ndarray) or x.dtype != dtype or x.shape != shape:
+            raise ValueError(f"invalid optimizer array {key}")
+        return x
+
+    for k, expected in header.items():
+        if k != "lr" and not np.array_equal(
+            array(k, expected.dtype, expected.shape), expected
+        ):
+            raise ValueError(f"incompatible optimizer state {k}")
+    lr = float(array("lr", np.float64))
+    if not 0 <= lr <= float(np.finfo(np.float32).max):
+        raise ValueError("invalid optimizer learning rate")
+    if not adam:
+        return lr
+    b1, b2, eps = (float(array(k, np.float64)) for k in ("beta1", "beta2", "eps"))
+    steps = int(array("steps", np.int64))
+    if not (
+        0 <= b1 < 1
+        and 0 <= b2 < 1
+        and np.float32(b1) < 1
+        and np.float32(b2) < 1
+        and 0 < eps <= float(np.finfo(np.float32).max)
+        and np.float32(eps) > 0
+        and 0 <= steps < 2**53
+    ):
+        raise ValueError("invalid Adam settings")
+    values = [lr, b1, b2, eps, steps]
+    for i, param in enumerate(params):
+        for key in ("m", "v"):
+            x = array(f"{key}.{i}", np.float32, param.shape)
+            if not np.isfinite(x).all() or (key == "v" and (x < 0).any()):
+                raise ValueError("invalid Adam moment")
+            values.append(np.require(x, requirements=["C", "A"]))
+    return values
+
+
 class SGD:
     """Plain stochastic gradient descent: p -= lr * grad."""
 
     def __init__(self, params: Iterable[Parameter], lr: float) -> None:
-        self.lr = lr
-        self._opt = _ext.sgd(_params(params), float(lr))
+        self._params = tuple(params)
+        self._lr = float(lr)
+        self._opt = _ext.sgd(_params(self._params), self._lr)
+        for p in self._params:
+            p._optimizers.add(self)
+
+    @property
+    def lr(self) -> float:
+        """Learning rate for eager steps and new captures."""
+        return self._lr
+
+    @lr.setter
+    def lr(self, value: float) -> None:
+        rate = float(value)
+        if not 0 <= rate <= float(np.finfo(np.float32).max):
+            raise ValueError("invalid SGD learning rate")
+        self._opt.restore(rate)
+        self._lr = rate
+
+    def state_dict(self) -> dict[str, np.ndarray]:
+        """Copy the SGD settings and parameter shapes into numeric arrays."""
+        self._opt.snapshot()
+        return _optimizer_header(self._params, 0, self.lr)
+
+    def _validate_state_dict(self, state):
+        _checked_optimizer_state(self._params, state, adam=False)
+
+    def load_state_dict(self, state) -> None:
+        """Restore SGD for the same parameter order. Recapture training graphs."""
+        self.lr = _checked_optimizer_state(self._params, state, adam=False)
 
     def step(self) -> None:
         """Update each parameter that has a gradient."""
@@ -1437,9 +1768,36 @@ class Adam:
     ) -> None:
         self._lr = float(lr)
         b1, b2 = betas
-        self._opt = _ext.adam(
-            _params(params), (self._lr, float(b1), float(b2), float(eps))
-        )
+        self._settings = (float(b1), float(b2), float(eps))
+        self._params = tuple(params)
+        self._opt = _ext.adam(_params(self._params), (self._lr, *self._settings))
+        for p in self._params:
+            p._optimizers.add(self)
+
+    def state_dict(self) -> dict[str, np.ndarray]:
+        """Copy settings, completed updates and moments to numeric CPU arrays."""
+        state = _optimizer_header(self._params, 1, self.lr)
+        steps, *moments = self._opt.snapshot()
+        state["steps"] = np.array(steps, dtype=np.int64)
+        for key, value in zip(("beta1", "beta2", "eps"), self._settings):
+            state[key] = np.array(value, dtype=np.float64)
+        for i in range(len(self._params)):
+            state[f"m.{i}"], state[f"v.{i}"] = moments[2 * i : 2 * i + 2]
+        return state
+
+    def _validate_state_dict(self, state):
+        _checked_optimizer_state(self._params, state, adam=True)
+
+    def load_state_dict(self, state) -> None:
+        """Restore Adam after model weights, using the original parameter order.
+
+        This replaces moment storage. Recapture every training graph before
+        continuing, including both slots of any batch pipeline.
+        """
+        values = _checked_optimizer_state(self._params, state, adam=True)
+        self._opt.restore(values)
+        self._lr = values[0]
+        self._settings = tuple(values[1:4])
 
     @property
     def lr(self) -> float:

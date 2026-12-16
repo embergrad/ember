@@ -19,6 +19,55 @@ def exports(package):
     }
 
 
+# Map each differentiable tape export to a regression checking its derivative.
+# Tests cover shared paths together. CPU gradcheck and detach are controls.
+GRADIENTS = {
+    "test_autograd.py": {
+        "test_views_against_torch": "slice unsqueeze permute squeeze contiguous view clone reshape T",
+    },
+    "test_compile.py": {"test_tape_forward_and_gradient": "map"},
+    "test_gradient_coverage.py": {
+        "test_index_select_and_layout_gradients": "transpose select narrow index_select",
+    },
+    "test_primitives.py": {
+        "test_math": "pow scalar sub log exp sqrt where abs neg div clamp masked_fill",
+        "test_products": "matmul",
+        "test_views_and_joins": "cat stack split",
+        "test_lookup": "gather sort topk triu tril",
+    },
+    "test_reductions.py": {
+        "test_axes_and_gradient": "sum mean max min variance stddev",
+        "test_broadcast_both_operands": "expand broadcast_to add mul",
+    },
+    "test_training.py": {
+        "test_activation_gradients": "relu sigmoid tanh",
+        "test_add_mul_mean_mse_reshape": "mse",
+        "test_linear_cross_entropy_gradients": "linear cross_entropy",
+        "test_conv_gradients_by_finite_differences": "conv2d",
+        "test_max_pool2d_gradient": "max_pool2d",
+    },
+}
+CONTROLS = {"detach": "test_detach_and_no_grad", "gradcheck": "test_gradcheck"}
+
+
+def check_gradients(tape):
+    here = ROOT / "test/python"
+    covered = set(CONTROLS)
+    for filename, tests in GRADIENTS.items():
+        tree = ast.parse((here / filename).read_text())
+        names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+        assert set(tests) <= names
+        if filename == "test_autograd.py":
+            assert set(CONTROLS.values()) <= names
+        for operations in tests.values():
+            covered.update(operations.split())
+    native = (here.parent / "mojo/autograd_ops_test.mojo").read_text()
+    assert "def _linear_relu_(" in native and "def _conv_relu_(" in native
+    covered.add("relu_")
+    assert covered == tape, f"Update gradient probes for {covered ^ tape}"
+    print(f"Checked {len(tape) - len(CONTROLS)} gradient probes and {len(CONTROLS)} tape controls")
+
+
 def check():
     tape = exports("autograd")
     tensor = (ROOT / "ember/tensor/tensor.mojo").read_text()
@@ -49,6 +98,7 @@ def check():
         if suite != "pending":
             path = f"{suite}.py" if suite.startswith("python/") else f"mojo/{suite}_test.mojo"
             assert (ROOT / "test" / path).is_file(), name
+    check_gradients(tape)
     print(f"Checked {len(rows)} operations")
 
 

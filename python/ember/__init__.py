@@ -37,7 +37,7 @@ with warnings.catch_warnings():
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
     from . import _ext  # compiled from _ext.mojo on the first import
-from . import autograd, data, gpu, nn, optim
+from . import autograd, checkpoint, data, gpu, nn, optim
 from ._api import (
     ones,
     full,
@@ -71,6 +71,8 @@ from ._api import (
     relu_,
     run,
     seed,
+    get_rng_state,
+    set_rng_state,
     set_float32_matmul_precision,
     sigmoid,
     tanh,
@@ -118,12 +120,16 @@ __all__ = [
     "no_grad",
     "matmul",
     "matmul_nt",
+    "matmul_tn",
     "nn",
     "optim",
     "relu",
     "relu_",
     "run",
     "seed",
+    "get_rng_state",
+    "set_rng_state",
+    "checkpoint",
     "set_float32_matmul_precision",
     "sigmoid",
     "tanh",
@@ -157,18 +163,19 @@ def _check_out(name: str, out, shape: tuple, dtype: np.dtype, a, b) -> None:
 
 
 def _gemm(
-    a: np.ndarray, b: np.ndarray, transpose_b: bool, out: np.ndarray | None = None
+    a: np.ndarray, b: np.ndarray, transpose_b: bool, out: np.ndarray | None = None,
+    *, transpose_a: bool = False,
 ) -> np.ndarray:
     """One 2D product, into `out` if given. `a`, `b` and `out` must be
     C-contiguous and of one float dtype."""
-    m, k = a.shape
+    m, k = a.shape[::-1] if transpose_a else a.shape
     n = b.shape[0] if transpose_b else b.shape[1]
     if out is None:
         out = np.empty((m, n), dtype=a.dtype)
     if k == 0:
         out[...] = 0
     elif out.size:
-        _ext.gemm(out, a, b, 1 if transpose_b else 0)
+        _ext.gemm(out, a, b, 2 if transpose_a else int(transpose_b))
     return out
 
 
@@ -302,3 +309,25 @@ def matmul_nt(a, b, out: np.ndarray | None = None) -> np.ndarray:
     if out is not None:
         _check_out("matmul_nt", out, (a.shape[0], b.shape[0]), dtype, a, b)
     return _gemm(a, b, transpose_b=True, out=out)
+
+
+def matmul_tn(a, b, out: np.ndarray | None = None) -> np.ndarray:
+    """Calculate `a.T @ b` for two matrices without materializing the transpose.
+
+    The inputs have shapes [k, m] and [k, n] and use float32 or float64.
+    Pass a writable, C-contiguous [m, n] array of the result dtype to
+    reuse its storage. The returned array is `out` when supplied and must
+    be disjoint from both inputs.
+    """
+    a = np.asarray(a)
+    b = np.asarray(b)
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError("matmul_tn: both arguments must be 2D")
+    if a.shape[0] != b.shape[0]:
+        raise ValueError(f"matmul_tn: shapes {a.shape}.T and {b.shape} are not aligned")
+    dtype = _result_dtype(a, b)
+    if out is not None:
+        _check_out("matmul_tn", out, (a.shape[1], b.shape[1]), dtype, a, b)
+    a = np.ascontiguousarray(a, dtype=dtype)
+    b = np.ascontiguousarray(b, dtype=dtype)
+    return _gemm(a, b, transpose_b=False, out=out, transpose_a=True)

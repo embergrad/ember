@@ -1,0 +1,119 @@
+"""State copies, validation and exact resume on fresh optimizers."""
+
+import numpy as np
+import pytest
+
+import ember
+
+
+def _same(before, after):
+    assert set(before) == set(after)
+    for k in before:
+        np.testing.assert_array_equal(before[k], after[k], strict=True)
+
+
+def _step(p, opt, scale):
+    tape = ember.autograd.Tape()
+    opt.zero_grad()
+    (tape.param(p) * scale).sum().backward()
+    opt.step()
+
+
+@pytest.mark.parametrize("kind", [ember.optim.Adam, ember.optim.SGD])
+def test_optimizer_resume(tmp_path, kind):
+    p = ember.nn.Parameter([1.0, -2.0])
+    opts = {"betas": (0.85, 0.99), "eps": 1e-6} if kind is ember.optim.Adam else {}
+    first = kind(iter([p]), lr=0.1, **opts)
+    _step(p, first, 3.0)
+    first.lr = 0.02
+    state = first.state_dict()
+    path = tmp_path / "optimizer.npz"
+    np.savez(path, **state)
+    q = ember.nn.Parameter(p.numpy())
+    second = kind([q], lr=0.5)
+    with np.load(path, allow_pickle=False) as archive:
+        second.load_state_dict(archive)
+    assert second.lr == first.lr
+    _same(state, second.state_dict())
+    for g in (-2.0, 0.3, 0.0):
+        _step(p, first, g)
+        _step(q, second, g)
+        np.testing.assert_array_equal(q.numpy(), p.numpy())
+        _same(first.state_dict(), second.state_dict())
+    with np.load(path, allow_pickle=False) as archive:
+        _same(state, archive)
+
+
+def test_adam_rejects_malformed_without_writes():
+    p = ember.nn.Parameter([1.0, 2.0])
+    opt = ember.optim.Adam([p])
+    _step(p, opt, 3.0)
+    original = opt.state_dict()
+    candidate = dict(original, lr=np.array(0.5))
+    for k, bad in [
+        ("v.0", np.array([3, -1], np.float32)),
+        ("m.0", np.full(2, np.nan, np.float32)),
+        ("m.0", np.zeros(2, np.float64)),
+        ("shape.0", np.array([3], np.int64)),
+        ("steps", np.array(2**53, np.int64)),
+        ("steps", np.array(-1, np.int64)),
+        ("beta1", np.array(1.0)),
+        ("eps", np.array(0.0)),
+        ("kind", np.array(0, np.int64)),
+        ("extra", np.array(0)),
+    ]:
+        with pytest.raises(ValueError):
+            opt.load_state_dict({**candidate, k: bad})
+        _same(original, opt.state_dict())
+    candidate.pop("v.0")
+    with pytest.raises(ValueError):
+        opt.load_state_dict(candidate)
+    _same(original, opt.state_dict())
+
+
+@pytest.mark.parametrize("kind", [ember.optim.Adam, ember.optim.SGD])
+def test_optimizer_order_and_lr_validation(kind):
+    p = ember.nn.Parameter([1.0, 2.0])
+    q = ember.nn.Parameter([[1.0], [2.0]])
+    opt = kind([p, q], lr=0.25)
+    original = opt.state_dict()
+    reversed_state = kind([q, p], lr=1.0).state_dict()
+    with pytest.raises(ValueError):
+        opt.load_state_dict(reversed_state)
+    for lr in (-1.0, np.inf, np.nan, 1e40):
+        with pytest.raises(ValueError):
+            opt.load_state_dict(dict(original, lr=np.array(lr)))
+        _same(original, opt.state_dict())
+
+
+@pytest.mark.skipif(ember.gpu_count() == 0, reason="requires a GPU")
+def test_replay_count_and_resume():
+    def capture(p, opt):
+        tape = ember.autograd.Tape()
+
+        def step():
+            opt.zero_grad()
+            tape.backward((tape.param(p) * 2.0).sum())
+            opt.step()
+            tape.reset()
+
+        return ember.capture(step)
+
+    p = ember.nn.Parameter([1.0], device="gpu")
+    opt = ember.optim.Adam([p], lr=0.01)
+    first = capture(p, opt)
+    assert int(opt.state_dict()["steps"]) == 0
+    for _ in range(5):
+        first.replay()
+    state = opt.state_dict()
+    assert int(state["steps"]) == 5
+    q = ember.nn.Parameter(p.numpy(), device="gpu")
+    second = ember.optim.Adam([q])
+    second.load_state_dict(state)
+    replay = capture(q, second)
+    for _ in range(3):
+        first.replay()
+        replay.replay()
+    np.testing.assert_array_equal(q.numpy(), p.numpy())
+    _same(opt.state_dict(), second.state_dict())
+    assert int(second.state_dict()["steps"]) == 8

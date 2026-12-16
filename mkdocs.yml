@@ -116,6 +116,7 @@ nav:
           - Training: performance/gpu-training.md
           - Optimization notes: performance/gpu-dead-ends.md
   - Roadmap: roadmap.md
+  - 0.5.0 release checklist: release-readiness.md
   - Mojo limitations: mojo-limitations.md
   - Contributing: contributing.md
   - Bibliography: bibliography.md

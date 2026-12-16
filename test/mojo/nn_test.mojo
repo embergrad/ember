@@ -558,7 +558,63 @@ def check_sequential(mut results: TensorTestResults) raises:
     )
 
 
+def check_module_state() raises:
+    from ember.nn import Buffers, ModuleState, Parameter, get_rng_state
+    from ember.tensor import Device
+
+    var a = Linear[F32](2, 2)
+    var b = Linear[F32](2, 2)
+    b.weight = Parameter[F32](share=a.weight)
+    a.weight.requires_grad_(False)
+    var first = a.weight.value.load(0)
+    var model = Sequential[F32]()
+    model.append(a^)
+    model.append(ReLU[F32]())
+    model.append(b^)
+    model.append(Conv2d[F32](1, 2, 3, bias=False))
+    model.eval()
+    var rng = get_rng_state()
+    comptime D = DType.float64
+    var copy = model.to[D](Device.cpu())
+    var params = copy.named_parameters()
+    if (
+        copy.training
+        or copy.layers[1][ReLU[D]].training
+        or len(params) != 4
+        or len(copy.parameters()) != 4
+        or params[0][0] != "0.weight"
+        or params[2][0] != "2.bias"
+        or params[3][0] != "3.weight"
+        or params[0][1].requires_grad()
+        or params[0][1].tensor().load(0) != Float64(first)
+        or rng != get_rng_state()
+    ):
+        raise Error("module conversion lost names, mode, ties or RNG state")
+    copy.train()
+    if not copy.layers[3][Conv2d[D]].training or model.training:
+        raise Error("independent recursive mode")
+    var buffers = Buffers[F32]()
+    buffers.register_buffer("running", Tensor[F32](1, 2))
+    var converted = buffers.to[D](Device.cpu())
+    var saved = ModuleState[D](params, converted.named_buffers())
+    var weight = params[0][1].tensor()
+    weight.store(0, 7.0)
+    var wrong = Buffers[D]()
+    wrong.register_buffer("running", Tensor[D](2, 2))
+    var rejected = False
+    try:
+        saved.restore(params, wrong.named_buffers())
+    except:
+        rejected = True
+    if not rejected or weight.load(0) != 7.0:
+        raise Error("restore must validate buffers before copying weights")
+    saved.restore(params, converted.named_buffers())
+    if weight.load(0) != Float64(first):
+        raise Error("restoring weights must preserve references")
+
+
 def nn_test() raises:
+    check_module_state()
     var results = TensorTestResults()
     check_mlp_against_autograd(results)
     check_from_numpy(results)

@@ -59,6 +59,42 @@ def test_matmul_nt_matches_numpy(m, n, k, dtype):
     np.testing.assert_allclose(got, a @ b.T, **tol(dtype))
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(
+    ("m", "n", "k"), [(1, 1, 1), (7, 37, 21), (67, 129, 300), (4, 3, 0), (0, 7, 3)]
+)
+def test_matmul_tn_matches_numpy(m, n, k, dtype):
+    a, b = rand(k, m, dtype=dtype), rand(k, n, dtype=dtype)
+    out = np.full((m, n), np.nan, dtype=dtype)
+    assert ember.matmul_tn(a, b, out=out) is out
+    np.testing.assert_allclose(out, a.T @ b, **tol(dtype))
+    np.testing.assert_array_equal(out, ember.matmul_tn(a, b))
+
+
+def test_matmul_tn_mixed_strided():
+    a = rand(6, 8)[:, ::2]
+    b = rand(3, 6, dtype=np.float64).T
+    result = ember.matmul_tn(a, b)
+    assert result.dtype == np.float64
+    np.testing.assert_allclose(result, a.T @ b, **tol(np.float64))
+
+
+def test_matmul_tn_errors():
+    a = rand(5, 5)
+    before = a.copy()
+    readonly = a.copy()
+    readonly.flags.writeable = False
+    for out in (a, rand(5, 4), readonly, rand(5, 5).T):
+        with pytest.raises(ValueError):
+            ember.matmul_tn(a, a, out=out)
+    with pytest.raises(TypeError):
+        ember.matmul_tn(a, a, out=rand(5, 5, dtype=np.float64))
+    for b in (rand(3), rand(4, 5)):
+        with pytest.raises(ValueError):
+            ember.matmul_tn(a, b)
+    np.testing.assert_array_equal(a, before)
+
+
 def test_matmul_nt_equals_matmul_of_transpose_exactly():
     a, b = rand(67, 300), rand(129, 300)
     np.testing.assert_array_equal(

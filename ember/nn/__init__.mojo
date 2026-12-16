@@ -2,10 +2,10 @@
 """
 
 from .conv import Conv2d
-from .init import seed
+from .init import get_rng_state, seed, set_rng_state
 from .layers import Flatten, MaxPool2d, ReLU, Sigmoid, Tanh
 from .linear import Linear
-from .module import Module
+from .module import Buffers, Module, ModuleState
 from .sequential import Layer, Sequential
 from .param import Parameter, ParamRef
 from .loss import cross_entropy

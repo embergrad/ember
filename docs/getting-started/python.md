@@ -8,8 +8,11 @@ training with layers, a tape for the gradients and optimizers. The
 pip install ember-mojo
 ```
 
-The training examples require **Ember 0.4.0 or later**. See
+The basic training loop requires **Ember 0.4.0 or later**. See
 [Moving from 0.3.x](#moving-from-03x) for the import changes.
+`matmul_tn` and [training checkpoints](../guide/save-load.md) target
+the 0.5.0 API. Check the [bindings page](../python-bindings.md) for
+differences between the current source and the latest release.
 To install a local checkout, run `pip install .` from the repository root.
 
 ```python
@@ -30,12 +33,13 @@ y = ember.matmul_nt(a, w)  # a @ w.T, with no copy of w.T
 | ----------------- | ------------------------------------------------------------------------------- |
 | `matmul(a, b)`    | `a @ b`, with the shape rules of `numpy.matmul`: 1D, 2D, batches, broadcasting. |
 | `matmul_nt(a, b)` | `a @ b.T` for 2D arrays.                                                        |
+| `matmul_tn(a, b)` | `a.T @ b` for 2D arrays.                                                        |
 
-- Both functions accept float32 and float64 arrays, and lists. Other dtypes cause a
+- These functions accept float32 and float64 arrays, and lists. Other dtypes cause a
   `TypeError`.
 - The result is float64 if an operand is float64. Else it is float32.
 - Shapes that do not fit cause a `ValueError`.
-- `out=` gives both functions an array for the result: `ember.matmul(a, b, out=c)` writes
+- `out=` reuses an array for the result. For example, `ember.matmul_tn(a, b, out=c)` writes
   into `c` and returns it. `c` must be a writeable C-contiguous array with the shape and
   the dtype of the result, and must not overlap an operand. Reuse avoids first-write page faults.
 

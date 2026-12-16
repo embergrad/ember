@@ -107,15 +107,19 @@ def check_gpu_tensors(mut results: TensorTestResults) raises:
     var z = Tensor[F32].zeros([1000], Device.gpu())
     results.assert_close(Float64(z.cpu()[999]), 0, "zeros on the GPU")
 
-    var strided = a.slice(0, 0, 3, 2)
-    var raised = False
-    try:
-        _ = strided.gpu()
-    except:
-        raised = True
-    results.assert_close(Float64(Int(raised)), 1, "non-contiguous refused")
+    # A transfer packs a strided rectangle, including its storage offset.
+    var packed = a.slice(0, 1, 3, 2).gpu()
+    a.store(5, 42)
+    results.assert_shape_equal(packed.shape(), [3, 2], "strided transfer")
+    results.assert_close(
+        Float64(Int(packed.is_contiguous())), 1, "dense GPU copy"
+    )
+    var host = packed.cpu()
+    results.assert_close(Float64(host[0, 0]), 1, "slice offset")
+    results.assert_close(Float64(host[1, 0]), -1, "independent slice copy")
+    results.assert_close(Float64(host[2, 1]), 10, "slice row stride")
 
-    raised = False
+    var raised = False
     try:
         _ = a.to(Device.gpu(gpu_count()))
     except:

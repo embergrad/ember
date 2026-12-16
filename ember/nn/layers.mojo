@@ -29,6 +29,21 @@ struct ReLU[dtype_: DType](Copyable, Module, Writable):
     var inplace: Bool
     """If True, the layer overwrites its input on a tape (`relu_`)."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
     def __init__(out self, *, inplace: Bool = False):
         """Create the layer.
 
@@ -37,6 +52,7 @@ struct ReLU[dtype_: DType](Copyable, Module, Writable):
                 one activation, and refuses inputs that other operations
                 still read.
         """
+        self.training = True
         self.inplace = inplace
 
     def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
@@ -97,9 +113,24 @@ struct Sigmoid[dtype_: DType](Copyable, Defaultable, Module, Writable):
     comptime dtype = Self.dtype_
     """The element type."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
     def __init__(out self):
         """Create the layer."""
-        pass
+        self.training = True
 
     def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
         """Apply the layer on a tape.
@@ -157,9 +188,24 @@ struct Tanh[dtype_: DType](Copyable, Defaultable, Module, Writable):
     comptime dtype = Self.dtype_
     """The element type."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
     def __init__(out self):
         """Create the layer."""
-        pass
+        self.training = True
 
     def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
         """Apply the layer on a tape.
@@ -223,6 +269,21 @@ struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):
     var stride: Int
     """The step between windows."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
     def __init__(out self, kernel: Int, stride: Int = 0) raises:
         """Create the layer.
 
@@ -235,6 +296,7 @@ struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):
         """
         if kernel <= 0 or stride < 0:
             raise Error("max_pool2d: invalid kernel or stride")
+        self.training = True
         self.kernel = kernel
         self.stride = stride if stride > 0 else kernel
 
@@ -303,9 +365,24 @@ struct Flatten[dtype_: DType](Copyable, Defaultable, Module, Writable):
     comptime dtype = Self.dtype_
     """The element type."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
     def __init__(out self):
         """Create the layer."""
-        pass
+        self.training = True
 
     def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
         """Apply the layer on a tape.

@@ -9,7 +9,8 @@ from ember.kernels.cpu.optim import sgd_master
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
-from ember.tensor import Tensor
+from ember.optim.state import OptimizerState, _independent
+from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
 
@@ -74,6 +75,40 @@ struct SGD[dtype_: DType](Optimizer):
                 self._master.append(p.tensor().cast[Self.state_dtype]())
         self.params = params^
         self.lr = lr
+
+    def state_dict(self) raises -> OptimizerState[Self.dtype]:
+        """Snapshot settings and buffers at a step boundary.
+
+        Returns:
+            Independent CPU state in parameter order.
+
+        Raises:
+            During capture or if a transfer fails.
+        """
+        var state = OptimizerState[Self.dtype](
+            self.params, adam=False, lr=self.lr
+        )
+        for ref master in self._master:
+            state.master.append(_independent(master, Device.cpu()))
+        return state^
+
+    def load_state_dict(mut self, state: OptimizerState[Self.dtype]) raises:
+        """Restore after loading model weights. Recapture all training graphs.
+
+        Args:
+            state: CPU snapshot in the same parameter order.
+
+        Raises:
+            For invalid state, capture or failed transfer before replacement.
+        """
+        state._check(self.params, adam=False)
+        var masters = List[Tensor[Self.state_dtype]]()
+        for i in range(len(state.master)):
+            masters.append(
+                _independent(state.master[i], self.params[i].device())
+            )
+        self._master = masters^
+        self.lr = state.lr
 
     def step(mut self) raises:
         """Update every parameter that has a gradient: param -= lr * grad.

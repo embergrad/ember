@@ -56,10 +56,10 @@ sum_rows,yes,yes,f32,no,no,no,safety
 gather_rows,yes,no,f32,no,no,no,safety
 matmul,yes,yes,f32,yes,Tensor+Value,yes,python/test_primitives
 matmul_nt,yes,yes,f32,no,ndarray,no,matmul
-matmul_tn,yes,yes,f32,no,no,no,matmul
+matmul_tn,yes,yes,f32,no,ndarray,no,matmul
 matmul_into,yes,yes,f32,no,ndarray-out,no,safety
 matmul_nt_into,yes,yes,f32,no,ndarray-out,no,safety
-matmul_tn_into,yes,yes,f32,no,no,no,safety
+matmul_tn_into,yes,yes,f32,no,ndarray-out,no,safety
 linear,yes,yes,f32,yes,Value,bias,python/test_training
 conv2d,yes,yes,f32,yes,Value,bias,safety
 max_pool2d,yes,yes,f32,yes,Value,no,safety

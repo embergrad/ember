@@ -6,9 +6,9 @@ from ember.autograd.tape import Tape, Value
 from ember.nn.conv import Conv2d
 from ember.nn.layers import Flatten, MaxPool2d, ReLU, Sigmoid, Tanh
 from ember.nn.linear import Linear
-from ember.nn.module import Module
+from ember.nn.module import Module, _Transfer
 from ember.nn.param import ParamRef
-from ember.tensor import Tensor
+from ember.tensor import Device, Tensor
 
 
 comptime Layer[dtype: DType] = Variant[
@@ -51,8 +51,123 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
     var layers: List[Layer[Self.dtype]]
     """The layers, in order."""
 
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+        for i in range(len(self.layers)):
+            ref layer = self.layers[i]
+            if layer.isa[Linear[Self.dtype]]():
+                layer[Linear[Self.dtype]].train(mode)
+            elif layer.isa[Conv2d[Self.dtype]]():
+                layer[Conv2d[Self.dtype]].train(mode)
+            elif layer.isa[ReLU[Self.dtype]]():
+                layer[ReLU[Self.dtype]].train(mode)
+            elif layer.isa[Sigmoid[Self.dtype]]():
+                layer[Sigmoid[Self.dtype]].train(mode)
+            elif layer.isa[Tanh[Self.dtype]]():
+                layer[Tanh[Self.dtype]].train(mode)
+            elif layer.isa[MaxPool2d[Self.dtype]]():
+                layer[MaxPool2d[Self.dtype]].train(mode)
+            elif layer.isa[Flatten[Self.dtype]]():
+                layer[Flatten[Self.dtype]].train(mode)
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def to[
+        dst: DType = Self.dtype
+    ](self, device: Device) raises -> Sequential[dst]:
+        """Copy parameters to a fresh model with empty gradients.
+
+        Parameters:
+            dst: Destination element type.
+
+        Args:
+            device: Destination device.
+
+        Returns:
+            An independent copy preserving training mode and frozen weights.
+
+        Raises:
+            An error if allocation or transfer fails.
+        """
+        var transfer = _Transfer[Self.dtype, dst](device)
+        var result = Sequential[dst]()
+        result.training = self.training
+        for i in range(len(self.layers)):
+            ref layer = self.layers[i]
+            if layer.isa[Linear[Self.dtype]]():
+                ref src = layer[Linear[Self.dtype]]
+                var copied = Linear[dst](src, transfer)
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[Conv2d[Self.dtype]]():
+                ref src = layer[Conv2d[Self.dtype]]
+                var copied = Conv2d[dst](src, transfer)
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[ReLU[Self.dtype]]():
+                ref src = layer[ReLU[Self.dtype]]
+                var copied = ReLU[dst](inplace=src.inplace)
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[Sigmoid[Self.dtype]]():
+                ref src = layer[Sigmoid[Self.dtype]]
+                var copied = Sigmoid[dst]()
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[Tanh[Self.dtype]]():
+                ref src = layer[Tanh[Self.dtype]]
+                var copied = Tanh[dst]()
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[MaxPool2d[Self.dtype]]():
+                ref src = layer[MaxPool2d[Self.dtype]]
+                var copied = MaxPool2d[dst](src.kernel, src.stride)
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[Flatten[Self.dtype]]():
+                ref src = layer[Flatten[Self.dtype]]
+                var copied = Flatten[dst]()
+                copied.training = src.training
+                result.append(copied^)
+        return result^
+
+    def named_parameters(self) -> List[Tuple[String, ParamRef[Self.dtype]]]:
+        """List distinct parameters in declaration order.
+
+        Returns:
+            Local names and shared parameter references.
+        """
+        var result = List[Tuple[String, ParamRef[Self.dtype]]]()
+        for i in range(len(self.layers)):
+            ref layer = self.layers[i]
+            var params = List[Tuple[String, ParamRef[Self.dtype]]]()
+            if layer.isa[Linear[Self.dtype]]():
+                params = layer[Linear[Self.dtype]].named_parameters()
+            elif layer.isa[Conv2d[Self.dtype]]():
+                params = layer[Conv2d[Self.dtype]].named_parameters()
+            for item in params:
+                var seen = False
+                for previous in result:
+                    if previous[1].same_as(item[1]):
+                        seen = True
+                        break
+                if not seen:
+                    result.append((String(i) + "." + item[0], item[1].copy()))
+        return result^
+
     def __init__(out self):
         """Create an empty model."""
+        self.training = True
         self.layers = List[Layer[Self.dtype]]()
 
     def append(mut self, var layer: Layer[Self.dtype]):
@@ -141,12 +256,8 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
             The parameters.
         """
         var params = List[ParamRef[Self.dtype]]()
-        for i in range(len(self.layers)):
-            ref layer = self.layers[i]
-            if layer.isa[Linear[Self.dtype]]():
-                params.extend(layer[Linear[Self.dtype]].parameters())
-            elif layer.isa[Conv2d[Self.dtype]]():
-                params.extend(layer[Conv2d[Self.dtype]].parameters())
+        for item in self.named_parameters():
+            params.append(item[1].copy())
         return params^
 
     def write_to(self, mut writer: Some[Writer]):

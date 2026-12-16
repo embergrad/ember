@@ -70,11 +70,13 @@ status = "skip"
 note = "NumPy indexing does the same: `x[rows].astype(np.float32) * scale + shift`."
 
 ["ember.ops.matmul_tn"]
-status = "planned"
+status = "bound"
+python = "matmul_tn"
 note = "`ember.matmul_tn(a, b)` for `a.T @ b` on NumPy arrays, without a copy of `a.T`."
 
 ["ember.ops.matmul_tn_into"]
-status = "planned"
+status = "bound"
+python = "matmul_tn"
 note = "As an `out=` argument of `ember.matmul_tn`."
 
 ["ember.ops.relu"]
@@ -124,6 +126,10 @@ note = "Python passes `ember.nn.Parameter` objects; they share memory with the l
 ["ember.nn.Parameter"]
 status = "bound"
 python = "nn.Parameter"
+
+["ember.nn.Buffers"]
+status = "skip"
+note = "Python registers non-parameter tensors with nn.Module.register_buffer."
 
 ["ember.nn.Module"]
 status = "bound"
@@ -396,6 +402,20 @@ note = "The variant of layers a Mojo `Sequential` holds; Python lists are not ty
 ["ember.nn.seed"]
 status = "bound"
 python = "seed"
+
+["ember.nn.get_rng_state"]
+status = "bound"
+python = "get_rng_state"
+
+["ember.nn.set_rng_state"]
+status = "bound"
+python = "set_rng_state"
+
+[python_only."checkpoint.save"]
+note = "Package Python module and optimizer state with RNG and step in a NumPy archive."
+
+[python_only."checkpoint.load"]
+note = "Validate and restore a Python training checkpoint from a NumPy archive."
 
 ["ember.ops.CONV_TASK_MACS"]
 status = "skip"
@@ -733,3 +753,10 @@ note = "Available through tril on Python values."
 ["ember.autograd.triu"]
 status = "skip"
 note = "Available through triu on Python values."
+
+["ember.optim.OptimizerState"]
+status = "skip"
+note = "Python exposes the training state through optimizer.state_dict()."
+["ember.nn.ModuleState"]
+status = "skip"
+note = "Python exposes the model state through nn.Module.state_dict()."

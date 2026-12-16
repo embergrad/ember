@@ -37,6 +37,8 @@ class SubmissionTest(unittest.TestCase):
     def test_release(self):
         self.assertEqual(submission.validate(self.folder, self.meta), "official")
         self.assertEqual(self.meta["build"]["profile"], "matched")
+        self.assertNotIn("rgb3_forward", self.meta["build"]["settings"])
+        self.assertNotIn("rgb3_wgrad", self.meta["build"]["settings"])
         submission.check_site()
 
     def test_runner_and_test_suite_compatibility(self):

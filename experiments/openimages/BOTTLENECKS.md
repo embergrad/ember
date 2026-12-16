@@ -1,5 +1,8 @@
 # OI-20 bottlenecks on the RTX 5060 Ti
 
+This is the investigation before the [RGB kernel changes](OPTIMIZATIONS.md).
+The hardware counters and dispatch descriptions below refer to that baseline.
+
 **Start with Ember's first RGB convolution.** Ember was faster across
 the [full training run](SPARK_PROFILE.md), yet its first forward block
 took 0.603 ms longer per full batch than PyTorch channels last. Hardware
@@ -108,7 +111,7 @@ convolution has 16 output channels, 2,097,152 output positions and 27
 taps. The dense reference count including zero padding at the borders
 is **905,969,664 multiply-adds** for either forward or weight gradient.
 
-The [convolution dispatch](../../ember/kernels/gpu/conv.mojo) bypasses
+The [baseline convolution dispatch](https://github.com/nico-byte/ember/blob/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f/ember/kernels/gpu/conv.mojo) bypasses
 the specialized 16-bit forward for this small channel count.
 `_forward` presents the image as implicit `Im2col` columns, avoiding
 a materialized matrix. This non-affine operand rules out the

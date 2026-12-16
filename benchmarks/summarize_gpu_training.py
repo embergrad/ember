@@ -19,7 +19,6 @@ from benchmark_suite import (
     MODES,
     NETWORKS,
     PRECISIONS,
-    SUITE_VERSION,
     check_version,
 )
 
@@ -181,7 +180,7 @@ def publish(folder, root, meta, summary, comparisons, epochs, build, failures):
             if kind == "community"
             else []
         ),
-        f"Benchmark suite {SUITE_VERSION}. Started {date} UTC. {build}",
+        f"Benchmark suite {meta.get('suite_version', '1.0')}. Started {date} UTC. {build}",
         "",
         (
             f"Compute capability {meta['sm']}, {meta['sms']} SMs, driver {meta['driver']}, "

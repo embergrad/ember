@@ -1015,6 +1015,103 @@ def _valid_gather(kh: Int, kw: Int, stride: Int, py: Int, px: Int) -> Bool:
     return (kw == 3 or kw == 5) and 0 <= px < kw
 
 
+def _rgb_kernel[
+    dtype: DType, has_bias: Bool
+](
+    y: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    weight: GpuPointer[dtype],
+    bias: GpuPointer[dtype],
+):
+    """One block per 128-pixel row. Form a single K=32 tile in shared
+    memory with five zero terms after the 27 RGB filter coefficients."""
+    comptime assert dtype == DType.bfloat16
+    comptime B = dtype
+    var a = external_memory[
+        Scalar[B], address_space=AddressSpace.SHARED, alignment=16
+    ]()
+    var b = a.unsafe_offset(16 * 32)
+    var t = Int(thread_idx.x)
+    var image = Int(block_idx.x) // 128
+    var row = Int(block_idx.x) % 128
+    var lane = t % 32
+    var col0 = (t // 32) * 32
+    var r = t // 8
+    var k = (t % 8) * 4
+    var coeff = SIMD[B, 4](0)
+    comptime for j in range(4):
+        if k + j < 27:
+            coeff[j] = weight.unsafe_load(r * 27 + k + j)
+    a.unsafe_store[alignment=8](_swz[32](r, k // 8) + k % 8, coeff)
+
+    # Six words hold the ten input elements for three adjacent taps.
+    # Restrict the read to the current row on the left and right edges.
+    var chunk = t % 16
+    comptime for half in range(2):
+        var pair = t // 16 + half * 8
+        if pair < 9:
+            var iy = row + pair % 3 - 1
+            var raw = _Words(0)
+            if UInt32(iy) < 128:
+                var at = ((image * 3 + pair // 3) * 128 + iy) * 128
+                raw = _fetch(
+                    x,
+                    at + 8 * chunk - 1,
+                    Int(x) + 2 * at,
+                    Int(x) + 2 * at + 252,
+                )
+            var ch = _chunks(
+                _window(raw, _window_mask(Int32(chunk * 8 - 1), 128))
+            )
+            comptime for d in range(3):
+                _put(b, _swz[128](3 * pair + d, chunk), ch[d])
+    if t < 80:
+        _put(b, _swz[128](27 + t // 16, chunk), SIMD[_U32, 4](0))
+    barrier()
+    var la = _lanes16[_KC, 16, 32, 2, True](lane, 0)
+    var lb = _lanes16[_KM, 128, 32, 2, False](lane, col0)
+    var acc = Array[Array[Float32, 4], 4](fill=Array[Float32, 4](fill=0))
+    comptime for step in range(2):
+        var fa = _load16_a[B, _KC, 1, 16, 32, step](a, la)
+        var fb = _load16_b[B, _KM, 4, 128, 32, step](b, lb)
+        _mma16_step[B, 1, 4](fa, fb, acc)
+    comptime for part in range(2):
+        var channel = lane // 4 + 8 * part
+        var shift = Float32(0)
+        comptime if has_bias:
+            shift = Float32(bias.unsafe_load(channel))
+        var base = (
+            ((image * 16 + channel) * 128 + row) * 128 + col0 + 2 * (lane % 4)
+        )
+        comptime for n in range(4):
+            var out = (
+                SIMD[DType.float32, 2](acc[n][part * 2], acc[n][part * 2 + 1])
+                + shift
+            )
+            y.unsafe_store[alignment=4](base + 8 * n, out.cast[B]())
+
+
+def _rgb_forward[
+    dtype: DType, //, has_bias: Bool
+](
+    ctx: DeviceContext,
+    y: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    weight: GpuPointer[dtype],
+    bias: GpuPointer[dtype],
+    images: Int,
+) raises:
+    ctx.enqueue_function[_rgb_kernel[dtype, has_bias]](
+        y,
+        x,
+        weight,
+        bias,
+        grid_dim=images * 128,
+        block_dim=128,
+        shared_mem_bytes=(16 + 128) * 32 * 2,
+    )
+
+
 def _launch_forward[
     dtype: DType,
     //,
@@ -1531,6 +1628,33 @@ def _launch_wgrad[
     _add_partials[StridedOutput[False], accumulate](
         ctx, dw, gc, p, m, n, 1, ceildiv(k, chunk)
     )
+
+
+def _rgb_weight_grad[
+    dtype: DType, //, accumulate: Bool
+](
+    ctx: DeviceContext,
+    dw: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    dy: GpuPointer[dtype],
+    images: Int,
+) raises:
+    """Split the long spatial reduction across the device. Three warps
+    cover the 16 filters and the smallest complete 3-wide gather tile.
+    Keep the split partials in FP32 through the fixed-order reduction."""
+    comptime assert dtype == DType.bfloat16
+    var g = _gather_geometry(images, 3, 128, 128, 3, 1, 1, 128, 128)
+    g[14] = 16
+    g[15] = Int64(images * 16 * 128 * 128)
+    var k = images * 128 * 128
+    if images == 128:
+        _launch_wgrad[3, 1, True, GatherTiles(16, 48, 128, 16, 16), accumulate](
+            ctx, dw, x, dy, g, 16, 27, k, 288
+        )
+    else:
+        _launch_wgrad[3, 1, True, GatherTiles(16, 48, 64, 16, 16), accumulate](
+            ctx, dw, x, dy, g, 16, 27, k, 144
+        )
 
 
 def weight_grad[

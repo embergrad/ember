@@ -59,8 +59,12 @@ bfloat16. Its kernels are in `conv_tensor_core.mojo`, not in `conv.mojo`. They g
 windows through registers. [Convolutions in
 bfloat16](gpu-tensor-cores.md#convolutions-in-bfloat16) describes them.
 
-With 1 to 4 input channels, such a convolution also stays in bfloat16. Its forward pass uses the
-register-staged kernel, and its gradients use the direct kernels above where these apply.
+With 1 to 4 input channels, such a convolution also stays in bfloat16. Its forward pass normally
+uses the register-staged kernel, and its gradients use the direct kernels above where these apply.
+For the [profiled RGB shapes](gpu-tuning.md), Ember can instead compute
+16 output channels in a single 32-deep BF16 tensor core tile and use a
+split-K tensor core product for the 27 weight-gradient columns. The
+input gradient is unchanged.
 
 The input gradient can also use a batched matrix product for 1 x 1 kernels with stride 1
 and for [3 x 3 kernels with stride 2](gpu-tensor-cores.md#stride-2-input-gradients).

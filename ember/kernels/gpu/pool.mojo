@@ -237,6 +237,72 @@ def max_pool[
     )
 
 
+def _pool_relu_kernel[
+    dtype: DType
+](
+    dx: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    dy: GpuPointer[dtype],
+    width: Int32,
+    count: Int32,
+):
+    """Pool and ReLU backward together for aligned, disjoint BF16 pairs."""
+    comptime assert dtype == DType.bfloat16
+    var i = Int32(global_idx.x)
+    if i >= count:
+        return
+    # Each row of dy covers two full input rows. The eligible widths
+    # are powers of two, so no division is needed across planes.
+    var col = i & ((width >> 1) - 1)
+    var at = Int(4 * i - 2 * col)
+    var below = at + Int(width)
+    var top = x.unsafe_load[width=2, alignment=4](at)
+    var bottom = x.unsafe_load[width=2, alignment=4](below)
+    var best = top[0]
+    var winner = 0
+    # Keep the same strict row-major comparisons, including ties and
+    # unordered values. ReLU zeros a winner that is not positive.
+    if top[1] > best:
+        best = top[1]
+        winner = 1
+    if bottom[0] > best:
+        best = bottom[0]
+        winner = 2
+    if bottom[1] > best:
+        best = bottom[1]
+        winner = 3
+    var zero = Scalar[dtype](0)
+    var grad = dy.unsafe_load(Int(i)) if best > zero else zero
+    var upper = SIMD[dtype, 2](0)
+    var lower = SIMD[dtype, 2](0)
+    comptime for j in range(2):
+        upper[j] = grad if winner == j else zero
+        lower[j] = grad if winner == j + 2 else zero
+    dx.unsafe_store[alignment=4](at, upper)
+    dx.unsafe_store[alignment=4](below, lower)
+
+
+def _pool_relu_backward[
+    dtype: DType
+](
+    ctx: DeviceContext,
+    dx: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    dy: GpuPointer[dtype],
+    width: Int,
+    count: Int,
+) raises:
+    ctx.enqueue_function[_pool_relu_kernel[dtype]](
+        dx,
+        x,
+        dy,
+        Int32(width),
+        Int32(count),
+        grid_dim=ceildiv(count, _BLOCK),
+        block_dim=_BLOCK,
+    )
+
+
 def max_pool_backward[
     dtype: DType, //
 ](

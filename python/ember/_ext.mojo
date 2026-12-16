@@ -22,6 +22,7 @@ from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
+from std.sys.defines import get_defined_int
 from max.algorithm import parallelize
 
 from ember import Tensor, matmul_into, matmul_nt_into
@@ -82,6 +83,8 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[factory]("factory")
         m.def_function[tensor_zeros]("tensor_zeros")
         m.def_function[capture_step]("capture")
+        comptime if get_defined_int["EMBER_OI20_UPLOAD", 0]() == 1:
+            m.def_function[_oi20_upload]("_oi20_upload")
         m.def_function[run_on_runtime]("run_on_runtime")
         # Constructors of the training types.
         m.def_function[parameter]("parameter")
@@ -1065,6 +1068,70 @@ struct PyTensor(Movable, Writable):
         else:
             s.f.copy_from(numpy_view[F32](src))
         return PythonObject(None)
+
+
+def _oi20_upload(
+    images: PythonObject,
+    labels: PythonObject,
+    host_images: PythonObject,
+    host_labels: PythonObject,
+) raises -> PythonObject:
+    """Upload to an idle OI-20 slot while the other slot executes.
+
+    Only built for this experiment. Keep all four owners alive until the
+    independent stream drains, including on failure of the second enqueue.
+    """
+    from ember.tensor._gpu import is_recording
+
+    if is_recording():
+        raise Error("OI-20 uploads must run outside graph capture")
+    if (
+        String(PyTensor.dtype(images)) != "float32"
+        or String(PyTensor.dtype(labels)) != "int32"
+    ):
+        raise Error("Expected float32 images and int32 labels")
+    ref x = images.downcast_value_ptr[PyTensor]()[].f
+    ref y = labels.downcast_value_ptr[PyTensor]()[].i
+    var a = numpy_view[F32](host_images)
+    var b = numpy_view[I32](host_labels)
+    if (
+        x.device() != Device.gpu()
+        or y.device() != Device.gpu()
+        or x.rank() != 4
+        or y.rank() != 1
+        or y.size <= 0
+        or x.layout.shape[0] != y.size
+        or x.layout.shape[1] != 3
+        or x.layout.shape[2] != x.layout.shape[3]
+        or (x.layout.shape[2] != 64 and x.layout.shape[2] != 128)
+        or x.layout.shape != a.layout.shape
+        or y.layout.shape != b.layout.shape
+        or not x.is_contiguous()
+        or not y.is_contiguous()
+        or not a.is_contiguous()
+        or not b.is_contiguous()
+    ):
+        raise Error("Expected matching contiguous OI-20 inputs on GPU 0")
+    var stream = Int(0)
+    var code = external_call["cuStreamCreate", Int32](
+        UnsafePointer(to=stream), UInt32(1)
+    )
+    if code != 0:
+        raise Error("Failed to create OI-20 upload stream: ", code)
+    x._mark_write()
+    y._mark_write()
+    code = external_call["cuMemcpyHtoDAsync_v2", Int32](
+        Int(x._gpu_ptr()), a.unsafe_ptr(), 4 * x.size, stream
+    )
+    if code == 0:
+        code = external_call["cuMemcpyHtoDAsync_v2", Int32](
+            Int(y._gpu_ptr()), b.unsafe_ptr(), 4 * y.size, stream
+        )
+    var synced = external_call["cuStreamSynchronize", Int32](stream)
+    var closed = external_call["cuStreamDestroy_v2", Int32](stream)
+    if code != 0 or synced != 0 or closed != 0:
+        raise Error("OI-20 upload failed: ", code, "/", synced, "/", closed)
+    return PythonObject(None)
 
 
 def tensor(array: PythonObject, device: PythonObject) raises -> PythonObject:

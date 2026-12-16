@@ -109,7 +109,10 @@ def fused(folder, *, published=False):
 
 
 def kernel_cases(path, tuning=False):
-    data = json.loads(path.read_text())
+    return _kernel_cases(json.loads(path.read_text()), tuning)
+
+
+def _kernel_cases(data, tuning):
     check_version(data)
     groups = defaultdict(set)
     for row in data["comparisons"]:
@@ -140,13 +143,22 @@ def verify(root, sections, run="baseline", epochs=3):
             else fused(root / f"fused-{run}")
         ),
         "kernels": lambda: kernel_cases(root / "comparison.json"),
-        "tuning": lambda: kernel_cases(root / "card.report.json", True),
     }
     complete = True
     for section in sections:
         expected = set(plan[section])
         try:
-            found = set(checks[section]())
+            if section == "tuning":
+                report = json.loads((root / "card.report.json").read_text())
+                if not isinstance(report, dict):
+                    raise ValueError("Expected a tuning report object")
+                version = report.get("suite_version", "1.0")
+                expected = set(inventory(version)[section])
+                if version != SUITE_VERSION:
+                    print(f"Checking archived tuning suite {version}")
+                found = set(_kernel_cases(report, True))
+            else:
+                found = set(checks[section]())
         except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
             print(f"{section} could not be read ({error})")
             found = set()

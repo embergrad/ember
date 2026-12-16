@@ -267,8 +267,14 @@ tile halves the number of blocks.
 The second is for a weight gradient with more than 32 rows whose output gradient goes through
 registers. It uses 8 warps of 16 x 48, which share the windows.
 
-**Few channels.** With 1 to 4 input channels, K of the forward pass is 9 to 36 and too short for
-tiles 48 deep. These layers also stay in bfloat16. The forward pass runs on the register-staged
+**Few channels.** With 1 to 4 input channels, K of the forward pass is 9 to 36.
+These layers also stay in bfloat16. The forward pass normally runs on the register-staged
 kernel. The input gradient runs on its [direct
 kernel](gpu-conv.md#few-channels-direct-kernels), and so does the weight gradient of a 3 x 3
 kernel with 1 to 3 channels. The direct kernels read 16-bit elements and add in float32.
+
+The [RGB profile switches](gpu-tuning.md) select two exceptions for
+3 × 3 filters with 3 input and 16 output channels. The forward kernel
+loads one 128-pixel row per block and pads 27 coefficients to 32. The
+weight gradient reuses the split-K gather with a 16 × 48 output tile
+and FP32 partials. Each path can be enabled independently.

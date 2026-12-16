@@ -23,7 +23,7 @@ FORMULAS = {
 
 def check_version(record):
     # Original 0.3.8 training and kernel reports predate the version field.
-    if record.get("suite_version", "1.0") != SUITE_VERSION:
+    if record.get("suite_version", "1.0") not in ("1.0", SUITE_VERSION):
         raise ValueError(f"Expected suite {SUITE_VERSION}")
 
 
@@ -90,12 +90,17 @@ def fused_columns(backend, label):
     return columns
 
 
-def inventory():
+def inventory(version=SUITE_VERSION):
+    check_version({"suite_version": version})
+    groups = GROUPS
+    if version == "1.0":
+        added = {"rgb3_forward", "rgb3_wgrad", "pool2_relu_backward"}
+        groups = [name for name in GROUPS if name not in added]
     return {
         "training": ["training." + "-".join(case) for case in training_cases()],
         "fused": [case for backend in MODES for case, _, _ in fused_cases(backend)],
         "kernels": ["kernel." + case.replace(" ", "-") for case in CASES],
-        "tuning": ["tuning." + group for group in GROUPS],
+        "tuning": ["tuning." + group for group in groups],
     }
 
 

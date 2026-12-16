@@ -4,6 +4,7 @@ from std.time import perf_counter_ns
 from std.random import seed
 from max.gpu.host import DeviceAttribute, DeviceContext
 from ember import Tensor, Device, matmul
+import ember.autograd as ag
 from ember.ops import matmul_nt, set_float32_matmul_precision
 from ember.ops.conv import (
     conv2d,
@@ -62,6 +63,49 @@ def matrix[
             print(Float64(perf_counter_ns() - start) / Float64(1000 * reps))
 
 
+def pool_relu(b: Int, c: Int, h: Int, rounds: Int, reps: Int) raises:
+    """Measure the tape step and check the first positive winner per window."""
+    var a = data[B]([b, c, h, h])
+    var seed_grad = data[B]([b, c, h // 2, h // 2])
+    var x = a.gpu()
+    var dy = seed_grad.gpu()
+    ref ctx = gpu_context(Device.gpu())
+
+    @always_inline
+    @__parameter
+    def run() raises -> Tensor[B]:
+        var tape = ag.Tape[B]()
+        var v = tape.leaf(x.view())
+        var r = ag.relu(tape, v)
+        var y = ag.max_pool2d(tape, r, 2)
+        tape.backward(y, dy.view())
+        return tape.grad(v).view()
+
+    var actual = run().cpu()
+    for j in range(129):
+        var i = j * (seed_grad.size - 1) // 128
+        var start = (i // (h // 2)) * h * 2 + 2 * (i % (h // 2))
+        var best = Float32(0)
+        var winner = -1
+        for k in range(4):
+            var value = Float32(a.load(start + (k // 2) * h + k % 2))
+            if value > best:
+                winner = k
+                best = value
+        for k in range(4):
+            var expected = seed_grad.load(i) if k == winner else Scalar[B](0)
+            if actual.load(start + (k // 2) * h + k % 2) != expected:
+                raise Error("pool ReLU gradient mismatch at ", i)
+    for r in range(rounds + 1):
+        ctx.synchronize()
+        var start = perf_counter_ns()
+        for _ in range(reps):
+            _ = run()
+        ctx.synchronize()
+        if r:
+            print(Float64(perf_counter_ns() - start) / Float64(reps * 1000))
+
+
 def conv(
     b: Int,
     c: Int,
@@ -75,6 +119,11 @@ def conv(
     reps: Int,
     graph_mode: Bool,
 ) raises:
+    if op == 3:
+        if o != c or k != 2 or s != 2 or pad != 0 or graph_mode:
+            raise Error("Expected ReLU with 2x2 pooling and stride 2")
+        pool_relu(b, c, h, rounds, reps)
+        return
     var a = data[B]([b, c, h, h])
     var w = data[B]([o, c, k, k])
     var bias = data[B]([o])
@@ -159,7 +208,9 @@ def conv(
             )
     if graph_mode:
         if op != 2 or reps < 1:
-            raise Error("graph timing requires weight gradients and positive replays")
+            raise Error(
+                "graph timing requires weight gradients and positive replays"
+            )
 
         # Reuse the same destination. Each call overwrites the previous result.
         comptime CALLS = 100

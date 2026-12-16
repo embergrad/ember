@@ -22,6 +22,27 @@ the general v0.3.6 rules. Shape, alignment and memory checks still apply.
 | BF16 3-wide and 5×5 convolution | Threshold for a wider tile and rows per 5×5 tile |
 | BF16 weight gradient | Target blocks per multiprocessor and minimum tiles per split |
 | BF16 1×1 and stride-2 3×3 | Separate forward and weight gradient switches for each |
+| BF16 RGB 3×3 | `rgb3_forward` and `rgb3_wgrad` independently select 3 → 16 channel kernels |
+| BF16 max pooling after ReLU | `pool2_relu_backward` controls fusion of disjoint 2×2 pooling and ReLU gradients |
+
+Only the exact RTX 5060 Ti profile enables both RGB settings (1). The default
+is 0, including version 1 profiles saved before these fields existed.
+The specializations target 128 × 128 inputs, stride 1, padding 1 and
+batches of 128 or 80. Both paths need 4-byte alignment on the input.
+Forward requires 4-byte alignment on the output and the weight gradient
+requires 16-byte alignment on the incoming gradient. Other alignments
+use the generic path. The tuner also checks batch 64 on the generic
+path and reserves batch 80 for validation. To isolate the effect on a
+training workload, build the same revision twice, once with
+`-D EMBER_DISABLE_RGB3_FORWARD=1` or `-D EMBER_DISABLE_RGB3_WGRAD=1`
+and once without that flag. Check
+both eligible batches and an adjacent fallback before enabling this
+setting on another GPU.
+
+The fused backward path targets stride 2 without padding, batches of
+128 or 80 and input C × H × W of 16 × 128 × 128, 32 × 64 × 64 or
+64 × 32 × 32. Use `-D EMBER_DISABLE_POOL2_RELU_BACKWARD=1` for the
+unfused control. This setting also defaults to 0 on older profiles.
 
 The source of truth for legal choices is
 [profiles.py](https://github.com/nico-byte/ember/blob/master/benchmarks/tuning/profiles.py).
@@ -143,7 +164,8 @@ ncu --cache-control all --metrics sm__cycles_elapsed.max --csv build/bench conv 
 
 The first two numbers are sample count and calls per sample. Convolution then
 takes batch, channels, square side, output channels, kernel width, stride,
-padding and pass (0 forward, 1 input gradient, 2 weight gradient). Matrix
+padding and pass (0 forward, 1 input gradient, 2 weight gradient,
+3 max pooling and ReLU backward with unchanged channels). Matrix
 products take M, K, N and a transpose-right flag, as in
 `build/bench bf16 9 100 256 784 512 1`.
 

@@ -17,6 +17,9 @@
     "conv3_wide_blocks": 8,
     "conv5_rows": 32,
     "wgrad_blocks_per_sm": 2,
-    "wgrad_min_tiles": 8
+    "wgrad_min_tiles": 8,
+    "rgb3_forward": 0,
+    "rgb3_wgrad": 0,
+    "pool2_relu_backward": 0
   }
 }

@@ -1,5 +1,7 @@
 # OI-20 convolution attribution
 
+These measurements predate the [RGB optimizations](OPTIMIZATIONS.md).
+
 The **first RGB convolution forward** is the clearest target for Ember
 on this RTX 5060 Ti. Through the first ReLU and pooling output, Ember
 took 1.540 ms and PyTorch channels last took 0.937 ms. The RGB weight
@@ -60,7 +62,7 @@ zero-based positions in each recorded full step for auditing.
 | PyTorch 2 | 9 | 53 | 54–56 | 51–52 |
 | PyTorch 3 | 14 | 43 | 44–46 | 41–42 |
 
-- Ember's [dispatch](../../ember/kernels/gpu/conv.mojo) bypasses
+- Ember's [baseline dispatch](https://github.com/nico-byte/ember/blob/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f/ember/kernels/gpu/conv.mojo) bypasses
   `conv16.forward` for stride-one, three-wide filters with at most
   four input channels. The RGB patch has 27 entries. Its forward uses
   the generic GEMM with implicit image columns and bias in the output

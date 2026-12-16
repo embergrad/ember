@@ -104,6 +104,8 @@ struct Node[dtype: DType](Copyable):
     var takes_uniform: Bool
     """True if the backward function reads `Tape.uniform_grad` of the
     output. For other nodes the tape writes such a gradient out first."""
+    var _builtin_relu: Bool
+    """Set by the built-in ReLU recorders. Names are user-defined."""
 
     def __init__(
         out self,
@@ -138,6 +140,7 @@ struct Node[dtype: DType](Copyable):
         self.keeps = keeps^
         self._versions = List[Int64]()
         self.takes_uniform = takes_uniform
+        self._builtin_relu = False
 
 
 struct Tape[dtype: DType](Sized):

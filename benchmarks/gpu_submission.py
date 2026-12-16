@@ -102,13 +102,17 @@ def identity(meta):
             and name.endswith((".mojo", ".py"))
         }
         items = [
-            profiles.validate(json.loads(archive.read(name)))
+            json.loads(archive.read(name))
             for name in archive.namelist()
             if name.startswith(PROFILE_DIRS) and name.endswith(".json")
         ]
     if source_hash(files) != meta["ember_source_sha256"]:
         raise ValueError("Installed Ember differs from the claimed source commit")
-    selector = profiles.generate(items)
+    cards = [profiles.validate(item) for item in items]
+    legacy = all(
+        profiles.OPTIONAL_SETTINGS.isdisjoint(item["settings"]) for item in items
+    ) and (b"var rgb3_forward:" not in files["kernels/gpu/_profiles.mojo"])
+    selector = profiles.generate(cards, legacy=legacy)
     if "experiments/tuning/profiles" in sources:
         selector = selector.replace(
             "benchmarks/tuning/profiles.py", "experiments/tuning/profiles.py"
@@ -120,14 +124,18 @@ def identity(meta):
         "sm": int(meta["sm"].replace(".", "")),
         "sms": meta["sms"],
     }
-    settings = profiles.resolve(items, device)
+    settings = profiles.resolve(cards, device)
     return {
         "kind": "official" if official else ("community" if pr else "development"),
         "source_commit": revision,
         "base_commit": base["commit"],
         "patch_sha256": hashlib.sha256(patch).hexdigest(),
         "profile": "general" if settings is profiles.DEFAULTS else "matched",
-        "settings": settings,
+        "settings": (
+            {k: v for k, v in settings.items() if k not in profiles.OPTIONAL_SETTINGS}
+            if legacy
+            else settings
+        ),
     }, patch
 
 

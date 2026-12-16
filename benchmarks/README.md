@@ -1,6 +1,6 @@
 # Benchmarks
 
-## GPU benchmark suite 1.0
+## GPU benchmark suite 1.1
 
 Run `make benchmark-list` to see the case IDs and
 `make benchmark-verify RESULTS=build/results` to check a rental run.

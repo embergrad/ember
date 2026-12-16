@@ -10,6 +10,67 @@ The [five follow-up investigations](BOTTLENECKS.md) compare matched
 operations, measure transfers, test graph boundaries and use hardware
 counters to prioritize Ember optimizations.
 
+## Replaying the historical traces
+
+The historical reports validate a particular launch order. For an exact
+source baseline, export Ember `396ef6630ca3a9af6cb339f0f1c7ea8049e9240f`
+into a new directory and use that copy for the build and the experiment
+commands. This keeps the current checkout untouched.
+
+```bash
+historical=$(mktemp -d)
+git -C "$EMBER_ROOT" archive 396ef6630ca3a9af6cb339f0f1c7ea8049e9240f | tar -x -C "$historical"
+export EMBER_ROOT="$historical"
+cd "$EMBER_ROOT/experiments/openimages"
+```
+
+On newer source, the compile-time switches
+`-D EMBER_DISABLE_RGB3_FORWARD=1`, `-D EMBER_DISABLE_RGB3_WGRAD=1`
+and `-D EMBER_DISABLE_POOL2_RELU_BACKWARD=1` select the earlier paths
+for targeted controls. Pass them to the actual Mojo extension build,
+alongside any instrumentation flags. They are not runtime environment
+settings. Other changes can still affect symbol names or launch order.
+
+- [conv_report.py](conv_report.py) expects the generic RGB GEMM and
+  two direct weight-gradient kernels.
+- [pool_report.py](pool_report.py) checks for separate activation and
+  pooling gradients. The convolution report uses these boundaries too.
+- [graph_report.py](graph_report.py) checks for an 82-kernel Ember
+  graph. A fused graph can have a different count.
+
+Keep the sequence checks intact. For a new uninstrumented build use
+[compare_build_trace.py](compare_build_trace.py) with
+`--spark /path/to/spark --run-dir /path/to/new-run`, then use Spark's
+`native/compare_traces.py` on two such directories. This comparison
+labels steps externally. Historical operation labels require an
+instrumented extension.
+
+### Checking the unchanged convolution stages
+
+After enabling the two RGB specializations, we traced the exact uninstrumented
+extensions using the same OI-20 schedule. The local runs
+`rgb-stock-graph-v2` and `rgb-both-graph-v2` cover steps 49–80. This
+comparison predates subsequent activation or pooling experiments. The
+following medians in µs use zero-based launch indices in the 82-kernel
+graph. Each deeper product retained the same symbol in both builds.
+
+| Stage and product | Index | Symbol suffix | Stock | RGB changes |
+|---|---:|---|---:|---:|
+| 16 → 32 forward | 8 | `5cea290c0d8c5703` | 171.1 | 172.3 |
+| 16 → 32 input gradient | 51 | `ff82e80c6efaac9e` | 229.7 | 230.5 |
+| 16 → 32 weight gradient | 52 | `4248b650ef9306e6` | 159.3 | 159.7 |
+| 32 → 64 forward | 13 | `9f348cdd05cc255c` | 112.5 | 112.7 |
+| 32 → 64 input gradient | 43 | `0ced340215c089d1` | 121.0 | 121.5 |
+| 32 → 64 weight gradient | 44 | `d0c22cd69994f5f5` | 112.1 | 112.3 |
+
+The largest remaining channel reduction was the first layer's bias
+gradient at index 60 (148.0 → 158.4 µs). Stages 2 and 3 took
+55.4 → 55.3 and 20.3 → 20.3 µs at indices 54 and 46. These three
+calls share suffix `d72601309ef798bd`. Final reduction passes added
+1.0–1.3 µs apiece. Timings vary with scheduling and clocks. We observed
+2,842 MHz on the stock run and 2,775–2,842 MHz on the RGB build. These
+short traces establish the remaining work, not a regression threshold.
+
 ## Accounting for the original runs
 
 All values below are seconds. Positive differences mean PyTorch took longer.

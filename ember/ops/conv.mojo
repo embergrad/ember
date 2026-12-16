@@ -38,6 +38,7 @@ from ember.ops.precision import allow_tf32
 from ember.tensor._gpu import gpu_context
 import ember.kernels.gpu.conv as gpu_conv
 import ember.kernels.gpu.pool as gpu_pool
+from ember.kernels.gpu.tuning import _policy
 import ember.kernels.gpu.reduce as gpu_reduce
 import ember.kernels.gpu.elementwise as gpu_elementwise
 from ember.kernels.gpu.elementwise import GpuPointer
@@ -1037,6 +1038,37 @@ def max_pool2d_backward[
     Raises:
         An error if the shapes do not fit.
     """
+    return _pool_backward[False](x, dy, kernel, stride)
+
+
+def _can_pool_relu[dtype: DType](x: Tensor[dtype]) raises -> Bool:
+    """The measured contiguous, aligned OI-20 activation shapes."""
+    comptime if dtype == DType.bfloat16 and has_accelerator():
+        ref s = x.layout.shape
+        return (
+            x.device().is_gpu()
+            and len(s) == 4
+            and (s[0] == 128 or s[0] == 80)
+            and s[2] == s[3]
+            and (
+                (s[1] == 16 and s[2] == 128)
+                or (s[1] == 32 and s[2] == 64)
+                or (s[1] == 64 and s[2] == 32)
+            )
+            and x.is_contiguous()
+            and Int(x._gpu_ptr()) % 4 == 0
+            and _policy(gpu_context(x.device())).settings.pool2_relu_backward
+            == 1
+        )
+    else:
+        return False
+
+
+def _pool_backward[
+    dtype: DType, //, relu: Bool
+](
+    x: Tensor[dtype], dy: Tensor[dtype], kernel: Int, stride: Int
+) raises -> Tensor[dtype]:
     var g = pool_geometry(x, kernel, kernel if stride == 0 else stride)
     if (
         dy.layout.shape != [g.batch, g.channels, g.out_h(), g.out_w()]
@@ -1060,13 +1092,23 @@ def max_pool2d_backward[
     comptime if has_accelerator():
         spark.push[spark.MAX_POOL2D_BACKWARD]()
         try:
-            gpu_pool.max_pool_backward(
-                gpu_context(device),
-                dx._gpu_ptr(),
-                x._gpu_ptr(),
-                dy._gpu_ptr(),
-                _pool_shape(g),
-            )
+            comptime if relu:
+                gpu_pool._pool_relu_backward(
+                    gpu_context(device),
+                    dx._gpu_ptr(),
+                    x._gpu_ptr(),
+                    dy._gpu_ptr(),
+                    g.width,
+                    dy.size,
+                )
+            else:
+                gpu_pool.max_pool_backward(
+                    gpu_context(device),
+                    dx._gpu_ptr(),
+                    x._gpu_ptr(),
+                    dy._gpu_ptr(),
+                    _pool_shape(g),
+                )
         finally:
             spark.pop()
     return dx^

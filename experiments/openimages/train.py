@@ -79,6 +79,9 @@ class Batch:
         self.x.copy_from(images)
         self.y.copy_from(labels)
         self.run()
+        return self.read()
+
+    def read(self):
         # Both reads wait for the GPU, including the queued optimizer update.
         loss, scores = self.loss.item(), self.scores.numpy()
         if not math.isfinite(loss) or not np.isfinite(scores).all():
@@ -95,20 +98,25 @@ def batch_lr(lr, count, batch_size):
     return lr * (count / batch_size)
 
 
-def run_split(dataset, indices, batches, batch_size, step=0, trace=None):
+def run_split(dataset, indices, batches, batch_size, step=0, trace=None, pipeline=None):
     start = time.perf_counter()
     load_s = loss_sum = 0.0
     confusion = np.zeros((CLASSES, CLASSES), dtype=np.int64)
+    steps = pipeline.steps(dataset, indices, batches, batch_size) if pipeline else None
     for offset in range(0, len(indices), batch_size):
-        begin = time.perf_counter()
-        x, y = dataset.batch(indices[offset : offset + batch_size])
-        load_s += time.perf_counter() - begin
-        step += 1
-        if trace is None:
-            loss, predicted = batches[len(y)](x, y)
+        if steps is not None:
+            y, loss, predicted, staging = next(steps)
+            load_s += staging
         else:
-            with trace.step(step):
+            begin = time.perf_counter()
+            x, y = dataset.batch(indices[offset : offset + batch_size])
+            load_s += time.perf_counter() - begin
+            step += 1
+            if trace is None:
                 loss, predicted = batches[len(y)](x, y)
+            else:
+                with trace.step(step):
+                    loss, predicted = batches[len(y)](x, y)
         loss_sum += loss * len(y)
         np.add.at(confusion, (y, predicted), 1)
     elapsed = time.perf_counter() - start
@@ -138,6 +146,11 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=0.01)
     parser.add_argument("--mode", choices=("graph", "eager"), default="graph")
+    parser.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="overlap pinned training uploads with graph execution (experimental build)",
+    )
     parser.add_argument(
         "--limit", type=int, help="first N examples per split for smoke checks"
     )
@@ -175,6 +188,8 @@ def parse_args(argv=None):
         help="confirm runtime estimate was reviewed",
     )
     args = parser.parse_args(argv)
+    if args.pipeline and (args.mode != "graph" or args.spark_lib or args.evaluate_test):
+        parser.error("--pipeline requires graph training without --spark-lib")
     if args.full != args.confirm_full:
         parser.error(
             "OI-20 requires --full --confirm-full after reviewing the runtime estimate"
@@ -353,16 +368,31 @@ def main(args):
     run_dir = args.run_dir or args.root / "runs" / datetime.now(timezone.utc).strftime(
         "%Y%m%dT%H%M%S.%fZ"
     )
-    run_dir.mkdir(parents=True, exist_ok=True)
     if (run_dir / "last.npz").exists():
         raise FileExistsError("Choose a fresh run directory to preserve the checkpoint")
-    print("Run directory", run_dir, flush=True)
     # Drain allocations and initialization before the first timed batch.
     next(iter(val_batches.values())).loss.item()
-    startup = time.perf_counter() - started
     times = []
     trace = None
     with ExitStack() as stack:
+        pipeline = None
+        if args.pipeline:
+            from pipeline import Pipeline, pinned_inputs
+
+            upload = getattr(ember._ext, "_oi20_upload", None)
+            if upload is None:
+                raise RuntimeError("--pipeline needs the EMBER_OI20_UPLOAD build")
+            alternate = None
+            if count >= 2 * args.batch_size:
+                alternate = batches(args.batch_size, training=True)[args.batch_size]
+                alternate.loss.item()
+            buffers = stack.enter_context(
+                pinned_inputs(min(count, args.batch_size), args.size)
+            )
+            pipeline = Pipeline(buffers, alternate, upload)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        print("Run directory", run_dir, flush=True)
+        startup = time.perf_counter() - started
         if args.spark_lib:
             from trace_window import TraceWindow
 
@@ -401,6 +431,7 @@ def main(args):
             epochs=args.epochs,
             trace_start=args.trace_start,
             trace_steps=args.trace_steps,
+            **({"upload_protocol": "pinned-double-buffer"} if pipeline else {}),
         )
         if args.evaluate_test:
             test = Dataset(args.root, "test", args.size, pilot=False)
@@ -441,6 +472,7 @@ def main(args):
                     args.batch_size,
                     step,
                     trace if split == "train" else None,
+                    pipeline if split == "train" else None,
                 )
                 durations.append(metrics["elapsed_s"])
                 if split == "train":

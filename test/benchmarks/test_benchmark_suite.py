@@ -25,10 +25,10 @@ class CoverageTests(unittest.TestCase):
 
     def test_inventory(self):
         cases = suite.inventory()
-        self.assertEqual(suite.SUITE_VERSION, "1.0")
+        self.assertEqual(suite.SUITE_VERSION, "1.1")
         self.assertEqual(
             {key: len(set(ids)) for key, ids in cases.items()},
-            {"training": 84, "fused": 54, "kernels": 18, "tuning": 12},
+            {"training": 84, "fused": 54, "kernels": 18, "tuning": 15},
         )
         for ids in cases.values():
             self.assertEqual(len(ids), len(set(ids)))
@@ -89,6 +89,24 @@ class CoverageTests(unittest.TestCase):
             )
         )
 
+    def test_tuning_coverage_follows_report_version(self):
+        source = next(REFERENCE.parent.glob("*a100*/card.report.json"))
+        report = json.loads(source.read_text())
+        self.assertEqual(report["suite_version"], "1.0")
+        self.assertEqual(len(suite.inventory("1.0")["tuning"]), 12)
+        path = self.root / "card.report.json"
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(benchmarks.verify(source.parent, ["tuning"]))
+            report["suite_version"] = suite.SUITE_VERSION
+            path.write_text(json.dumps(report))
+            self.assertFalse(benchmarks.verify(self.root, ["tuning"]))
+            report["suite_version"] = "1.0"
+            report["comparisons"] = [
+                row for row in report["comparisons"] if row["group"] != "conv5_rows"
+            ]
+            path.write_text(json.dumps(report))
+            self.assertFalse(benchmarks.verify(self.root, ["tuning"]))
+
     def test_fused_timings(self):
         for backend, device in (("ember", "gpu:0"), ("torch", "cuda")):
             lines = [
@@ -126,6 +144,6 @@ class CoverageTests(unittest.TestCase):
             for group, shapes in suite.GROUPS.items()
             for shape in shapes[:-1]
         ]
-        for quick, count in [(True, 0), (False, 12)]:
+        for quick, count in [(True, 0), (False, 15)]:
             path.write_text(json.dumps({"comparisons": groups, "quick": quick}))
             self.assertEqual(len(list(benchmarks.kernel_cases(path, True))), count)

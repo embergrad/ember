@@ -10,6 +10,8 @@ from ember.autograd.tape import Tape, Value
 from ember.tensor import Tensor, TensorLayout
 from ember.ops.conv import (
     _conv2d_grads,
+    _can_pool_relu,
+    _pool_backward,
     channel_sums,
     conv2d as conv2d_eager,
     conv_geometry,
@@ -186,6 +188,28 @@ def max_pool2d[
 def _max_pool2d_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
     var x = tape.nodes[i].inputs[0]
     var y = tape.nodes[i].output
+    # An adjacent producer runs next in reverse order. Every other
+    # consumer already ran, so any other contribution is visible here.
+    # A retained ReLU output needs the unmasked gradient itself.
+    comptime if dtype == DType.bfloat16:
+        if (
+            i > 0
+            and tape.nodes[i - 1]._builtin_relu
+            and tape.nodes[i - 1].output == x
+            and tape._freeable(x)
+            and not tape.has_grad(x)
+            and tape.nodes[i].int_attrs[0] == 2
+            and tape.nodes[i].int_attrs[1] == 2
+            and _can_pool_relu(tape[x])
+        ):
+            var source = tape.nodes[i - 1].inputs[0]
+            tape.accumulate(
+                source, _pool_backward[True](tape[x], tape.grad(y), 2, 2)
+            )
+            # The intermediate's gradient reached it but was consumed
+            # immediately. No slot remains for the ReLU callback.
+            tape._got_grad[x.id] = True
+            return
     tape.accumulate(
         x,
         max_pool2d_backward(

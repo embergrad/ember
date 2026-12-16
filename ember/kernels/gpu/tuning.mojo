@@ -1,6 +1,7 @@
 """Host-side GPU dispatch policy. No device discovery in kernel loops."""
 
 from std.ffi import _Global
+from std.sys.defines import get_defined_int
 from max.gpu.host import DeviceAttribute, DeviceContext
 from ember.kernels.gpu._profiles import _Policy, _select
 
@@ -20,7 +21,14 @@ def _detect(ctx: DeviceContext) raises -> _DevicePolicy:
     var limit = Int(
         ctx.get_attribute(DeviceAttribute.MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)
     )
-    return _DevicePolicy(sms, limit, _select(String(ctx.name()), sm, sms))
+    var settings = _select(String(ctx.name()), sm, sms)
+    comptime if get_defined_int["EMBER_DISABLE_RGB3_FORWARD", 0]() == 1:
+        settings.rgb3_forward = 0
+    comptime if get_defined_int["EMBER_DISABLE_RGB3_WGRAD", 0]() == 1:
+        settings.rgb3_wgrad = 0
+    comptime if get_defined_int["EMBER_DISABLE_POOL2_RELU_BACKWARD", 0]() == 1:
+        settings.pool2_relu_backward = 0
+    return _DevicePolicy(sms, limit, settings)
 
 
 def _empty() -> List[Optional[_DevicePolicy]]:

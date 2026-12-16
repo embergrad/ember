@@ -1,6 +1,6 @@
 """Suite kernel shapes, shared by the GPU inventory, comparison and tuner."""
 
-SUITE_VERSION = "1.0"
+SUITE_VERSION = "1.1"
 
 CASES = (
     "fp32 512 2048 512 0",
@@ -19,6 +19,15 @@ CASES = (
 # Train on the first cases. Reserve the last shape in each group for validation.
 # Matrix dimensions are M K N transpose_B. Convolutions use N C H O K stride pad pass.
 GROUPS = {
+    # Check the adjacent generic path, then hold out the OI-20 tail.
+    "rgb3_forward": [f"conv {b} 3 128 16 3 1 1 0" for b in (128, 64, 80)],
+    "rgb3_wgrad": [f"conv {b} 3 128 16 3 1 1 2" for b in (128, 64, 80)],
+    "pool2_relu_backward": [
+        "conv 128 16 128 16 2 2 0 3",
+        "conv 128 32 64 32 2 2 0 3",
+        "conv 128 64 32 64 2 2 0 3",
+        "conv 80 16 128 16 2 2 0 3",
+    ],
     "pointwise_forward": [
         "conv 64 32 14 64 1 1 0 0",
         "conv 16 64 28 128 1 1 0 0",

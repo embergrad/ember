@@ -18,8 +18,11 @@ gradient has a long K and few blocks, so it splits K (see `gemm`).
 
 With 1 to 4 input channels the input gradient, and for 3 x 3 kernels with
 stride 1 and 1 to 3 input channels the weight gradient, have too few rows
-or columns for the GEMM's tiles: direct kernels compute them
+or columns for the general GEMM tiles. Direct kernels normally compute them
 (`_input_grad_direct_kernel`, `_weight_grad_direct_kernel`).
+For the measured BF16 RGB layer, a device profile can independently
+select the single-tile forward and split-K weight gradient in
+`conv_tensor_core`. See `_rgb3_shape` for the exact geometry.
 
 Tensors are NCHW and contiguous. All operands read the same `Geometry`:
 [0] batch, [1] in channels, [2] height, [3] width, [4] kernel height,
@@ -1876,6 +1879,57 @@ def weight_grad_keeps_16_bits[dtype: DType](s: ConvShape) -> Bool:
     return forward_keeps_16_bits[dtype](s)
 
 
+def _rgb3_shape(s: ConvShape) -> Bool:
+    """The full and final training batches of the OI-20 RGB layer."""
+    return (
+        s.channels == 3
+        and s.out_channels == 16
+        and s.kernel_h == 3
+        and s.kernel_w == 3
+        and s.stride == 1
+        and s.padding == 1
+        and s.height == 128
+        and s.width == 128
+        and s.out_h == 128
+        and s.out_w == 128
+        and (s.batch == 128 or s.batch == 80)
+    )
+
+
+def _rgb3_forward[
+    dtype: DType, //
+](
+    ctx: DeviceContext,
+    s: ConvShape,
+    x: GpuPointer[dtype],
+    y: GpuPointer[dtype],
+) raises -> Bool:
+    """The measured 16 by 128 tile needs aligned pairs at both ends."""
+    return (
+        _rgb3_shape(s)
+        and Int(x) % 4 == 0
+        and Int(y) % 4 == 0
+        and _policy(ctx).settings.rgb3_forward == 1
+    )
+
+
+def _rgb3_wgrad[
+    dtype: DType, //
+](
+    ctx: DeviceContext,
+    s: ConvShape,
+    x: GpuPointer[dtype],
+    dy: GpuPointer[dtype],
+) raises -> Bool:
+    """The gather reads words and the dy tile uses 16-byte async copies."""
+    return (
+        _rgb3_shape(s)
+        and Int(x) % 4 == 0
+        and Int(dy) % 16 == 0
+        and _policy(ctx).settings.rgb3_wgrad == 1
+    )
+
+
 def conv2d[
     dtype: DType, //
 ](
@@ -1910,6 +1964,14 @@ def conv2d[
     """
     s.check()
     comptime if dtype == DType.bfloat16:
+        if _rgb3_forward(ctx, s, x, y):
+            if bias:
+                conv16._rgb_forward[True](
+                    ctx, y, x, weight, bias.value(), s.batch
+                )
+            else:
+                conv16._rgb_forward[False](ctx, y, x, weight, weight, s.batch)
+            return
         # The small-channel direct path applies to 3-wide kernels only.
         if (
             s.channels > 4 or s.kernel_w != 3 or s.stride != 1
@@ -2352,6 +2414,10 @@ def conv2d_weight_grad[
         and s.kernel_w == 3
         and s.stride == 1
     ):
+        comptime if dtype == DType.bfloat16:
+            if _rgb3_wgrad(ctx, s, x, dy):
+                conv16._rgb_weight_grad[accumulate](ctx, dw, x, dy, s.batch)
+                return
         # 9 to 27 columns: the direct kernel.
         if s.channels == 1:
             _weight_grad_small[1, accumulate](ctx, dw, x, dy, g, s)

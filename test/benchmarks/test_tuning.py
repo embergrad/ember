@@ -20,6 +20,42 @@ def item(name="Example", sms=36, rows=32):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_cnn_scope(self):
+        items = p.profiles()
+        card = {"name": "NVIDIA GeForce RTX 5060 Ti", "sm": 120, "sms": 36}
+        for key in p.OPTIONAL_SETTINGS:
+            self.assertEqual(p.resolve(items, card)[key], 1)
+            for invalid in [True, 1.0, -1, 2, "1"]:
+                with self.assertRaises(ValueError):
+                    p.validate(dict(item(), settings={**p.DEFAULTS, key: invalid}))
+        for other in (
+            dict(card, name="NVIDIA GeForce RTX 5060"),
+            dict(card, sm=121),
+            dict(card, sms=35),
+            {"name": "NVIDIA A100-SXM4-80GB", "sm": 80, "sms": 108},
+        ):
+            for key in p.OPTIONAL_SETTINGS:
+                self.assertEqual(p.resolve(items, other)[key], 0)
+
+    def test_rgb3_passes(self):
+        for key, op in (("rgb3_forward", 0), ("rgb3_wgrad", 2)):
+            self.assertEqual(
+                tune.GROUPS[key],
+                [f"conv {b} 3 128 16 3 1 1 {op}" for b in (128, 64, 80)],
+            )
+
+    def test_legacy_cnn_profile(self):
+        legacy = item()
+        del legacy["settings"]["rgb3_forward"]
+        del legacy["settings"]["rgb3_wgrad"]
+        del legacy["settings"]["pool2_relu_backward"]
+        self.assertEqual(p.resolve([legacy], legacy["device"]), p.DEFAULTS)
+        self.assertEqual(p.generate([legacy]), p.generate([item()]))
+        self.assertNotIn("rgb3_forward", legacy["settings"])
+        del legacy["settings"]["stride2_forward"]
+        with self.assertRaises(ValueError):
+            p.validate(legacy)
+
     def test_a100_scope(self):
         items = p.profiles()
         device = {"name": "NVIDIA A100-SXM4-80GB", "sm": 80, "sms": 108}

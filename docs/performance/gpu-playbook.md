@@ -17,15 +17,18 @@ make benchmark-list SECTION=kernels
 ```
 
 The [GPU registry](https://github.com/nico-byte/ember/blob/master/benchmarks/benchmark_suite.py)
-defines suite **1.0**. Its version is independent of Ember and PyTorch.
+defines suite **1.1**. Its version is independent of Ember and PyTorch.
+Version 1.1 adds optional RGB forward, weight gradient and fused
+pooling with ReLU backward tuning groups. The training,
+fused and kernel cases are unchanged from 1.0.
 Case IDs identify individual measurements across machines.
 
-| Section | Suite 1.0 coverage | Evidence under `build/results/` |
+| Section | Suite 1.1 coverage | Evidence under `build/results/` |
 | --- | --- | --- |
 | Training | 84 cases across four models, three precisions and seven execution modes | `baseline/` or `candidate/` |
 | Fused formulas | 54 GPU rows across nine formulas, three sizes and two frameworks | `fused-baseline/` or `fused-candidate/` with both logs |
 | Kernels | 18 paired matrix and convolution shapes | `comparison.json` |
-| Tuning, optional | 12 dispatch settings with their screening shapes | `card.report.json` from the full sweep |
+| Tuning, optional | 15 dispatch settings with their screening shapes | `card.report.json` from the full sweep |
 
 For example, `training.sd19-mlp-fp32-ember-graph` identifies one training
 case. Kernel IDs follow the argument order in the [profile guide](gpu-tuning.md).

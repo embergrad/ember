@@ -77,8 +77,16 @@ def metric(event, epoch, split):
     )
 
 
-def read_run(path, test=False):
+def read_run(path, test=False, *, pipeline=False):
     events = read(path / "metrics.jsonl")
+    require(
+        not events
+        or events[0].get("upload_protocol", "sync")
+        == ("pinned-double-buffer" if pipeline else "sync"),
+        "Expected pinned-double-buffer training"
+        if pipeline
+        else "Overlapped staging is incompatible with synchronous time accounting",
+    )
     require(
         len(events) == (3 if test else 2 + 3 * EPOCHS),
         f"Incomplete or unexpected event count in {path}",
@@ -164,8 +172,8 @@ def validate_execution(config, startup, end):
         )
 
 
-def summarize(train_dir, test_dir):
-    rows = read_run(train_dir)
+def summarize(train_dir, test_dir, *, pipeline=False):
+    rows = read_run(train_dir, pipeline=pipeline)
     test_rows = read_run(test_dir, True)
     first, end = rows[0], rows[-1]
     config = first["config"]
@@ -211,8 +219,8 @@ def summarize(train_dir, test_dir):
         startup_s=first["startup_s"],
         wall_s=elapsed(end),
         first_epoch_s=epoch_s[0],
-        first_train_load_s=train[0]["load_s"],
-        warm_train_load_s=sum(t["load_s"] for t in train[1:]),
+        first_train_load_s=None if pipeline else train[0]["load_s"],
+        warm_train_load_s=None if pipeline else sum(t["load_s"] for t in train[1:]),
         warm_total_s=sum(epoch_s[1:]),
         warm_median_s=median(epoch_s[1:]),
         warm_train_s=warm_train,

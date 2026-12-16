@@ -89,7 +89,8 @@ def main() raises:
 
 ## Usage
 
-Browse the [runnable examples](examples/), [model experiments](experiments/README.md)
+Browse the [runnable examples](examples/), [model experiments](experiments/README.md),
+[YOLO-style object detector](experiments/yolo/README.md)
 and [benchmark suite](benchmarks/README.md).
 
 ```sh

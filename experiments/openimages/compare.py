@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from statistics import median
 
-COMPILED = ("compiled", "reduce-overhead", "max-autotune")
+COMPILED = ("compiled", "reduce-overhead", "max-autotune", "reduce-overhead-cl")
 TORCH_MODES = ("eager", *COMPILED, "cuda-graph")
 EPOCHS = 25
 STEPS = math.ceil(50000 / 128)
@@ -124,6 +124,13 @@ def device(path, start, end):
 def validate_execution(config, startup, end):
     """Check execution evidence without counting setup a second time."""
     mode = config["mode"]
+    if mode == "reduce-overhead-cl":
+        require(
+            config.get("host_layout") == "NCHW"
+            and config.get("gpu_layout") == "channels_last"
+            and config.get("input_stride") == [49152, 1, 384, 3],
+            "Expected NCHW host and channels-last GPU input strides",
+        )
     if mode in COMPILED:
         require(
             end.get("unique_graphs", 0) > 0 and end.get("graph_breaks") == 0,

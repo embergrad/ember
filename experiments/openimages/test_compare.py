@@ -38,7 +38,16 @@ class Modes(unittest.TestCase):
             validate_execution(dict(mode="reduce-overhead"), 1, end)
         end["cudagraph_skips"] = 0
         for mode in COMPILED:
-            validate_execution(dict(mode=mode), 1, end)
+            cfg = dict(mode=mode)
+            if mode == "reduce-overhead-cl":
+                with self.assertRaises(ValueError):
+                    validate_execution(cfg, 1, end)
+                cfg.update(
+                    host_layout="NCHW",
+                    gpu_layout="channels_last",
+                    input_stride=[49152, 1, 384, 3],
+                )
+            validate_execution(cfg, 1, end)
             for bad in [
                 dict(graph_breaks=1),
                 dict(cudagraph_skips=-1),
@@ -47,7 +56,7 @@ class Modes(unittest.TestCase):
                 dict(compile_s=float("nan")),
             ]:
                 with self.assertRaises(ValueError):
-                    validate_execution(dict(mode=mode), 1, end | bad)
+                    validate_execution(cfg, 1, end | bad)
 
     def test_all_modes_share_baseline(self):
         base = dict(
@@ -77,12 +86,12 @@ class Modes(unittest.TestCase):
         pairs = [(i,) for i in range(len(configs))]
         with patch("compare.summarize", side_effect=summarize):
             results = compare(pairs)
-            self.assertEqual(len(results), 6)
+            self.assertEqual(len(results), 7)
             self.assertEqual(
                 results["PyTorch b max-autotune"]["wall_relative_to_ember"], 1.04
             )
             self.assertEqual(
-                results["PyTorch b cuda-graph"]["warm_relative_to_ember"], 85 / 80
+                results["PyTorch b cuda-graph"]["warm_relative_to_ember"], 86 / 80
             )
             configs[-1]["initial_sha256"] = "different"
             with self.assertRaises(ValueError):

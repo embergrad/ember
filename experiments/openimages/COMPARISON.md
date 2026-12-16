@@ -8,7 +8,7 @@ A single run per mode cannot establish repeatability or equal model quality.
 
 ## Results
 
-Ember graph finished in 96.0 seconds. The fastest PyTorch run,
+Ember graph finished in 96.0 seconds. The fastest original PyTorch run,
 `reduce-overhead`, took 142.9 seconds. Ember took 32.8% less time
 end to end and 27.7% less time over epochs 2–25. The two fastest
 PyTorch totals differed by only 0.52 seconds. First-epoch loading
@@ -25,6 +25,11 @@ peaked earlier and then fell. The highest final test score was 52.04%
 with `max-autotune`, six more correct predictions out of 5,000 than
 Ember's 51.92%. A separate byte comparison found identical values in all
 ten final parameter arrays from eager PyTorch and explicit CUDA graphs.
+
+See the [time breakdown and Spark traces](SPARK_PROFILE.md) for an
+accounting of the 46.896 s gap. A separate exploratory channels-last run
+took 129.9 s and narrowed the warm gap by 36.3%. The six original runs
+below used contiguous NCHW inputs.
 
 ### Training time
 

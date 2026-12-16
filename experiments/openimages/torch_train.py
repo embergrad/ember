@@ -26,6 +26,7 @@ MODEL = "rgb-cnn-16-32-64-128"
 COMPILE_MODES = {
     "compiled": "default",
     "reduce-overhead": "reduce-overhead",
+    "reduce-overhead-cl": "reduce-overhead",
     "max-autotune": "max-autotune",
 }
 
@@ -138,12 +139,15 @@ def make_model(initial):
 class Batch:
     """Static NCHW buffers, BF16 autocast and synchronized host metrics."""
 
-    def __init__(self, model, n, training, mode):
+    def __init__(self, model, n, training, mode, *, channels_last=False):
         import torch
 
         self.first_step_s = None
         self.replays = 0
         x = torch.empty((n, 3, SIZE, SIZE), device="cuda")
+        if channels_last:
+            x = x.contiguous(memory_format=torch.channels_last)
+        self.input_stride = x.stride()
         y = torch.empty(n, device="cuda", dtype=torch.long)
         opt = (
             torch.optim.SGD(model.parameters(), lr=batch_lr(LR, n, BATCH))
@@ -293,6 +297,15 @@ def main(args):
         raise ValueError("Inconsistent class order")
     count, vcount, epochs = (len(train), len(val), 25) if args.full else (336, 336, 1)
     net, params = make_model(initial)
+    channels_last = args.mode == "reduce-overhead-cl"
+    if channels_last:
+        net.to(memory_format=torch.channels_last)
+        if digest(params.state_dict()) != info["sha256"] or any(
+            not p.is_contiguous(memory_format=torch.channels_last)
+            for p in net.parameters()
+            if p.ndim == 4
+        ):
+            raise RuntimeError("Channels-last conversion changed weights or layout")
     config = dict(
         model=MODEL,
         seed=SEED,
@@ -319,11 +332,21 @@ def main(args):
     def batches(n, training=False):
         return {
             k: Batch(
-                net, k, training, args.mode if training and k == BATCH else "eager"
+                net,
+                k,
+                training,
+                args.mode if training and k == BATCH else "eager",
+                channels_last=channels_last,
             )
             for k in sorted({BATCH, n % BATCH} - {0})
         }
 
+    if channels_last:
+        config.update(
+            host_layout="NCHW",
+            gpu_layout="channels_last",
+            input_stride=[SIZE * SIZE * 3, 1, SIZE * 3, 3],
+        )
     step = 0
     if args.evaluate_test:
         epoch, step = restore(args.evaluate_test, params, config)
@@ -332,6 +355,10 @@ def main(args):
     else:
         train_batches = batches(count, True)
     val_batches = batches(vcount)
+    if channels_last:
+        stride = val_batches[BATCH].input_stride
+        if list(stride) != config["input_stride"]:
+            raise RuntimeError("Expected channels-last GPU input")
     folder = args.run_dir
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "last.npz").exists():

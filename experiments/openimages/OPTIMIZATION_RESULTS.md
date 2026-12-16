@@ -7,6 +7,8 @@ batch size 128, learning rate 0.01 and graph training. Each epoch processed
 80 examples. We evaluated each final checkpoint separately on 5,000 test
 crops. See the [experiment protocol](TRAINING.md), [kernel changes](OPTIMIZATIONS.md)
 and [upload experiment](PIPELINE.md).
+The [three-seed follow-up](SEED_PARITY.md) reuses the seed 42 runs and
+checks the same configurations with seeds 43 and 44.
 
 ## Results
 

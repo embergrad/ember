@@ -5,6 +5,79 @@ from std.sys.defines import get_defined_int
 from max.gpu.host import DeviceAttribute, DeviceContext
 from ember.kernels.gpu._profiles import _Policy, _select
 
+comptime _RGB_FORWARD = 0
+comptime _RGB_WGRAD = 1
+comptime _POOL_RELU = 2
+
+
+@fieldwise_init
+struct _Decision(ImplicitlyCopyable):
+    var device: Int
+    var op: Int
+    var n: Int
+    var c: Int
+    var h: Int
+    var w: Int
+    var o: Int
+    var flag: Bool
+    var special: Bool
+    var generic_us: Float64
+    var special_us: Float64
+
+
+def _decisions() -> List[_Decision]:
+    return List[_Decision]()
+
+
+comptime _DECISIONS = _Global["ember_gpu_choices", _decisions]
+comptime _MAX_CHOICES = 64
+
+
+def _lookup(
+    ctx: DeviceContext,
+    op: Int,
+    n: Int,
+    c: Int,
+    h: Int,
+    w: Int,
+    o: Int,
+    flag: Bool,
+) raises -> Optional[_Decision]:
+    var cache = _DECISIONS.get_or_create_ptr()
+    if len(cache[]):
+        var id = Int(ctx.id())
+        for d in cache[]:
+            if (
+                d.device == id
+                and d.op == op
+                and d.n == n
+                and d.c == c
+                and d.h == h
+                and d.w == w
+                and d.o == o
+                and d.flag == flag
+            ):
+                return d
+    return None
+
+
+def _selected(
+    ctx: DeviceContext,
+    op: Int,
+    n: Int,
+    c: Int,
+    h: Int,
+    w: Int,
+    o: Int,
+    flag: Bool,
+    default: Bool,
+) raises -> Bool:
+    # Call only on eligible new shapes, after static profile and build guards.
+    var decision = _lookup(ctx, op, n, c, h, w, o, flag)
+    if decision:
+        return decision.value().special
+    return default
+
 
 @fieldwise_init
 struct _DevicePolicy(ImplicitlyCopyable):

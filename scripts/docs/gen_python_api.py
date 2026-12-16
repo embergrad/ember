@@ -34,7 +34,7 @@ MODULE_GROUPS = {
     "__init__": "Matrix products",
     "_compile": "Compiled formulas",
     "autograd/__init__": "Tape and values",
-    "gpu/__init__": "GPU transfers and events",
+    "gpu/__init__": "GPU transfers, events and tuning",
     "data/__init__": "Training batches",
 }
 # The order of the modules on the page.
@@ -270,7 +270,15 @@ def class_md(src: Source, cls: ast.ClassDef, missing: list[str]) -> list[str]:
         None,
     )
     out = [f"### `{cls.name}` {{ #{anchor(cls.name, 'class')} }}", ""]
-    out += code(signature(f"ember.{src.paths[cls.name][0]}", init, drop_first=True))
+    path = f"ember.{src.paths[cls.name][0]}"
+    if init is None and any(
+        isinstance(d, ast.Call) and ast.unparse(d.func) == "dataclass"
+        for d in cls.decorator_list
+    ):
+        fields = [ast.unparse(a) for a in cls.body if isinstance(a, ast.AnnAssign)]
+        out += code(f"{path}({', '.join(fields)})")
+    else:
+        out += code(signature(path, init, drop_first=True))
     bases = [ast.unparse(b) for b in cls.bases]
     if doc(cls):
         out += [doc(cls), ""]

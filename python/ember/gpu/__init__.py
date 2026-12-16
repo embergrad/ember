@@ -1,4 +1,4 @@
-"""Pinned host inputs and explicit GPU transfer ordering."""
+"""Pinned host inputs, explicit GPU transfer ordering and optional BF16 tuning."""
 
 from __future__ import annotations
 
@@ -12,7 +12,14 @@ import numpy as np
 from .. import _ext
 from .._api import Tensor, _device, _dtype
 
-__all__ = ["PinnedBuffer", "Stream", "Event"]
+__all__ = [
+    "PinnedBuffer",
+    "Stream",
+    "Event",
+    "autotune",
+    "clear_autotune",
+    "TuningResult",
+]
 
 
 def _gpu(device):
@@ -33,6 +40,51 @@ def _shape(shape, dtype):
     ):
         raise ValueError("expected positive dimensions that fit in memory")
     return dims
+
+
+@dataclass(frozen=True, slots=True)
+class TuningResult:
+    """BF16 kernel decision. Source is measured, cached, fixed or disabled.
+
+    The synchronized median times are in microseconds per call. Both are zero
+    for fixed or disabled choices. The specialized field is a boolean.
+    """
+
+    source: str
+    specialized: bool
+    generic_us: float
+    specialized_us: float
+
+
+def autotune(
+    operation: str, shape, *, out_channels=0, bias=False, accumulate=False, device="gpu"
+) -> TuningResult:
+    """Compare eligible BF16 kernels on scratch data before graph capture.
+
+    Use an NCHW input shape. For rgb3_forward or rgb3_wgrad, supply out_channels
+    and the matching bias or accumulate flag. For pool2_relu_backward use
+    only the input shape. Call on one thread during setup. A repeated request
+    returns the cached decision. Clear it to measure again.
+    """
+    if not isinstance(operation, str):
+        raise TypeError("expected an operation name")
+    if type(bias) is not bool or type(accumulate) is not bool:
+        raise TypeError("bias and accumulate must be booleans")
+    return TuningResult(
+        *_ext.autotune(
+            operation,
+            list(_shape(shape, "float32")),
+            operator.index(out_channels),
+            bias,
+            accumulate,
+            _gpu(device),
+        )
+    )
+
+
+def clear_autotune(device="gpu") -> None:
+    """Clear measured choices for one GPU. Already captured graphs are unchanged."""
+    _ext.clear_autotune(_gpu(device))
 
 
 @dataclass(frozen=True, slots=True)

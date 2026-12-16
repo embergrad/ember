@@ -1,6 +1,7 @@
 """Compare generic, general BF16 gather and RGB forward on the OI-20 shapes."""
 
 from std.random import seed
+from std.sys import argv
 from std.time import perf_counter_ns
 
 from ember import Device, Tensor
@@ -50,9 +51,12 @@ def check(n: Int, offset: Int) raises:
             x, w, padding=1
         )
         var s = ConvShape(n, 3, 128, 128, 3, 3, 1, 1, 128, 128, 16)
-        var enabled = _policy(ctx).settings.rgb3_forward == 1
-        var active = _rgb3_forward(ctx, s, x._gpu_ptr(), result._gpu_ptr())
-        if active != (enabled and offset == 0 and (n == 128 or n == 80)):
+        var mode = _policy(ctx).settings.rgb3_forward
+        var enabled = mode == 2 or (mode == 1 and (n == 128 or n == 80))
+        var active = _rgb3_forward(
+            ctx, s, x._gpu_ptr(), result._gpu_ptr(), Bool(add)
+        )
+        if active != (enabled and offset == 0):
             raise Error("Unexpected RGB dispatch")
         var y = result.cpu()
         var worst = Float32(0)
@@ -199,5 +203,7 @@ def main() raises:
     check(80, 0)
     check(80, 1)
     check(64, 0)
+    if len(argv()) > 1:
+        return
     compare(128)
     compare(80)

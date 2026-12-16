@@ -1,6 +1,7 @@
 """Compare direct and split-K MMA weight gradients for Ember's RGB layer."""
 
 from std.random import seed
+from std.sys import argv
 from std.time import perf_counter_ns
 
 from ember import Device, Tensor
@@ -28,17 +29,16 @@ def data(shape: List[Int], scale: Float32 = 0) raises -> Tensor[B]:
     return a.cast[B]().gpu()
 
 
-def check(n: Int) raises:
-    var x = data([n, 3, 128, 128], 1)
-    var dy = data([n, 16, 128, 128], 1.0 / 2048)
-    var dw = data([16, 3, 3, 3], 0.5)
+def check(n: Int, rows: Int = 128, cols: Int = 128, filters: Int = 16) raises:
+    var x = data([n, 3, rows, cols], 1)
+    var dy = data([n, filters, rows, cols], 1.0 / 2048)
+    var dw = data([filters, 3, 3, 3], 0.5)
     var g = conv_geometry(x, dw, 1, 1)
     ref ctx = gpu_context(Device.gpu())
-    var s = ConvShape(n, 3, 128, 128, 3, 3, 1, 1, 128, 128, 16)
+    var s = ConvShape(n, 3, rows, cols, 3, 3, 1, 1, rows, cols, filters)
     var active = _rgb3_wgrad(ctx, s, x._gpu_ptr(), dy._gpu_ptr())
-    if active != (
-        _policy(ctx).settings.rgb3_wgrad == 1 and (n == 128 or n == 80)
-    ):
+    var mode = _policy(ctx).settings.rgb3_wgrad
+    if active != (mode == 2 or (mode == 1 and (n == 128 or n == 80))):
         raise Error("Unexpected RGB gradient dispatch")
     if _rgb3_wgrad(
         ctx, s, x._gpu_ptr().unsafe_offset(1), dy._gpu_ptr()
@@ -53,23 +53,23 @@ def check(n: Int) raises:
     var result = dw.cpu()
     conv2d_weight_grad(dw, x, dy, g, accumulate=False)
     var again = dw.cpu()
-    for i in range(432):
+    for i in range(filters * 27):
         if again.load(i) != result.load(i):
             raise Error("Non-deterministic RGB weight gradient")
     # Check every filter offset and input channel with independent FP64
-    # sums. Spread the 27 samples over all 16 output channels.
+    # sums. Spread the 27 samples over the output channel tiles.
     for k in range(27):
-        var f = (k * 7) % 16
+        var f = (k * 7) % filters
         var delta_h = k // 3 % 3 - 1
         var delta_w = k % 3 - 1
         var total = Float64(0)
         for batch in range(n):
-            for h in range(max(0, -delta_h), min(128, 128 - delta_h)):
+            for h in range(max(0, -delta_h), min(rows, rows - delta_h)):
                 var src = (
-                    (batch * 3 + k // 9) * 128 + h + delta_h
-                ) * 128 + delta_w
-                var dst = ((batch * 16 + f) * 128 + h) * 128
-                for w in range(max(0, -delta_w), min(128, 128 - delta_w)):
+                    (batch * 3 + k // 9) * rows + h + delta_h
+                ) * cols + delta_w
+                var dst = ((batch * filters + f) * rows + h) * cols
+                for w in range(max(0, -delta_w), min(cols, cols - delta_w)):
                     total += Float64(a.load(src + w)) * Float64(b.load(dst + w))
         var i = f * 27 + k
         for add in range(2):
@@ -93,31 +93,33 @@ def check(n: Int) raises:
     )
 
 
-def cancellation(n: Int) raises:
+def cancellation(
+    n: Int, rows: Int = 128, cols: Int = 128, filters: Int = 16
+) raises:
     # All stencil offsets see every interior impulse. The two halves of
     # the batch cancel apart from a single residual in each output plane.
-    var a = Tensor[B]([n, 3, 128, 128])
-    var b = Tensor[B]([n, 16, 128, 128])
+    var a = Tensor[B]([n, 3, rows, cols])
+    var b = Tensor[B]([n, filters, rows, cols])
     for i in range(a.size):
         a.store(i, 0.5)
     for i in range(b.size):
-        var pixel = i % (128 * 128)
+        var pixel = i % (rows * cols)
         var v = Float32(0)
-        if pixel == 6400 + 64:
+        if pixel == cols * 50 + 64:
             v = Float32(1) if i < b.size // 2 else Float32(-1)
-        elif pixel == 6400 + 65 and i < 16 * 128 * 128:
+        elif pixel == cols * 50 + 65 and i < filters * rows * cols:
             v = 1.0 / 128
         b.store(i, v.cast[B]())
     var x = a.gpu()
     var dy = b.gpu()
-    var dw = data([16, 3, 3, 3], 0.5)
+    var dw = data([filters, 3, 3, 3], 0.5)
     var g = conv_geometry(x, dw, 1, 1)
     var old = dw.cpu()
     conv2d_weight_grad(dw, x, dy, g, accumulate=True)
     var added = dw.cpu()
     conv2d_weight_grad(dw, x, dy, g, accumulate=False)
     var result = dw.cpu()
-    for i in range(432):
+    for i in range(filters * 27):
         if (
             Float32(result.load(i)) != 1.0 / 256
             or added.load(i) != (Float32(old.load(i)) + 1.0 / 256).cast[B]()
@@ -217,5 +219,10 @@ def main() raises:
     check(64)
     cancellation(128)
     cancellation(80)
+    check(13, 97, 136, 32)
+    check(5, 129, 248, 64)
+    cancellation(6, 129, 248, 64)
+    if len(argv()) > 1:
+        return
     compare(128)
     compare(80)

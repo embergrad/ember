@@ -24,9 +24,11 @@ CHOICES = {
     "conv5_rows": (32, 64),
     "wgrad_blocks_per_sm": (2, 1, 3),
     "wgrad_min_tiles": (8, 4, 16),
-    "rgb3_forward": (0, 1),
-    "rgb3_wgrad": (0, 1),
-    "pool2_relu_backward": (0, 1),
+    # 0 = generic, 1 = original OI-20 shapes, 2 = measured families.
+    # Keep policy field order and selector output stable for saved builds.
+    "rgb3_forward": (0, 1, 2),
+    "rgb3_wgrad": (0, 1, 2),
+    "pool2_relu_backward": (0, 1, 2),
 }
 DEFAULTS = {k: v[0] for k, v in CHOICES.items()}
 OPTIONAL_SETTINGS = {"rgb3_forward", "rgb3_wgrad", "pool2_relu_backward"}

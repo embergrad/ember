@@ -8,7 +8,6 @@ from collections import defaultdict
 from pathlib import Path
 
 from benchmark_suite import (
-    GROUPS,
     MODES,
     SUITE_VERSION,
     check_version,
@@ -16,6 +15,7 @@ from benchmark_suite import (
     fused_columns,
     inventory,
     training_cases,
+    tuning_groups,
 )
 from summarize_gpu_training import summarize, validate_epochs
 
@@ -125,7 +125,7 @@ def _kernel_cases(data, tuning):
         elif positive([row["before"], row["after"]]):
             yield "kernel." + row["shape"].replace(" ", "-")
     if tuning and not data["quick"]:
-        for group, shapes in GROUPS.items():
+        for group, shapes in tuning_groups(data.get("suite_version", "1.0")).items():
             # The last shape only runs if a candidate reaches validation.
             if set(shapes[:-1]) <= groups[group]:
                 yield "tuning." + group

@@ -28,6 +28,18 @@ python = "matmul"
 status = "bound"
 python = "gpu.PinnedBuffer"
 
+["ember.gpu.autotune"]
+status = "bound"
+python = "gpu.autotune"
+
+["ember.gpu.clear_autotune"]
+status = "bound"
+python = "gpu.clear_autotune"
+
+["ember.gpu.TuningResult"]
+status = "bound"
+python = "gpu.TuningResult"
+
 ["ember.tensor.Stream"]
 status = "bound"
 python = "gpu.Stream"

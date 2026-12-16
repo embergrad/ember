@@ -1015,15 +1015,21 @@ def _valid_gather(kh: Int, kw: Int, stride: Int, py: Int, px: Int) -> Bool:
     return (kw == 3 or kw == 5) and 0 <= px < kw
 
 
-def _rgb_kernel[
-    dtype: DType, has_bias: Bool
+@always_inline
+def _rgb_row[
+    dtype: DType, has_bias: Bool, full: Bool
 ](
     y: GpuPointer[dtype],
     x: GpuPointer[dtype],
     weight: GpuPointer[dtype],
     bias: GpuPointer[dtype],
+    height: Int,
+    width: Int,
+    filters: Int,
+    start: Int,
+    first: Int,
 ):
-    """One block per 128-pixel row. Form a single K=32 tile in shared
+    """One block per 128-pixel tile. Form a single K=32 tile in shared
     memory with five zero terms after the 27 RGB filter coefficients."""
     comptime assert dtype == DType.bfloat16
     comptime B = dtype
@@ -1032,8 +1038,8 @@ def _rgb_kernel[
     ]()
     var b = a.unsafe_offset(16 * 32)
     var t = Int(thread_idx.x)
-    var image = Int(block_idx.x) // 128
-    var row = Int(block_idx.x) % 128
+    var image = Int(block_idx.x) // height
+    var row = Int(block_idx.x) % height
     var lane = t % 32
     var col0 = (t // 32) * 32
     var r = t // 8
@@ -1041,7 +1047,7 @@ def _rgb_kernel[
     var coeff = SIMD[B, 4](0)
     comptime for j in range(4):
         if k + j < 27:
-            coeff[j] = weight.unsafe_load(r * 27 + k + j)
+            coeff[j] = weight.unsafe_load((first + r) * 27 + k + j)
     a.unsafe_store[alignment=8](_swz[32](r, k // 8) + k % 8, coeff)
 
     # Six words hold the ten input elements for three adjacent taps.
@@ -1052,16 +1058,19 @@ def _rgb_kernel[
         if pair < 9:
             var iy = row + pair % 3 - 1
             var raw = _Words(0)
-            if UInt32(iy) < 128:
-                var at = ((image * 3 + pair // 3) * 128 + iy) * 128
+            if UInt32(iy) < UInt32(height):
+                var at = ((image * 3 + pair // 3) * height + iy) * width
                 raw = _fetch(
                     x,
-                    at + 8 * chunk - 1,
+                    at + start + 8 * chunk - 1,
                     Int(x) + 2 * at,
-                    Int(x) + 2 * at + 252,
+                    Int(x) + 2 * (at + width - 2),
                 )
             var ch = _chunks(
-                _window(raw, _window_mask(Int32(chunk * 8 - 1), 128))
+                _window(
+                    raw,
+                    _window_mask(Int32(start + chunk * 8 - 1), Int32(width)),
+                )
             )
             comptime for d in range(3):
                 _put(b, _swz[128](3 * pair + d, chunk), ch[d])
@@ -1076,19 +1085,54 @@ def _rgb_kernel[
         var fb = _load16_b[B, _KM, 4, 128, 32, step](b, lb)
         _mma16_step[B, 1, 4](fa, fb, acc)
     comptime for part in range(2):
-        var channel = lane // 4 + 8 * part
+        var channel = first + lane // 4 + 8 * part
         var shift = Float32(0)
         comptime if has_bias:
             shift = Float32(bias.unsafe_load(channel))
-        var base = (
-            ((image * 16 + channel) * 128 + row) * 128 + col0 + 2 * (lane % 4)
-        )
+        var col = start + col0 + 2 * (lane % 4)
+        var base = ((image * filters + channel) * height + row) * width + col
         comptime for n in range(4):
             var out = (
                 SIMD[DType.float32, 2](acc[n][part * 2], acc[n][part * 2 + 1])
                 + shift
             )
-            y.unsafe_store[alignment=4](base + 8 * n, out.cast[B]())
+            if full or col + 8 * n < width:
+                y.unsafe_store[alignment=4](base + 8 * n, out.cast[B]())
+
+
+def _rgb_kernel[
+    dtype: DType, has_bias: Bool
+](
+    y: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    weight: GpuPointer[dtype],
+    bias: GpuPointer[dtype],
+):
+    _rgb_row[dtype, has_bias, True](y, x, weight, bias, 128, 128, 16, 0, 0)
+
+
+def _rgb_tiles[
+    dtype: DType, has_bias: Bool
+](
+    y: GpuPointer[dtype],
+    x: GpuPointer[dtype],
+    weight: GpuPointer[dtype],
+    bias: GpuPointer[dtype],
+    height: Int32,
+    width: Int32,
+    filters: Int32,
+):
+    _rgb_row[dtype, has_bias, False](
+        y,
+        x,
+        weight,
+        bias,
+        Int(height),
+        Int(width),
+        Int(filters),
+        Int(block_idx.y) * 128,
+        Int(block_idx.z) * 16,
+    )
 
 
 def _rgb_forward[
@@ -1100,7 +1144,24 @@ def _rgb_forward[
     weight: GpuPointer[dtype],
     bias: GpuPointer[dtype],
     images: Int,
+    height: Int = 128,
+    width: Int = 128,
+    filters: Int = 16,
 ) raises:
+    if height != 128 or width != 128 or filters != 16:
+        ctx.enqueue_function[_rgb_tiles[dtype, has_bias]](
+            y,
+            x,
+            weight,
+            bias,
+            Int32(height),
+            Int32(width),
+            Int32(filters),
+            grid_dim=(images * height, ceildiv(width, 128), filters // 16),
+            block_dim=128,
+            shared_mem_bytes=(16 + 128) * 32 * 2,
+        )
+        return
     ctx.enqueue_function[_rgb_kernel[dtype, has_bias]](
         y,
         x,
@@ -1638,22 +1699,26 @@ def _rgb_weight_grad[
     x: GpuPointer[dtype],
     dy: GpuPointer[dtype],
     images: Int,
+    height: Int = 128,
+    width: Int = 128,
+    filters: Int = 16,
 ) raises:
     """Split the long spatial reduction across the device. Three warps
     cover the 16 filters and the smallest complete 3-wide gather tile.
     Keep the split partials in FP32 through the fixed-order reduction."""
     comptime assert dtype == DType.bfloat16
-    var g = _gather_geometry(images, 3, 128, 128, 3, 1, 1, 128, 128)
-    g[14] = 16
-    g[15] = Int64(images * 16 * 128 * 128)
-    var k = images * 128 * 128
-    if images == 128:
+    var g = _gather_geometry(images, 3, height, width, 3, 1, 1, height, width)
+    var k = images * height * width
+    g[14] = Int64(filters)
+    g[15] = Int64(k * filters)
+    if k == 128 * 128 * 128 and filters == 16:
         _launch_wgrad[3, 1, True, GatherTiles(16, 48, 128, 16, 16), accumulate](
             ctx, dw, x, dy, g, 16, 27, k, 288
         )
     else:
+        var splits = max(1, min(144 // (filters // 16), k // 256))
         _launch_wgrad[3, 1, True, GatherTiles(16, 48, 64, 16, 16), accumulate](
-            ctx, dw, x, dy, g, 16, 27, k, 144
+            ctx, dw, x, dy, g, filters, 27, k, splits
         )
 
 

@@ -9,7 +9,8 @@ To change a page, change the docstring.
 
 | Package                      | Contents                                                       |
 | ---------------------------- | -------------------------------------------------------------- |
-| [`ember.tensor`](tensor.md)  | `Tensor`, `TensorLayout`, `Device`, `gpu_count`, `capture`, `StepGraph`. |
+| [`ember.tensor`](tensor.md)  | `Tensor`, `TensorLayout`, `Device`, `gpu_count`, `capture`, `StepGraph`, `PinnedBuffer`, `Stream`, `Event`. |
+| [`ember.gpu`](gpu.md) | `autotune`, `clear_autotune`, `TuningResult`. |
 | [`ember.interop`](interop.md) | `from_numpy`, `numpy_view`: tensors from NumPy arrays.        |
 | [`ember.ops`](ops.md)        | `matmul`, `matmul_nt`, `matmul_tn`, the `_into` forms, `conv2d`, `max_pool2d`, `map`, `map_`, `sum`, `sum_rows`, `gather_rows`, `relu`, `sigmoid`, `tanh`, `set_float32_matmul_precision`. |
 | [`ember.nn`](nn.md)          | `Linear`, `Conv2d`, `MaxPool2d`, `Flatten`, `ReLU`, `Sigmoid`, `Tanh`, `Sequential`, `Module`, `Parameter`, `ParamRef`, `cross_entropy`, `seed`. |

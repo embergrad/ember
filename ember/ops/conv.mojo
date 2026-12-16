@@ -38,7 +38,7 @@ from ember.ops.precision import allow_tf32
 from ember.tensor._gpu import gpu_context
 import ember.kernels.gpu.conv as gpu_conv
 import ember.kernels.gpu.pool as gpu_pool
-from ember.kernels.gpu.tuning import _policy
+from ember.kernels.gpu.tuning import _policy, _POOL_RELU, _selected
 import ember.kernels.gpu.reduce as gpu_reduce
 import ember.kernels.gpu.elementwise as gpu_elementwise
 from ember.kernels.gpu.elementwise import GpuPointer
@@ -1041,24 +1041,59 @@ def max_pool2d_backward[
     return _pool_backward[False](x, dy, kernel, stride)
 
 
+def _pool_exact(n: Int, c: Int, h: Int, w: Int) -> Bool:
+    return (
+        (n == 128 or n == 80)
+        and h == w
+        and (
+            (c == 16 and h == 128)
+            or (c == 32 and h == 64)
+            or (c == 64 and h == 32)
+        )
+    )
+
+
+def _pool_eligible(h: Int, w: Int, size: Int) -> Bool:
+    # Paired loads and stores cover the entire image. Keep 4*i, the input
+    # offset before subtracting 2*col, representable as a signed Int32.
+    return (
+        h >= 2 and w >= 2 and h % 2 == 0 and w % 2 == 0 and 0 < size < (1 << 31)
+    )
+
+
+def _pool_measured(h: Int, w: Int, size: Int) -> Bool:
+    return 8 <= h <= 224 and 8 <= w <= 224 and (1 << 16) <= size <= (1 << 25)
+
+
 def _can_pool_relu[dtype: DType](x: Tensor[dtype]) raises -> Bool:
-    """The measured contiguous, aligned OI-20 activation shapes."""
+    """Tape callers have already proved an adjacent freeable ReLU and 2/2 pooling.
+    """
     comptime if dtype == DType.bfloat16 and has_accelerator():
         ref s = x.layout.shape
-        return (
-            x.device().is_gpu()
-            and len(s) == 4
-            and (s[0] == 128 or s[0] == 80)
-            and s[2] == s[3]
-            and (
-                (s[1] == 16 and s[2] == 128)
-                or (s[1] == 32 and s[2] == 64)
-                or (s[1] == 64 and s[2] == 32)
-            )
-            and x.is_contiguous()
-            and Int(x._gpu_ptr()) % 4 == 0
-            and _policy(gpu_context(x.device())).settings.pool2_relu_backward
-            == 1
+        if (
+            not x.device().is_gpu()
+            or len(s) != 4
+            or not _pool_eligible(s[2], s[3], x.size)
+            or not x.is_contiguous()
+            or Int(x._gpu_ptr()) % 4
+        ):
+            return False
+        var ctx = gpu_context(x.device())
+        var policy = _policy(ctx).settings.pool2_relu_backward
+        if not policy:
+            return False
+        if _pool_exact(s[0], s[1], s[2], s[3]):
+            return True
+        return _selected(
+            ctx,
+            _POOL_RELU,
+            s[0],
+            s[1],
+            s[2],
+            s[3],
+            s[1],
+            False,
+            policy == 2 and _pool_measured(s[2], s[3], x.size),
         )
     else:
         return False

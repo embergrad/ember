@@ -24,5 +24,5 @@ def _select(name: String, sm: Int, sms: Int) -> _Policy:
     if sm == 80 and sms == 108 and name == "NVIDIA A100-SXM4-80GB":
         return _Policy(1, 1, 1, 1, 2048, 7, 8, 150, 8, 32, 2, 8, 0, 0, 0)
     if sm == 120 and sms == 36 and name == "NVIDIA GeForce RTX 5060 Ti":
-        return _Policy(1, 1, 1, 1, 2048, 7, 8, 150, 8, 32, 2, 8, 1, 1, 1)
+        return _Policy(1, 1, 1, 1, 2048, 7, 8, 150, 8, 32, 2, 8, 2, 2, 2)
     return _Policy(0, 0, 0, 0, 2048, 7, 8, 150, 8, 32, 2, 8, 0, 0, 0)

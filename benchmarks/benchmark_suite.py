@@ -1,7 +1,7 @@
 """GPU benchmark inventory. Keep IDs stable across compatible suite versions."""
 
 from train_gpu import COMPILE_MODES, MODELS
-from tuning.cases import CASES, GROUPS, SUITE_VERSION
+from tuning.cases import CASES, GROUPS, GROUPS_1_1, SUITE_VERSION
 
 PRECISIONS = ("fp32", "tf32", "bf16")
 MODES = {"ember": ("eager", "graph"), "torch": ("eager", "graph", *COMPILE_MODES)}
@@ -23,8 +23,17 @@ FORMULAS = {
 
 def check_version(record):
     # Original 0.3.8 training and kernel reports predate the version field.
-    if record.get("suite_version", "1.0") not in ("1.0", SUITE_VERSION):
+    if record.get("suite_version", "1.0") not in ("1.0", "1.1", SUITE_VERSION):
         raise ValueError(f"Expected suite {SUITE_VERSION}")
+
+
+def tuning_groups(version):
+    """Verify coverage against the cases that shipped with this report."""
+    check_version({"suite_version": version})
+    if version == "1.0":
+        added = {"rgb3_forward", "rgb3_wgrad", "pool2_relu_backward"}
+        return {key: cases for key, cases in GROUPS_1_1.items() if key not in added}
+    return GROUPS_1_1 if version == "1.1" else GROUPS
 
 
 def training_cases(filters=None):
@@ -91,11 +100,7 @@ def fused_columns(backend, label):
 
 
 def inventory(version=SUITE_VERSION):
-    check_version({"suite_version": version})
-    groups = GROUPS
-    if version == "1.0":
-        added = {"rgb3_forward", "rgb3_wgrad", "pool2_relu_backward"}
-        groups = [name for name in GROUPS if name not in added]
+    groups = tuning_groups(version)
     return {
         "training": ["training." + "-".join(case) for case in training_cases()],
         "fused": [case for backend in MODES for case, _, _ in fused_cases(backend)],

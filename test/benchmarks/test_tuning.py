@@ -24,8 +24,8 @@ class ProfileTests(unittest.TestCase):
         items = p.profiles()
         card = {"name": "NVIDIA GeForce RTX 5060 Ti", "sm": 120, "sms": 36}
         for key in p.OPTIONAL_SETTINGS:
-            self.assertEqual(p.resolve(items, card)[key], 1)
-            for invalid in [True, 1.0, -1, 2, "1"]:
+            self.assertEqual(p.resolve(items, card)[key], 2)
+            for invalid in [True, 1.0, -1, 3, "1"]:
                 with self.assertRaises(ValueError):
                     p.validate(dict(item(), settings={**p.DEFAULTS, key: invalid}))
         for other in (
@@ -40,9 +40,43 @@ class ProfileTests(unittest.TestCase):
     def test_rgb3_passes(self):
         for key, op in (("rgb3_forward", 0), ("rgb3_wgrad", 2)):
             self.assertEqual(
-                tune.GROUPS[key],
+                tune.GROUPS[key][:3],
                 [f"conv {b} 3 128 16 3 1 1 {op}" for b in (128, 64, 80)],
             )
+
+    def test_family_settings(self):
+        self.assertEqual(set(tune.FAMILY_CASES), p.OPTIONAL_SETTINGS)
+        for key, shapes in tune.FAMILY_CASES.items():
+            self.assertEqual(tune.GROUPS[key][-len(shapes) :], shapes)
+            self.assertNotIn(shapes[-1], tune.GROUPS[key][:-1])
+            for value in (0, 1, 2):
+                settings = {**p.DEFAULTS, key: value}
+                card = dict(item(), settings=settings)
+                self.assertEqual(p.resolve([card], card["device"]), settings)
+                self.assertIn(
+                    "_Policy(" + ", ".join(str(settings[k]) for k in p.CHOICES) + ")",
+                    p.generate([card]),
+                )
+
+    def test_family_requires_full_sweep_and_holdout(self):
+        key = "rgb3_forward"
+        shapes = tune.GROUPS[key]
+        for quick, slow, expected in (
+            (True, None, 1),
+            (False, shapes[-1], 1),
+            (False, None, 2),
+        ):
+
+            def sample(shape, policy, cold, slow=slow):
+                if policy[key] == 2:
+                    self.assertFalse(quick)
+                    return [120 if shape == slow else 80]
+                return [100]
+
+            args = SimpleNamespace(operation="conv", quick=quick, cold=False)
+            with patch.object(tune, "GROUPS", {key: shapes}), patch("builtins.print"):
+                result, _ = tune.search(args, {**p.DEFAULTS, key: 1}, {}, sample)
+            self.assertEqual(result[key], expected)
 
     def test_legacy_cnn_profile(self):
         legacy = item()

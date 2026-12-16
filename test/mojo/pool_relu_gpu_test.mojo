@@ -4,7 +4,7 @@ from std.math import isnan, nan
 
 import ember.autograd as ag
 from ember import Tensor, gpu_count
-from ember.ops.conv import _can_pool_relu
+from ember.ops.conv import _can_pool_relu, _pool_eligible
 from ember.kernels.gpu.tuning import _policy
 from ember.tensor._gpu import gpu_context
 from test.utils.test_results import TensorTestResults
@@ -54,6 +54,14 @@ def _run(
 
 def pool_relu_gpu_test() raises:
     var results = TensorTestResults()
+    if (
+        _pool_eligible(3, 8, 24)
+        or _pool_eligible(4, 7, 28)
+        or _pool_eligible(4, 8, 0)
+        or _pool_eligible(4, 8, 1 << 31)
+        or not _pool_eligible(2, 2, 4)
+    ):
+        raise Error("Wrong window or index guard")
     var a = Tensor[B]([80, 64, 32, 32], fill=-1)
     a.store(0, 2)
     a.store(1, 2)
@@ -80,13 +88,32 @@ def pool_relu_gpu_test() raises:
         return
     var x = a.gpu()
     var dy = d.gpu()
-    var enabled = (
-        _policy(gpu_context(x.device())).settings.pool2_relu_backward == 1
-    )
-    if _can_pool_relu(x) != enabled or _can_pool_relu(a):
+    var mode_id = _policy(gpu_context(x.device())).settings.pool2_relu_backward
+    if _can_pool_relu(x) != (mode_id != 0) or _can_pool_relu(a):
         raise Error("Wrong device policy")
-    if _can_pool_relu(x.view([64, 80, 32, 32])):
+    if _can_pool_relu(x.view([64, 80, 32, 32])) != (mode_id == 2):
         raise Error("Unexpected shape selected")
+    var base = Tensor[B].zeros([65537, 1], x.device())
+    var odd = base.slice(1, 0, 65536, 1).view([1, 16, 64, 64])
+    if _can_pool_relu(odd) or _can_pool_relu(
+        base.slice(0, 0, 65536, 1).view([1, 1, 1, 65536])
+    ):
+        raise Error("Unexpected alignment or odd height")
+    var widths: List[Int] = [82, 64]
+    for w in widths:
+        var image = Tensor[B]([13, 17, 50, w], fill=-1)
+        for i in range(2 * w, image.size):
+            image.unsafe_ptr().unsafe_store(i, Scalar[B](i % 7 - 3))
+        var input = image.gpu()
+        var grad = Tensor[B]([13, 17, 25, w // 2], fill=3).gpu()
+        if _can_pool_relu(input) != (mode_id == 2):
+            raise Error("Wrong rectangular shape dispatch")
+        for k in range(5):
+            var control = _run(input, grad, k, True)
+            var tested = _run(input, grad, k, False)
+            for j in range(control.size):
+                if control.load(j) != tested.load(j):
+                    raise Error("Rectangular gradient mismatch ", k, " at ", j)
     for mode in range(5):
         var expected = _run(x, dy, mode, True)
         var actual = _run(x, dy, mode, False)

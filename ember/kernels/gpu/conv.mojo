@@ -20,9 +20,9 @@ With 1 to 4 input channels the input gradient, and for 3 x 3 kernels with
 stride 1 and 1 to 3 input channels the weight gradient, have too few rows
 or columns for the general GEMM tiles. Direct kernels normally compute them
 (`_input_grad_direct_kernel`, `_weight_grad_direct_kernel`).
-For the measured BF16 RGB layer, a device profile can independently
+For BF16 RGB layers, a device profile can independently
 select the single-tile forward and split-K weight gradient in
-`conv_tensor_core`. See `_rgb3_shape` for the exact geometry.
+`conv_tensor_core`. See `_rgb_measured` for the default geometries.
 
 Tensors are NCHW and contiguous. All operands read the same `Geometry`:
 [0] batch, [1] in channels, [2] height, [3] width, [4] kernel height,
@@ -43,7 +43,12 @@ from max.gpu.host import DeviceContext
 
 from ember.kernels.gpu.elementwise import GpuPointer, sm_count
 import ember.kernels.gpu.conv_tensor_core as conv16
-from ember.kernels.gpu.tuning import _policy
+from ember.kernels.gpu.tuning import (
+    _policy,
+    _selected,
+    _RGB_FORWARD,
+    _RGB_WGRAD,
+)
 from max.gpu import barrier, block_idx, global_idx, syncwarp, thread_idx
 from max.gpu.memory import AddressSpace, async_copy
 
@@ -1896,6 +1901,39 @@ def _rgb3_shape(s: ConvShape) -> Bool:
     )
 
 
+def _rgb_eligible(s: ConvShape, wgrad: Bool) -> Bool:
+    # Even rows allow aligned BF16 pairs. Weight gradients require a full
+    # 16-byte dy vector and unpadded spatial K. Both use the same domain.
+    return (
+        s.channels == 3
+        and (
+            s.out_channels == 16 or s.out_channels == 32 or s.out_channels == 64
+        )
+        and s.kernel_h == 3
+        and s.kernel_w == 3
+        and s.stride == 1
+        and s.padding == 1
+        and s.height == s.out_h
+        and s.width == s.out_w
+        and 0 < s.batch <= 4096
+        and 0 < s.height <= 4096
+        and 0 < s.width <= 4096
+        and s.width % 8 == 0
+        and s.batch * s.height * s.width * s.out_channels <= (1 << 25)
+    )
+
+
+def _rgb_measured(s: ConvShape, wgrad: Bool) -> Bool:
+    return (
+        _rgb_eligible(s, wgrad)
+        and s.batch <= 128
+        and 64 <= s.height <= 512
+        and 64 <= s.width <= 512
+        and s.batch * s.height * s.width
+        >= (131072 if wgrad and s.out_channels == 32 else 65536)
+    )
+
+
 def _rgb3_forward[
     dtype: DType, //
 ](
@@ -1903,13 +1941,24 @@ def _rgb3_forward[
     s: ConvShape,
     x: GpuPointer[dtype],
     y: GpuPointer[dtype],
+    has_bias: Bool = False,
 ) raises -> Bool:
     """The measured 16 by 128 tile needs aligned pairs at both ends."""
-    return (
-        _rgb3_shape(s)
-        and Int(x) % 4 == 0
-        and Int(y) % 4 == 0
-        and _policy(ctx).settings.rgb3_forward == 1
+    if not _rgb_eligible(s, False) or Int(x) % 4 or Int(y) % 4:
+        return False
+    var mode = _policy(ctx).settings.rgb3_forward
+    if mode == 0 or _rgb3_shape(s):
+        return mode != 0
+    return _selected(
+        ctx,
+        _RGB_FORWARD,
+        s.batch,
+        3,
+        s.height,
+        s.width,
+        s.out_channels,
+        has_bias,
+        mode == 2 and _rgb_measured(s, False),
     )
 
 
@@ -1920,14 +1969,108 @@ def _rgb3_wgrad[
     s: ConvShape,
     x: GpuPointer[dtype],
     dy: GpuPointer[dtype],
+    accumulate: Bool = False,
 ) raises -> Bool:
     """The gather reads words and the dy tile uses 16-byte async copies."""
-    return (
-        _rgb3_shape(s)
-        and Int(x) % 4 == 0
-        and Int(dy) % 16 == 0
-        and _policy(ctx).settings.rgb3_wgrad == 1
+    if not _rgb_eligible(s, True) or Int(x) % 4 or Int(dy) % 16:
+        return False
+    var mode = _policy(ctx).settings.rgb3_wgrad
+    if mode == 0 or _rgb3_shape(s):
+        return mode != 0
+    return _selected(
+        ctx,
+        _RGB_WGRAD,
+        s.batch,
+        3,
+        s.height,
+        s.width,
+        s.out_channels,
+        accumulate,
+        mode == 2 and _rgb_measured(s, True),
     )
+
+
+def _rgb_trial(
+    ctx: DeviceContext,
+    s: ConvShape,
+    dst: GpuPointer[DType.bfloat16],
+    x: GpuPointer[DType.bfloat16],
+    other: GpuPointer[DType.bfloat16],
+    bias: GpuPointer[DType.bfloat16],
+    wgrad: Bool,
+    flag: Bool,
+    special: Bool,
+) raises:
+    """Run one forced variant on aligned, eligible scratch inputs."""
+    if wgrad:
+        if special:
+            if flag:
+                conv16._rgb_weight_grad[True](
+                    ctx,
+                    dst,
+                    x,
+                    other,
+                    s.batch,
+                    s.height,
+                    s.width,
+                    s.out_channels,
+                )
+            else:
+                conv16._rgb_weight_grad[False](
+                    ctx,
+                    dst,
+                    x,
+                    other,
+                    s.batch,
+                    s.height,
+                    s.width,
+                    s.out_channels,
+                )
+        elif flag:
+            _weight_grad_small[3, True](ctx, dst, x, other, s.geometry(), s)
+        else:
+            _weight_grad_small[3, False](ctx, dst, x, other, s.geometry(), s)
+    elif special:
+        if flag:
+            conv16._rgb_forward[True](
+                ctx,
+                dst,
+                x,
+                other,
+                bias,
+                s.batch,
+                s.height,
+                s.width,
+                s.out_channels,
+            )
+        else:
+            conv16._rgb_forward[False](
+                ctx,
+                dst,
+                x,
+                other,
+                other,
+                s.batch,
+                s.height,
+                s.width,
+                s.out_channels,
+            )
+    else:
+        var gw = Geometry(0)
+        gw[0] = 27
+        gw[1] = 1
+        var gy = Geometry(0)
+        gy[0] = Int64(s.height * s.width)
+        gy[1] = Int64(s.out_channels)
+        if flag:
+            gy[2] = Int64(Int(bias))
+            _forward[_Weight[False], Planes[True, True]](
+                ctx, dst, x, other, s.geometry(), gw, gy, s, False
+            )
+        else:
+            _forward[_Weight[False], Planes[True, False]](
+                ctx, dst, x, other, s.geometry(), gw, gy, s, False
+            )
 
 
 def conv2d[
@@ -1964,13 +2107,31 @@ def conv2d[
     """
     s.check()
     comptime if dtype == DType.bfloat16:
-        if _rgb3_forward(ctx, s, x, y):
+        if _rgb3_forward(ctx, s, x, y, Bool(bias)):
             if bias:
                 conv16._rgb_forward[True](
-                    ctx, y, x, weight, bias.value(), s.batch
+                    ctx,
+                    y,
+                    x,
+                    weight,
+                    bias.value(),
+                    s.batch,
+                    s.height,
+                    s.width,
+                    s.out_channels,
                 )
             else:
-                conv16._rgb_forward[False](ctx, y, x, weight, weight, s.batch)
+                conv16._rgb_forward[False](
+                    ctx,
+                    y,
+                    x,
+                    weight,
+                    weight,
+                    s.batch,
+                    s.height,
+                    s.width,
+                    s.out_channels,
+                )
             return
         # The small-channel direct path applies to 3-wide kernels only.
         if (
@@ -2415,8 +2576,10 @@ def conv2d_weight_grad[
         and s.stride == 1
     ):
         comptime if dtype == DType.bfloat16:
-            if _rgb3_wgrad(ctx, s, x, dy):
-                conv16._rgb_weight_grad[accumulate](ctx, dw, x, dy, s.batch)
+            if _rgb3_wgrad(ctx, s, x, dy, accumulate):
+                conv16._rgb_weight_grad[accumulate](
+                    ctx, dw, x, dy, s.batch, s.height, s.width, s.out_channels
+                )
                 return
         # 9 to 27 columns: the direct kernel.
         if s.channels == 1:

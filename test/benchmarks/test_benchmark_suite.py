@@ -25,7 +25,7 @@ class CoverageTests(unittest.TestCase):
 
     def test_inventory(self):
         cases = suite.inventory()
-        self.assertEqual(suite.SUITE_VERSION, "1.1")
+        self.assertEqual(suite.SUITE_VERSION, "1.2")
         self.assertEqual(
             {key: len(set(ids)) for key, ids in cases.items()},
             {"training": 84, "fused": 54, "kernels": 18, "tuning": 15},
@@ -139,11 +139,18 @@ class CoverageTests(unittest.TestCase):
         rows[0]["samples"] = [[], []]
         path.write_text(json.dumps({"comparisons": rows}))
         self.assertEqual(len(list(benchmarks.kernel_cases(path))), 17)
-        groups = [
-            {"group": group, "shape": shape, "unit": "us", "samples": [[1], [1]]}
-            for group, shapes in suite.GROUPS.items()
-            for shape in shapes[:-1]
-        ]
-        for quick, count in [(True, 0), (False, 15)]:
-            path.write_text(json.dumps({"comparisons": groups, "quick": quick}))
-            self.assertEqual(len(list(benchmarks.kernel_cases(path, True))), count)
+        for version in ("1.1", "1.2"):
+            groups = [
+                {"group": group, "shape": shape, "unit": "us", "samples": [[1], [1]]}
+                for group, shapes in suite.tuning_groups(version).items()
+                for shape in shapes[:-1]
+            ]
+            report = {"comparisons": groups, "suite_version": version}
+            for quick, count in [(True, 0), (False, 15)]:
+                path.write_text(json.dumps(dict(report, quick=quick)))
+                self.assertEqual(len(list(benchmarks.kernel_cases(path, True))), count)
+            if version == "1.1":
+                # The same rows cannot establish 1.2 family coverage.
+                report.update(suite_version="1.2", quick=False)
+                path.write_text(json.dumps(report))
+                self.assertEqual(len(list(benchmarks.kernel_cases(path, True))), 12)

@@ -28,6 +28,7 @@ from ember import Tensor, matmul_into, matmul_nt_into
 from ember.tensor import Device, Event, StepGraph, Stream, capture, gpu_count
 from ember.tensor.stream import _Pinned
 import ember.autograd as ag
+import ember.gpu as gpu
 import ember.ops as ops
 from ember.autograd import Tape, Value
 from ember.autograd.join import _product
@@ -85,6 +86,8 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[capture_step]("capture")
         m.def_function[pinned]("pinned")
         m.def_function[stream]("stream")
+        m.def_function[autotune]("autotune")
+        m.def_function[clear_autotune]("clear_autotune")
         _ = m.add_type[PyPinned]("Pinned").def_method[PyPinned.address](
             "address"
         )
@@ -1188,6 +1191,35 @@ struct PyStream(Movable, Writable):
 
 def stream(device: PythonObject, index: PythonObject) raises -> PythonObject:
     return PythonObject(alloc=PyStream(Stream(_device(device), Int(py=index))))
+
+
+def autotune(
+    operation: PythonObject,
+    shape: PythonObject,
+    out_channels: PythonObject,
+    bias: PythonObject,
+    accumulate: PythonObject,
+    device: PythonObject,
+) raises -> PythonObject:
+    var result = gpu.autotune(
+        String(operation),
+        _ints(shape),
+        out_channels=Int(py=out_channels),
+        bias=Bool(py=bias),
+        accumulate=Bool(py=accumulate),
+        device=_device(device),
+    )
+    return Python.tuple(
+        result.source,
+        result.specialized,
+        result.generic_us,
+        result.specialized_us,
+    )
+
+
+def clear_autotune(device: PythonObject) raises -> PythonObject:
+    gpu.clear_autotune(_device(device))
+    return PythonObject(None)
 
 
 def tensor(array: PythonObject, device: PythonObject) raises -> PythonObject:

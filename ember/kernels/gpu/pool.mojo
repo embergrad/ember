@@ -238,7 +238,7 @@ def max_pool[
 
 
 def _pool_relu_kernel[
-    dtype: DType
+    dtype: DType, power_of_two: Bool
 ](
     dx: GpuPointer[dtype],
     x: GpuPointer[dtype],
@@ -251,9 +251,13 @@ def _pool_relu_kernel[
     var i = Int32(global_idx.x)
     if i >= count:
         return
-    # Each row of dy covers two full input rows. The eligible widths
-    # are powers of two, so no division is needed across planes.
-    var col = i & ((width >> 1) - 1)
+    # Each row of dy covers exactly two input rows, including at a plane
+    # boundary. Preserve the bit mask on the original power-of-two widths.
+    var col: Int32
+    comptime if power_of_two:
+        col = i & ((width >> 1) - 1)
+    else:
+        col = i % (width >> 1)
     var at = Int(4 * i - 2 * col)
     var below = at + Int(width)
     var top = x.unsafe_load[width=2, alignment=4](at)
@@ -292,7 +296,18 @@ def _pool_relu_backward[
     width: Int,
     count: Int,
 ) raises:
-    ctx.enqueue_function[_pool_relu_kernel[dtype]](
+    if width & (width - 1) == 0:
+        ctx.enqueue_function[_pool_relu_kernel[dtype, True]](
+            dx,
+            x,
+            dy,
+            Int32(width),
+            Int32(count),
+            grid_dim=ceildiv(count, _BLOCK),
+            block_dim=_BLOCK,
+        )
+        return
+    ctx.enqueue_function[_pool_relu_kernel[dtype, False]](
         dx,
         x,
         dy,

@@ -83,6 +83,7 @@ nav:
   - API reference:
       - reference/index.md
       - ember.tensor: reference/tensor.md
+      - ember.gpu: reference/gpu.md
       - ember.ops: reference/ops.md
       - ember.interop: reference/interop.md
       - ember.nn: reference/nn.md
@@ -102,6 +103,7 @@ nav:
       - GPU rental playbook: performance/gpu-playbook.md
       - Submitting GPU results with a kernel fix: performance/gpu-contributions.md
       - GPU tuning and profiles: performance/gpu-tuning.md
+      - Runtime tuning: performance/runtime-autotune.md
   - Architecture:
       - Autograd: autograd/design.md
       - How the matmul works: performance/matmul-design.md

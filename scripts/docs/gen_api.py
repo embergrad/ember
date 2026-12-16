@@ -111,7 +111,7 @@ def struct_md(s: dict, level: int) -> list[str]:
     return out
 
 
-def module_md(m: dict, qual: str) -> list[str]:
+def module_md(m: dict, qual: str | None) -> list[str]:
     body: list[str] = []
     for a in m.get("aliases") or []:
         if public(a["name"]):
@@ -127,6 +127,10 @@ def module_md(m: dict, qual: str) -> list[str]:
             body += function_md(f, 3)
     if not body:
         return []
+    if qual is None:
+        # A package initializer can define public objects directly. Its
+        # module description already appears under the package title.
+        return ["## Package exports", ""] + body
     out = [f"## `{qual}`", ""]
     if text(m.get("summary")):
         out += [text(m["summary"]), ""]
@@ -149,6 +153,8 @@ def package_page(p: dict, qual: str) -> str:
         out += [summary, ""]
     if desc:
         out += [desc, ""]
+    if init:
+        out += module_md(init, None)
     for m in p.get("modules") or []:
         if m["name"] != "__init__" and public(m["name"]):
             out += module_md(m, f"{qual}.{m['name']}")

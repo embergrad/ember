@@ -1,6 +1,6 @@
 """Suite kernel shapes, shared by the GPU inventory, comparison and tuner."""
 
-SUITE_VERSION = "1.1"
+SUITE_VERSION = "1.2"
 
 CASES = (
     "fp32 512 2048 512 0",
@@ -18,7 +18,7 @@ CASES = (
 
 # Train on the first cases. Reserve the last shape in each group for validation.
 # Matrix dimensions are M K N transpose_B. Convolutions use N C H O K stride pad pass.
-GROUPS = {
+GROUPS_1_1 = {
     # Check the adjacent generic path, then hold out the OI-20 tail.
     "rgb3_forward": [f"conv {b} 3 128 16 3 1 1 0" for b in (128, 64, 80)],
     "rgb3_wgrad": [f"conv {b} 3 128 16 3 1 1 2" for b in (128, 64, 80)],
@@ -94,3 +94,23 @@ GROUPS = {
         "conv 8 16 15 32 5 1 2 2",
     ],
 }
+
+# The 1.1 tail becomes a control. Keep a distinct non-OI shape for validation.
+FAMILY_CASES = {
+    "rgb3_forward": [
+        "conv 16 3 64 32 3 1 1 0",
+        "conv 7 3 224 64 3 1 1 0",
+        "conv 32 3 128 16 3 1 1 0",
+    ],
+    "rgb3_wgrad": [
+        "conv 32 3 64 32 3 1 1 2",
+        "conv 7 3 224 64 3 1 1 2",
+        "conv 32 3 128 16 3 1 1 2",
+    ],
+    "pool2_relu_backward": [
+        "conv 7 16 224 16 2 2 0 3",
+        "conv 32 32 64 32 2 2 0 3",
+        "conv 16 64 48 64 2 2 0 3",
+    ],
+}
+GROUPS = {key: shapes + FAMILY_CASES.get(key, []) for key, shapes in GROUPS_1_1.items()}

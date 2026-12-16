@@ -1,6 +1,6 @@
 # Benchmarks
 
-## GPU benchmark suite 1.1
+## GPU benchmark suite 1.2
 
 Run `make benchmark-list` to see the case IDs and
 `make benchmark-verify RESULTS=build/results` to check a rental run.
@@ -12,6 +12,12 @@ The [registry](benchmark_suite.py) uses the model specifications in
 shared by the tuner and the comparison script. See the
 [coverage checklist](../docs/performance/gpu-playbook.md#benchmark-inventory)
 for expected files, optional tuning and how to extend the suite.
+
+The [RGB family probes](tuning/RGB.md) and
+[pooling probes](tuning/pool_family.mojo) also exercise rectangular inputs
+and boundary sizes outside the square shapes in the tuning inventory.
+See the [OI-20 controls](../experiments/openimages/FAMILY_CONTROLS.md) for
+training with the broader defaults.
 
 If the published wheel fails on a new GPU, follow the
 [kernel fix and benchmark submission workflow](../docs/performance/gpu-contributions.md).

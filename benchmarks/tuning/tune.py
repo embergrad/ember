@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from cases import GROUPS, SUITE_VERSION
+from cases import FAMILY_CASES, GROUPS, SUITE_VERSION
 from profiles import CHOICES, ROOT, TARGET, generate, profiles, resolve, validate
 
 
@@ -111,6 +111,14 @@ def search(args, base, info, time_case):
     for key, shapes in groups.items():
         best, score = current, 1.0
         for value in CHOICES[key]:
+            # A quick sweep sees only the exact OI-20 shape. It cannot
+            # distinguish policy 1 from 2 or justify extending the family.
+            if (
+                args.quick
+                and key in FAMILY_CASES
+                and (value == 2 or (current[key] == 2 and value == 1))
+            ):
+                continue
             if value == current[key] or (
                 key == "conv5_rows" and value == 64 and info["block_bytes"] < 53248
             ):

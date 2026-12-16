@@ -60,15 +60,34 @@ for the runtime estimate. Keep the test split out of calibration.
 | 8 | Only after reviewing the estimate, run 25 sustained epochs on OI-20. Record training time, validation metrics and final test results. |
 | 9 | Compare with PyTorch eager and compiled runs using the same model, splits, inputs, precision, optimizer, partial-batch learning rate and timing boundaries. |
 
-**Phase 7 complete. Pause for review before phase 8.** The pilot shards, RGB
-CNN, exact resume check, Spark operation traces and local dashboard are in
-place. The [OI-Small pilot](https://github.com/nico-byte/ember/blob/master/experiments/openimages/TRAINING.md#pilot-results)
-reached 18.8% validation accuracy after five epochs at 128 × 128. On the RTX
-5060 Ti the pilot projects about 93 seconds for 25 OI-20 epochs including
-startup, loading prepared shards, validation and checkpointing. Downloading
-and preparing data takes additional time. Review both costs before expanding
-the subset or starting training. The full run, held-out evaluation and
-matched PyTorch comparisons remain pending.
+**Phases 1–9 complete on the RTX 5060 Ti.** The full 25-epoch runs include
+held-out evaluation and [matched PyTorch comparisons](https://github.com/nico-byte/ember/blob/master/experiments/openimages/TORCH_PIPELINE.md).
+The [core transfer checks](https://github.com/nico-byte/ember/blob/master/experiments/openimages/CORE_TRANSFERS.md)
+cover synchronous and double-buffered training, Spark traces and checkpoint
+resume across upload modes.
+
+### Generalizing GPU kernels beyond OI-20
+
+**Steps 1–5 complete on the RTX 5060 Ti.** The [device profiles](performance/gpu-tuning.md)
+separate eligibility from the measured defaults. Suite 1.2 covers larger
+shape families and [runtime tuning](performance/runtime-autotune.md) is
+optional. The [training checks](https://github.com/nico-byte/ember/blob/master/experiments/openimages/FAMILY_CONTROLS.md)
+cover the default settings. Other devices still need their own measurements.
+
+1. Separate correctness requirements from performance choices for fused
+   max-pool and ReLU backward, RGB convolution forward and weight gradients.
+   Keep the general path for unsupported layouts, types and parameters.
+2. Test shape families including arbitrary batch sizes, rectangular images,
+   channel counts and boundaries. Compare gradients and outputs against the
+   general kernels and reserve unseen shapes for verification.
+3. Keep the existing device settings reproducible. Add opt-in family choices
+   to profiles and benchmark both paths in alternating order. Enable broader
+   defaults only where timings support them on the measured device.
+4. Offer optional runtime tuning before graph capture. Cache validated
+   choices by device, operation and shape. Keep ordinary execution and graph
+   replay free of tuning work and preserve explicit overrides.
+5. Test the installed wheel and repeat paired OI-20 controls, full training,
+   held-out evaluation and checkpoint checks against the previous version.
 
 ### 0.4.0 — Safety and error handling
 

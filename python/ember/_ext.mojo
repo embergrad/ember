@@ -18,6 +18,7 @@ function's GPU work as a `StepGraph`.
 """
 
 from std.ffi import OwnedDLHandle, external_call
+from std.math import isinf
 from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
@@ -149,6 +150,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         )
         _ = (
             m.add_type[PyAdam]("Adam")
+            .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
         )
@@ -2209,6 +2211,14 @@ struct PyAdam(Movable, Writable):
 
     def write_repr_to(self, mut writer: Some[Writer]):
         writer.write("Adam")
+
+    @staticmethod
+    def set_lr(py_self: PythonObject, lr: PythonObject) raises -> PythonObject:
+        var value = Float64(py=lr)
+        if not (value >= 0) or isinf(Float32(value)):
+            raise Error("adam: expected a finite non-negative learning rate")
+        py_self.downcast_value_ptr[Self]()[].opt.lr = Float32(value)
+        return PythonObject(None)
 
     @staticmethod
     def step(py_self: PythonObject) raises -> PythonObject:

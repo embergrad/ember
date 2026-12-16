@@ -1435,11 +1435,30 @@ class Adam:
         betas: Sequence[float] = (0.9, 0.999),
         eps: float = 1e-8,
     ) -> None:
-        self.lr = lr
+        self._lr = float(lr)
         b1, b2 = betas
         self._opt = _ext.adam(
-            _params(params), (float(lr), float(b1), float(b2), float(eps))
+            _params(params), (self._lr, float(b1), float(b2), float(eps))
         )
+
+    @property
+    def lr(self) -> float:
+        """Learning rate for subsequent eager steps and new captures.
+
+        Assign a finite non-negative rate between steps to keep Adam's
+        moments and step count. Existing GPU graphs retain their captured
+        rate. Recapture each training graph with the same optimizer after
+        changing it, including both slots of a batch pipeline.
+        """
+        return self._lr
+
+    @lr.setter
+    def lr(self, value: float) -> None:
+        rate = float(value)
+        if not 0 <= rate <= float(np.finfo(np.float32).max):
+            raise ValueError("Adam requires a finite non-negative learning rate")
+        self._opt.set_lr(rate)
+        self._lr = rate
 
     def step(self) -> None:
         """Update each parameter that has a gradient."""

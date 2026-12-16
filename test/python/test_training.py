@@ -746,6 +746,27 @@ def test_adam_first_step():
     np.testing.assert_allclose(p.numpy(), before - 0.01 * g / (np.abs(g) + 1e-8), **TOL)
 
 
+def test_adam_lr_assignment_preserves_moments():
+    p = ember.nn.Parameter(np.array([1.0], dtype=np.float32))
+    opt = ember.optim.Adam([p], lr=0.1)
+    for bad in (-1, -1e-300, float("nan"), float("inf"), 1e40):
+        with pytest.raises(ValueError, match="learning rate"):
+            opt.lr = bad
+        assert opt.lr == 0.1
+    expected, m, v = 1.0, 0.0, 0.0
+    for i, (rate, g) in enumerate(((0.1, 1.0), (0.0, -2.0), (0.02, 0.5)), 1):
+        if i > 1:
+            opt.lr = rate
+        opt.zero_grad()
+        tape = ember.autograd.Tape()
+        (tape.param(p) * g).sum().backward()
+        opt.step()
+        m, v = 0.9 * m + 0.1 * g, 0.999 * v + 0.001 * g * g
+        expected -= rate * (m / (1 - 0.9**i)) / (np.sqrt(v / (1 - 0.999**i)) + 1e-8)
+        np.testing.assert_allclose(p.numpy(), expected, atol=1e-6)
+        assert opt.lr == rate
+
+
 def test_gradients_accumulate_until_zero_grad():
     fc = ember.nn.Linear(3, 2)
     x = rand(4, 3)

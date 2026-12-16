@@ -1,4 +1,13 @@
-# Single-scale object detection
+# OI-20 object detection
+
+The [quality guide](QUALITY_GUIDE.md) covers the larger training set,
+batch normalization, revised losses, optional second head and local
+prediction. See [quality results](QUALITY.md) for the validation trials
+and selected checkpoint. The [depth comparison](DEPTH.md) measures
+deeper networks, cross-scale target assignment and learning rate schedules
+with small-object recall and false positives at matched operating points.
+
+## Original single-scale experiment
 
 This YOLOv1-style experiment trains a small grid detector on 20 Open Images
 classes. It compares Ember graph replay, PyTorch eager and compiled

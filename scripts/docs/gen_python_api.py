@@ -294,6 +294,9 @@ def class_md(src: Source, cls: ast.ClassDef, missing: list[str]) -> list[str]:
     for f in cls.body:
         if not isinstance(f, ast.FunctionDef) or not public_member(f.name):
             continue
+        # A writable property already has a single entry from its getter.
+        if any(ast.unparse(d) == f"{f.name}.setter" for d in f.decorator_list):
+            continue
         if doc(f):
             out += member_md(cls, f)
         elif src.inherited(cls, f.name) is not None:

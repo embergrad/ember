@@ -229,6 +229,10 @@ Only the GPU work is replayed, not the Python code:
   before each replay. Copy the loss into an output inside the step.
 - Shapes, the learning rate and which parameters get gradients are fixed at the capture. A
   last batch of another size needs its own capture, or eager steps.
+- For Adam, assign a finite non-negative rate such as `opt.lr = 1e-4` between steps.
+  Eager updates use the new rate immediately. Capture a new graph for each training
+  slot with the same optimizer to preserve the step count and both running averages.
+  Previously captured graphs continue to use their original rate.
 - The step cannot copy between the host and the GPU: `numpy()`, `item()` and NumPy inputs
   raise an error while it is recorded.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the

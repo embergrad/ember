@@ -31,14 +31,14 @@ def detector(path, device):
     return Inference(model, 1, SIZE, len(classes), graph=False), classes
 
 
-def predict(infer, classes, image, score_threshold):
+def predict(infer, classes, image, score_threshold, *, size=SIZE, decoder=decode):
     # Match the training PNG/JPEG raster, without EXIF rotation or letterboxing.
     with Image.open(image) as im:
         width, height = im.size
-        rgb = im.convert("RGB").resize((SIZE, SIZE), Image.Resampling.BILINEAR)
+        rgb = im.convert("RGB").resize((size, size), Image.Resampling.BILINEAR)
         x = np.ascontiguousarray(np.asarray(rgb).transpose(2, 0, 1), dtype=np.float32)
     x *= np.float32(1 / 255)
-    rows = decode(infer(x[None]), score_threshold=score_threshold)[0]
+    rows = decoder(infer(x[None]), score_threshold=score_threshold)[0]
     return {
         "image": str(image),
         "width": width,

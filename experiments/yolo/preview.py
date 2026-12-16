@@ -36,7 +36,7 @@ small{font-size:13px;color:#b9c9d6;display:block;margin:8px 0}
 <p>First six test images in manifest order. The model sees resized frames. These overlays use the original photos.</p>
 <p>The score is objectness × top class probability. Boxes can be wrong or missing. Annotations cover only the retained classes and boxes.</p></header>
 <nav><label>Run &nbsp;<select id="model"></select></label>
-<label>Score ≥ <output id="value">0.10</output> <input type="range" min="0" max="1" value=".1" step=".01" id="threshold"></label>
+<label>Score ≥ <output id="value">DISPLAY_SCORE</output> <input type="range" min="0" max="1" value="DEFAULT_SCORE" step=".01" id="threshold"></label>
 <small id="score"></small><small>Up to five predictions per image after class-aware NMS</small></nav>
 """
 SCRIPT = """
@@ -95,7 +95,20 @@ def build(dataset, runs, source):
         models[name] = [rows.tolist() for rows in decode(logits[:6])]
     if len(optimizers) != 1:
         raise ValueError("Use one optimizer per page")
-    pages = [HEADER.replace("OPTIMIZER", escape(optimizers.pop()))]
+    return render(dataset, source, models, scores, optimizers.pop())
+
+
+def render(
+    dataset, source, models, scores, title, inputs="128 × 128 INPUT", cutoff=0.1
+):
+    if not 0 <= cutoff <= 1:
+        raise ValueError("Expected display score between zero and one")
+    pages = [
+        HEADER.replace("OPTIMIZER", escape(title))
+        .replace("128 × 128 INPUT", escape(inputs))
+        .replace("DISPLAY_SCORE", f"{cutoff:.2f}")
+        .replace("DEFAULT_SCORE", f"{cutoff:.2f}")
+    ]
     truth = []
     for i, ident in enumerate(dataset.ids[:6]):
         if not re.fullmatch("[0-9a-f]{16}", ident):

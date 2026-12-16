@@ -5,7 +5,9 @@ import hashlib
 import json
 import math
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -139,7 +141,7 @@ def make_model(initial):
 class Batch:
     """Static NCHW buffers, BF16 autocast and synchronized host metrics."""
 
-    def __init__(self, model, n, training, mode, *, channels_last=False):
+    def __init__(self, model, n, training, mode, *, channels_last=False, shared=None):
         import torch
 
         self.first_step_s = None
@@ -149,6 +151,9 @@ class Batch:
             x = x.contiguous(memory_format=torch.channels_last)
         self.input_stride = x.stride()
         y = torch.empty(n, device="cuda", dtype=torch.long)
+        # Match the two opaque buffer handles used by Pipeline.steps.
+        self.x, self.y = SimpleNamespace(_t=x), SimpleNamespace(_t=y)
+        self.slot_steps = 0
         opt = (
             torch.optim.SGD(model.parameters(), lr=batch_lr(LR, n, BATCH))
             if training
@@ -163,16 +168,20 @@ class Batch:
 
         # AOTAutograd generates the backward for this full forward/loss graph.
         # Keep the SGD step, host transfers and partial batches outside Dynamo.
-        predict = (
-            torch.compile(
-                forward,
-                backend="inductor",
-                fullgraph=True,
-                dynamic=False,
-                mode=COMPILE_MODES[mode],
+        self.predict = predict = (
+            shared
+            if shared is not None
+            else (
+                torch.compile(
+                    forward,
+                    backend="inductor",
+                    fullgraph=True,
+                    dynamic=False,
+                    mode=COMPILE_MODES[mode],
+                )
+                if mode in COMPILE_MODES
+                else forward
             )
-            if mode in COMPILE_MODES
-            else forward
         )
 
         def update():
@@ -213,32 +222,85 @@ class Batch:
             torch.cuda.synchronize()
             self.capture_s = time.perf_counter() - before
 
-        def run(images, labels):
-            x.copy_(torch.from_numpy(images))
-            y.copy_(torch.from_numpy(labels))
+        def launch():
             if graph is not None:
                 graph.replay()
                 self.replays += 1
-                loss, logits = captured
-            elif training:
-                loss, logits = update()
-            else:
-                with torch.no_grad():
-                    loss, logits = predict(x, y)
-            value, scores = loss.item(), logits.detach().float().cpu().numpy()
-            if not math.isfinite(value) or not np.isfinite(scores).all():
-                raise FloatingPointError("Non-finite loss or logits")
-            return value, scores.argmax(axis=1)
+                return captured
+            if training:
+                return update()
+            with torch.no_grad():
+                return predict(x, y)
 
-        self.run = run
+        def sync(images, labels):
+            x.copy_(torch.from_numpy(images))
+            y.copy_(torch.from_numpy(labels))
+            return self.metrics(*launch())
+
+        self._sync = sync
+        self._launch = launch
+
+    @staticmethod
+    def metrics(loss, logits):
+        value, scores = loss.item(), logits.detach().float().cpu().numpy()
+        if not math.isfinite(value) or not np.isfinite(scores).all():
+            raise FloatingPointError("Non-finite loss or logits")
+        return value, scores.argmax(axis=1)
+
+    def run(self):
+        if self.first_step_s is None:
+            self._start = time.perf_counter()
+        self._pending = self._launch()
+        self.slot_steps += 1
+
+    def read(self):
+        pending, self._pending = self._pending, None
+        result = self.metrics(*pending)
+        if self.first_step_s is None:
+            self.first_step_s = time.perf_counter() - self._start
+        return result
 
     def __call__(self, images, labels):
         if self.first_step_s is not None:
-            return self.run(images, labels)
+            return self._sync(images, labels)
         start = time.perf_counter()
-        result = self.run(images, labels)
+        result = self._sync(images, labels)
         self.first_step_s = time.perf_counter() - start
         return result
+
+
+@contextmanager
+def training_pipeline(net, batches, mode):
+    """Share one SGD model and compiled callable between two static input slots."""
+    import torch
+    from pipeline import Pipeline
+
+    alternate = Batch(
+        net,
+        BATCH,
+        True,
+        mode,
+        channels_last=mode == "reduce-overhead-cl",
+        shared=batches[BATCH].predict,
+    )
+    images = torch.empty(
+        (2, BATCH, 3, SIZE, SIZE), dtype=torch.float32, pin_memory=True
+    )
+    labels = torch.empty((2, BATCH), dtype=torch.int32, pin_memory=True)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+
+    def upload(x, y, host_x, host_y):
+        # Retain NCHW host inputs and the same long-label cast and layout copy.
+        with torch.cuda.stream(stream):
+            x.copy_(torch.from_numpy(host_x), non_blocking=True)
+            y.copy_(torch.from_numpy(host_y), non_blocking=True)
+        stream.synchronize()
+
+    try:
+        yield Pipeline((images.numpy(), labels.numpy()), alternate, upload)
+    finally:
+        stream.synchronize()
 
 
 def parse_args(argv=None):
@@ -254,7 +316,17 @@ def parse_args(argv=None):
     p.add_argument("--full", action="store_true")
     p.add_argument("--confirm-full", action="store_true")
     p.add_argument("--evaluate-test", type=Path)
+    p.add_argument(
+        "--pipeline", action="store_true", help="Double-buffer training uploads"
+    )
     args = p.parse_args(argv)
+    if args.pipeline and (
+        args.export_init
+        or args.evaluate_test
+        or args.mode
+        not in ("eager", "cuda-graph", "reduce-overhead", "reduce-overhead-cl")
+    ):
+        p.error("--pipeline requires eager, cuda-graph or reduce-overhead training")
     if args.full != args.confirm_full or (args.evaluate_test and not args.full):
         p.error("full training and held-out evaluation require --full --confirm-full")
     if args.export_init:
@@ -266,6 +338,11 @@ def parse_args(argv=None):
 
 
 def main(args):
+    with ExitStack() as stack:
+        _main(args, stack)
+
+
+def _main(args, stack):
     if args.export_init:
         export_initial(args.export_init)
         return
@@ -348,12 +425,15 @@ def main(args):
             input_stride=[SIZE * SIZE * 3, 1, SIZE * 3, 3],
         )
     step = 0
+    pipe = None
     if args.evaluate_test:
         epoch, step = restore(args.evaluate_test, params, config)
         if epoch != 25:
             raise ValueError("Expected epoch 25 checkpoint")
     else:
         train_batches = batches(count, True)
+        if args.pipeline:
+            pipe = stack.enter_context(training_pipeline(net, train_batches, args.mode))
     val_batches = batches(vcount)
     if channels_last:
         stride = val_batches[BATCH].input_stride
@@ -380,6 +460,7 @@ def main(args):
             device=torch.cuda.get_device_name(),
             startup_s=startup,
             trainer_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            **({"upload_protocol": "pinned-double-buffer"} if pipe else {}),
         )
         if args.evaluate_test:
             test = Dataset(args.root, "test", SIZE, pilot=False)
@@ -405,7 +486,13 @@ def main(args):
                     ("val", val, np.arange(vcount), val_batches),
                 ):
                     net.train(split == "train")
-                    metrics = run_split(data, indices, prepared, BATCH)
+                    metrics = run_split(
+                        data,
+                        indices,
+                        prepared,
+                        BATCH,
+                        pipeline=pipe if split == "train" else None,
+                    )
                     if split == "train":
                         step += math.ceil(count / BATCH)
                         if epoch == 1:
@@ -428,10 +515,13 @@ def main(args):
         counters = {}
         if args.mode == "cuda-graph" and not args.evaluate_test:
             batch = train_batches[BATCH]
+            slots = [batch, pipe.alternate] if pipe else [batch]
+            if any(b.restored != info["sha256"] for b in slots):
+                raise RuntimeError("Graph setup changed initialization")
             counters = dict(
-                capture_s=batch.capture_s,
-                warmup_steps=3,
-                graph_replays=batch.replays,
+                capture_s=sum(b.capture_s for b in slots),
+                warmup_steps=3 * len(slots),
+                graph_replays=sum(b.replays for b in slots),
                 restored_initial_sha256=batch.restored,
             )
         if args.mode in COMPILE_MODES and not args.evaluate_test:
@@ -443,6 +533,14 @@ def main(args):
                 cudagraph_skips=dynamo["inductor"]["cudagraph_skips"],
                 unique_graphs=dynamo["stats"]["unique_graphs"],
                 graph_breaks=sum(dynamo["graph_break"].values()),
+            )
+        if pipe:
+            counters["slot_steps"] = [
+                train_batches[BATCH].slot_steps,
+                pipe.alternate.slot_steps,
+            ]
+            counters["tail_steps"] = sum(
+                b.slot_steps for n, b in train_batches.items() if n != BATCH
             )
         event(log, "end", epoch=epoch, step=step, elapsed_s=elapsed, **counters)
 

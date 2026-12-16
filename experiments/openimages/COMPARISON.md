@@ -6,6 +6,11 @@ describe this training loop, dataset and machine. The modes ran sequentially
 across two sessions with one seed. Cache state and background work can vary.
 A single run per mode cannot establish repeatability or equal model quality.
 
+The timings below predate the RGB and pooling optimizations. See the
+[matched upload comparison](TORCH_PIPELINE.md) for a fresh single-seed
+test of synchronous and double-buffered training in both frameworks.
+Use the paired measurements there when comparing upload protocols.
+
 ## Results
 
 Ember graph finished in 96.0 seconds. The fastest original PyTorch run,

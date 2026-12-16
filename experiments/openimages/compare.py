@@ -129,9 +129,17 @@ def device(path, start, end):
     return next(iter(ids), None), len(rows)
 
 
-def validate_execution(config, startup, end):
+def validate_execution(config, startup, end, *, pipeline=False):
     """Check execution evidence without counting setup a second time."""
     mode = config["mode"]
+    if pipeline and mode in TORCH_MODES:
+        batches, tail = divmod(FIXED["train_samples"], FIXED["batch_size"])
+        require(
+            end.get("slot_steps")
+            == [EPOCHS * ((batches + 1) // 2), EPOCHS * (batches // 2)]
+            and end.get("tail_steps") == EPOCHS * bool(tail),
+            "Missing double-buffered Torch steps or eager tails",
+        )
     if mode == "reduce-overhead-cl":
         require(
             config.get("host_layout") == "NCHW"
@@ -163,7 +171,8 @@ def validate_execution(config, startup, end):
             f"Expected {expected} manual CUDA graph replays",
         )
         require(
-            end.get("warmup_steps") == 3 and 0 < end.get("capture_s", 0) <= startup,
+            end.get("warmup_steps") == (6 if pipeline else 3)
+            and 0 < end.get("capture_s", 0) <= startup,
             "Invalid GPU capture setup",
         )
         require(
@@ -177,7 +186,7 @@ def summarize(train_dir, test_dir, *, pipeline=False):
     test_rows = read_run(test_dir, True)
     first, end = rows[0], rows[-1]
     config = first["config"]
-    validate_execution(config, first["startup_s"], end)
+    validate_execution(config, first["startup_s"], end, pipeline=pipeline)
     require(
         config == test_rows[0]["config"], "Test configuration differs from training"
     )

@@ -16,6 +16,14 @@ from torch_train import MODEL, SEED, SIZE, Parameters, digest, parse_args, read_
 
 
 class Contracts(unittest.TestCase):
+    def test_pipeline_is_training_only(self):
+        opts = ["--init", "init.npz", "--run-dir", "unused", "--pipeline"]
+        self.assertTrue(parse_args(opts + ["--mode", "cuda-graph"]).pipeline)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(
+                opts + ["--evaluate-test", "last.npz", "--full", "--confirm-full"]
+            )
+
     def test_requires_full_opt_in(self):
         opts = ["--init", "init.npz", "--run-dir", "unused"]
         self.assertFalse(parse_args(opts).full)
@@ -71,6 +79,52 @@ class Contracts(unittest.TestCase):
         np.testing.assert_array_equal(model[4].bias.detach().numpy(), state["p9"][0])
         with self.assertRaisesRegex(ValueError, "p6"):
             params.load_state_dict(dict(state, p6=state["p6"].T))
+
+
+@unittest.skipUnless(
+    os.environ.get("OI_TORCH_INIT"), "needs GPU, pilot and exported seed"
+)
+class PipelineParity(unittest.TestCase):
+    def test_slots_and_partial_tail(self):
+        import torch
+        from torch_train import Batch, make_model, training_pipeline, run_split, Dataset
+
+        _, initial = read_initial(os.environ["OI_TORCH_INIT"])
+        ds = Dataset(size=SIZE, pilot=True)
+        order = np.random.default_rng(SEED).permutation(848)
+        for mode in ("cuda-graph", "eager", "reduce-overhead-cl", "reduce-overhead"):
+            cl = mode == "reduce-overhead-cl"
+            for enabled in (False, True):
+                net, params = make_model(initial)
+                if cl:
+                    net.to(memory_format=torch.channels_last)
+                batches = {
+                    128: Batch(net, 128, True, mode, channels_last=cl),
+                    80: Batch(net, 80, True, "eager", channels_last=cl),
+                }
+                if not enabled:
+                    expected = run_split(ds, order, batches, 128)
+                    final_digest = digest(params.state_dict())
+                else:
+                    with training_pipeline(net, batches, mode) as pipe:
+                        result = run_split(ds, order, batches, 128, pipeline=pipe)
+                        self.assertEqual(
+                            [
+                                batches[128].slot_steps,
+                                pipe.alternate.slot_steps,
+                                batches[80].slot_steps,
+                            ],
+                            [3, 3, 1],
+                        )
+                    self.assertEqual(result["loss"], expected["loss"], mode)
+                    self.assertEqual(result["confusion"], expected["confusion"], mode)
+                    self.assertEqual(digest(params.state_dict()), final_digest, mode)
+                    print(
+                        "Verified double-buffered parity",
+                        mode,
+                        final_digest,
+                        flush=True,
+                    )
 
 
 @unittest.skipUnless(

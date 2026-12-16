@@ -16,6 +16,15 @@ class Modes(unittest.TestCase):
             restored_initial_sha256="hash",
         )
         validate_execution(cfg, 1, end)
+        piped = dict(end, warmup_steps=6, slot_steps=[4875, 4875], tail_steps=25)
+        validate_execution(cfg, 1, piped, pipeline=True)
+        for bad in [
+            dict(warmup_steps=3),
+            dict(slot_steps=[9750, 0]),
+            dict(tail_steps=24),
+        ]:
+            with self.assertRaises(ValueError):
+                validate_execution(cfg, 1, piped | bad, pipeline=True)
         for bad in [
             dict(capture_s=1.5),
             dict(graph_replays=9775),

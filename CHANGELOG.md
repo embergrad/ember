@@ -2,6 +2,11 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.2](https://github.com/nico-byte/ember/releases/tag/v0.5.2) - 2026-12-18
+
+- Document 0.5.2 learning-rate groups and gradient clipping ([083c38e](https://github.com/nico-byte/ember/commit/083c38e047117acb685bb8f70066f6f4fe506b64))
+- Support grouped SGD and Adam with replayable learning rates and gradient clipping ([48b0c2e](https://github.com/nico-byte/ember/commit/48b0c2e51d02e0401c1f966edd3b3991cac36faf))
+
 ## [0.5.1](https://github.com/nico-byte/ember/releases/tag/v0.5.1) - 2026-12-18
 
 - Document the 0.5.1 formula engine and CPU accuracy improvements ([4f24918](https://github.com/nico-byte/ember/commit/4f249187851aff173802508d6e0ab0e9f0552fc0))

@@ -37,11 +37,14 @@ import ember_backend as _backend
 
 with warnings.catch_warnings():
     _selection = _backend.select()
-    if _selection.driver:
+    _library = _backend.instrumented_extension(_selection)
+    if _selection.driver and _library is None:
+        _library = _backend.extension(_selection)
+    if _library is not None:
         # The Mojo importer scans sys.path independently of the Python package.
         # Put the selected native library first for CPython's normal PathFinder.
-        _library = _backend.extension(_selection)
-        __path__.insert(0, str(_library.parent))
+        if str(_library.parent) not in __path__:
+            __path__.insert(0, str(_library.parent))
         _spec = _PathFinder.find_spec(__name__ + "._ext", __path__)
         if not _spec or not _spec.origin or _Path(_spec.origin) != _library:
             raise ImportError("Cannot resolve the selected Ember extension")
@@ -50,7 +53,7 @@ with warnings.catch_warnings():
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
     from . import _ext  # compiled from _ext.mojo on the first import
 
-    if _selection.driver and _Path(_ext.__file__) != _library:
+    if _library is not None and _Path(_ext.__file__) != _library:
         raise ImportError("Ember loaded an extension built for another SDK")
 from . import autograd, checkpoint, data, gpu, nn, optim
 from ._api import (

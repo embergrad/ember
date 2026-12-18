@@ -20,6 +20,18 @@ ROOT = Path.home() / "dev/data/openimages"
 CLASSES = 20
 
 
+def compiler_metadata(ember):
+    """Keep the original event layout for packages predating SDK selection."""
+    selection = getattr(ember, "_selection", None)
+    if selection is None:
+        return {"mojo": version("mojo")}
+    selection.check_driver()
+    return {
+        "mojo": selection.version,
+        "map_backend": "generic" if selection.generic else "generated",
+    }
+
+
 def build_model(size, seed):
     import ember
     from ember import nn
@@ -461,7 +473,7 @@ def main(args):
             run_id=run_dir.name,
             step=step,
             config=config,
-            mojo=version("mojo"),
+            **compiler_metadata(ember),
             ember_revision=metadata("ember-mojo").get("X-Ember-Revision"),
             extension_sha256=extension_sha256,
             trainer_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

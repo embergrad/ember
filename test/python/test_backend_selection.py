@@ -1,6 +1,7 @@
 """Backend selection without requiring a second compiler or compiling Ember."""
 
 import functools
+from pathlib import Path
 
 import pytest
 
@@ -101,3 +102,64 @@ def test_overlay_isolation_and_reuse(package, monkeypatch):
     backend.select.cache_clear()
     assert backend.select().root != masked.root
     assert (package / source).read_bytes() == original
+
+
+@pytest.mark.parametrize("sdk", [False, True])
+def test_spark_prebuilt_identity(package, monkeypatch, sdk):
+    folder = package / "ember"
+    binary = folder / "_ext.so"
+    manifest = folder / "_ext.spark.json"
+    sentinel = folder / ".spark-incomplete"
+    library = package / "libspark.so"
+    library.write_bytes(b"collector")
+    if sdk:
+        activate(monkeypatch, package, "1.2.0+ember.5")
+    selected = backend.select()
+
+    def compile_extension(command, *, check):
+        assert check and command[0] == "build"
+        assert command[1] == str(selected.root / "ember/_ext.mojo")
+        assert command[command.index("-D") + 1] == "EMBER_SPARK=1"
+        assert command[command.index("-Xlinker") + 1] == str(library)
+        Path(command[-1]).write_bytes(b"instrumented")
+
+    monkeypatch.setattr("mojo.run.subprocess_run_mojo", compile_extension)
+    assert backend.instrumented_extension(selected) is None
+    with pytest.raises(ValueError, match="staging"):
+        backend.build_instrumented(library)
+    sentinel.touch()
+    backend.build_instrumented(library)
+    with pytest.raises(FileExistsError):
+        backend.build_instrumented(library)
+    with pytest.raises(ImportError, match="Incomplete"):
+        backend.instrumented_extension(selected)
+    sentinel.unlink()
+    assert backend.instrumented_extension(selected) == binary
+
+    for path in (library, binary, manifest, folder / "ops/map.mojo"):
+        original = path.read_bytes()
+        path.write_bytes(b"changed")
+        with pytest.raises(ImportError):
+            backend.instrumented_extension(selected)
+        path.unlink()
+        with pytest.raises(ImportError):
+            backend.instrumented_extension(selected)
+        path.write_bytes(original)
+    assert backend.instrumented_extension(selected) == binary
+
+    if sdk:
+        monkeypatch.setenv("EMBER_MAP_BACKEND", "generated")
+        backend.select.cache_clear()
+        with pytest.raises(ImportError):
+            backend.instrumented_extension(backend.select())
+        monkeypatch.delenv("MODULAR_MOJO_MAX_DRIVER_PATH")
+    else:
+        activate(monkeypatch, package, "1.2.0+ember.5")
+    backend.select.cache_clear()
+    with pytest.raises(ImportError):
+        backend.instrumented_extension(backend.select())
+
+    manifest.unlink()
+    binary.unlink()
+    with pytest.raises(ImportError):
+        backend.instrumented_extension(backend.select())

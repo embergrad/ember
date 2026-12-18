@@ -9,13 +9,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from train import (
     ROOT,
     batch_lr,
+    compiler_metadata,
     estimate,
     order_for_epoch,
     parse_args,
@@ -25,6 +26,16 @@ from train import (
 
 
 class Contracts(unittest.TestCase):
+    def test_selected_compiler_record(self):
+        selected = Mock(version="1.2.0+ember.5", generic=True)
+        with patch("train.version", return_value="1.2.0"):
+            self.assertEqual(compiler_metadata(object()), {"mojo": "1.2.0"})
+            self.assertEqual(
+                compiler_metadata(Mock(_selection=selected)),
+                {"mojo": "1.2.0+ember.5", "map_backend": "generic"},
+            )
+        selected.check_driver.assert_called_once()
+
     def test_pilot_guards(self):
         opts = parse_args([])
         self.assertEqual(

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -177,6 +178,97 @@ def stage(output: Path) -> None:
         ignore=shutil.ignore_patterns("*.so", "*.lock"),
     )
     (output / "ember/.generic-map").touch()
+
+
+def _sha(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _instrumentation(selected: Selection, library: Path) -> dict:
+    selected.check_driver()
+    package = _HERE / "ember"
+    sources = hashlib.sha256()
+    for path in sorted(package.rglob("*")):
+        if path.suffix in {".mojo", ".py", ".in"} and "__mojocache__" not in path.parts:
+            sources.update(path.relative_to(package).as_posix().encode())
+            sources.update(_sha(path).encode())
+    return {
+        "schema": 1,
+        "compiler": selected.version,
+        "driver": str(selected.driver) if selected.driver else None,
+        "overlay": selected.root.name if selected.driver else None,
+        "generic": selected.generic,
+        "sources": sources.hexdigest(),
+        "collector": str(library),
+        "collector_sha256": _sha(library),
+    }
+
+
+def build_instrumented(library: Path) -> None:
+    """Build Spark's isolated package without touching ordinary extension caches."""
+    from mojo.run import subprocess_run_mojo
+
+    package = _HERE / "ember"
+    if _ROOT != _HERE or not (package / ".spark-incomplete").is_file():
+        raise ValueError("Build in a fresh Spark staging directory")
+    binary = package / "_ext.so"
+    manifest = package / "_ext.spark.json"
+    if binary.exists() or manifest.exists():
+        raise FileExistsError("Spark target already contains an extension")
+    selected = select()
+    library = library.resolve(strict=True)
+    stamp = _instrumentation(selected, library)
+    (package / ".spark-required").touch(exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=_HERE) as tmp:
+        output = Path(tmp) / binary.name
+        subprocess_run_mojo(
+            [
+                "build",
+                str(selected.root / "ember/_ext.mojo"),
+                "--emit",
+                "shared-lib",
+                "-I",
+                str(selected.root),
+                "-D",
+                "EMBER_SPARK=1",
+                "-Xlinker",
+                str(library),
+                "-o",
+                str(output),
+            ],
+            check=True,
+        )
+        if stamp != _instrumentation(selected, library):
+            raise RuntimeError("Spark build inputs changed during compilation")
+        stamp["extension_sha256"] = _sha(output)
+        manifest.write_text(json.dumps(stamp, sort_keys=True) + "\n")
+        output.replace(binary)
+
+
+def instrumented_extension(selected: Selection) -> Path | None:
+    """Require the original compiler, package and collector for a Spark build."""
+    package = _HERE / "ember"
+    if (package / ".spark-incomplete").exists():
+        raise ImportError("Incomplete Spark build")
+    manifest = package / "_ext.spark.json"
+    marker = package / ".spark-required"
+    if not marker.exists() and not manifest.exists():
+        return None
+    binary = package / "_ext.so"
+    try:
+        if marker.is_file() and manifest.is_file() and binary.is_file():
+            saved = json.loads(manifest.read_text())
+            current = _instrumentation(selected, Path(saved["collector"]))
+            current["extension_sha256"] = _sha(binary)
+            if current == saved:
+                return binary
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise ImportError("Invalid Spark extension or collector") from error
+    raise ImportError("Spark build does not match the active SDK, backend or files")
 
 
 def extension(selected: Selection) -> Path:

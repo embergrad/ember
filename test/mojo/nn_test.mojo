@@ -471,7 +471,9 @@ def check_adam_against_torch(mut results: TensorTestResults) raises:
         _set_grad(layer.parameters()[1].copy(), from_numpy[F32](gb))
         opt.step()
 
-    results.assert_close(Float64(opt.steps), 5, "Adam step count")
+    results.assert_close(
+        Float64(opt.state_dict().steps[0]), 5, "Adam step count"
+    )
     _check(results, "Adam weight after 5 steps", layer.weight.value, w)
     _check(results, "Adam bias after 5 steps", layer.bias.value, b)
 

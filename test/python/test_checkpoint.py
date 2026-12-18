@@ -88,7 +88,7 @@ m.register_buffer("marker", ember.Tensor.zeros((1,)))
 opt = ember.optim.Adam(m.parameters(), lr=1.)
 assert ember.checkpoint.load(sys.argv[1], m, opt) == 1
 assert not m[1].training and not m[0].bias.requires_grad
-assert opt.lr == 0.003 and opt.state_dict()["steps"] == 1
+assert opt.lr == 0.003 and opt.state_dict()["step.0"] == 1
 np.save(sys.argv[2], ember.rand((3,3)).numpy())
 """,
                 path,
@@ -129,7 +129,7 @@ def test_invalid_checkpoint_preserves_state(tmp_path):
         ("step", np.array(1.0)),
         ("training", values["training"] + 2),
         ("optimizer.version", np.array(-1, np.int64)),
-        ("optimizer.v.0", -np.ones_like(values["optimizer.v.0"])),
+        ("optimizer.exp_avg_sq.0", -np.ones_like(values["optimizer.exp_avg_sq.0"])),
         ("model.0.weight", np.array([None], object)),
         ("model.0.weight", np.full_like(values["model.0.weight"], np.nan)),
         ("extra", np.array(1)),

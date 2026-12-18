@@ -123,6 +123,10 @@ python = "optim.SGD"
 status = "bound"
 python = "optim.Adam"
 
+["ember.optim.AdamGroup"]
+status = "skip"
+note = "Python reads and changes group settings through `optimizer.param_groups`."
+
 ["ember.optim.Optimizer"]
 status = "skip"
 note = "A Mojo trait. The Python optimizers are `ember.optim.SGD` and `ember.optim.Adam`."

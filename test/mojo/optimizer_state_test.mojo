@@ -1,6 +1,7 @@
 """Independent optimizer snapshots, including low precision master weights."""
 
-from std.testing import assert_equal, assert_raises
+from std.math import sqrt
+from std.testing import assert_equal, assert_false, assert_raises, assert_true
 
 import ember.autograd as ag
 from ember import gpu_count
@@ -13,7 +14,7 @@ from ember.nn import (
     get_rng_state,
     set_rng_state,
 )
-from ember.optim import Adam, SGD
+from ember.optim import Adam, AdamGroup, SGD
 from ember.tensor import Device, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
@@ -62,7 +63,10 @@ def _resume(mut results: TensorTestResults) raises:
             rtol=0,
         )
     assert_equal(resumed.bias.value.load(0), model.bias.value.load(0))
-    assert_equal(fresh.state_dict().m[0].load(0), opt.state_dict().m[0].load(0))
+    assert_equal(
+        fresh.state_dict().exp_avg[0].load(0),
+        opt.state_dict().exp_avg[0].load(0),
+    )
 
 
 def _check[dtype: DType](mut results: TensorTestResults) raises:
@@ -80,8 +84,8 @@ def _check[dtype: DType](mut results: TensorTestResults) raises:
     b.load_state_dict(state)
     a.step()
     b.step()
-    assert_equal(a.steps, 2)
-    results.assert_close(Float64(b.steps), 2, "resume step")
+    assert_equal(a.state_dict().steps[0], 2)
+    results.assert_close(Float64(b.state_dict().steps[0]), 2, "resume step")
     results.assert_close(
         Float64(p.value.load(0)),
         Float64(q.value.load(0)),
@@ -89,12 +93,14 @@ def _check[dtype: DType](mut results: TensorTestResults) raises:
         atol=0,
         rtol=0,
     )
-    assert_equal(state.steps, 1)
-    assert_equal(a.state_dict().m[0].load(0), b.state_dict().m[0].load(0))
-    state.v[0].store(0, -1)
+    assert_equal(state.steps[0], 1)
+    assert_equal(
+        a.state_dict().exp_avg[0].load(0), b.state_dict().exp_avg[0].load(0)
+    )
+    state.exp_avg_sq[0].store(0, -1)
     with assert_raises():
         b.load_state_dict(state)
-    assert_equal(b.steps, 2)
+    assert_equal(b.state_dict().steps[0], 2)
     var s = SGD[dtype]([ParamRef(p)], lr=0.001)
     s.step()
     var snapshot = s.state_dict()
@@ -163,11 +169,11 @@ def _groups[dtype: DType](device: Device) raises:
     with assert_raises():
         fresh.load_state_dict(state)
     fresh.set_groups([1, 1], [1, 1])
-    state.group_lrs[1] = -1
+    state.settings[1] = -1
     with assert_raises():
         fresh.load_state_dict(state)
     assert_equal(Float32(fresh.group_lr(0)), Float32(1))
-    state.group_lrs[1] = 0.25
+    state.settings[1] = 0.25
     fresh.load_state_dict(state)
     fresh.step()
     assert_equal(p.value.cpu().load(0), Scalar[dtype](-0.5))
@@ -196,14 +202,218 @@ def _groups[dtype: DType](device: Device) raises:
     assert_equal(q.value.cpu().load(0), Scalar[dtype](-1.625))
     adam.set_group_lr(1, 0)
     var moments = adam.state_dict()
-    assert_equal(moments.steps, 3)
+    assert_equal(moments.steps[0], 3)
+    assert_equal(moments.steps[1], 3)
     var restored = Adam[dtype]([ParamRef(p), ParamRef(q)])
     restored.set_groups([1, 1], [1, 1])
     restored.load_state_dict(moments)
     restored.step()
-    assert_equal(restored.state_dict().steps, 4)
+    assert_equal(restored.state_dict().steps[0], 4)
     assert_equal(p.value.cpu().load(0), Scalar[dtype](-0.875))
     assert_equal(q.value.cpu().load(0), Scalar[dtype](-1.625))
+
+
+def _ref_step(
+    mut x: List[Float64], g_in: Float64, t: Int, group: AdamGroup
+) raises:
+    """One Adam step of [param, exp_avg, exp_avg_sq] in Float64."""
+    var g = g_in
+    var lr = Float64(group.lr)
+    var wd = Float64(group.weight_decay)
+    var b1 = Float64(group.beta1)
+    var b2 = Float64(group.beta2)
+    if wd != 0:
+        if group.decoupled_weight_decay:
+            x[0] *= 1 - lr * wd
+        else:
+            g += wd * x[0]
+    x[1] += (1 - b1) * (g - x[1])
+    x[2] = b2 * x[2] + (1 - b2) * g * g
+    var c2 = sqrt(1 - b2 ** Float64(t))
+    x[0] -= (
+        lr
+        / (1 - b1 ** Float64(t))
+        * x[1]
+        / (sqrt(x[2]) / c2 + Float64(group.eps))
+    )
+
+
+def _adam_settings[
+    dtype: DType
+](mut results: TensorTestResults, dp: Device, dq: Device) raises:
+    """Per-parameter steps, weight decay and group settings against a
+    Float64 reference, eagerly and in replays, then an exact resume."""
+    comptime S = Adam[dtype].state_dtype
+    comptime tol = 1e-12 if dtype == DType.float64 else 2e-6
+    var p = Parameter[dtype](Tensor[dtype].zeros([3], dp))
+    var q = Parameter[dtype](Tensor[dtype].zeros([2], dq))
+    p.value.fill(1)
+    q.value.fill(-2)
+    p.grad.fill(0.5)
+    q.grad.fill(-1)
+    ParamRef(p).set_has_grad(True)
+    ParamRef(q).set_has_grad(True)
+    var opt = Adam[dtype]([ParamRef(p), ParamRef(q)])
+    opt.set_groups(
+        [1, 1],
+        [
+            AdamGroup[S](
+                lr=0.1, beta1=0.8, beta2=0.99, eps=1e-6, weight_decay=0.1
+            ),
+            AdamGroup[S](
+                lr=0.05, weight_decay=0.2, decoupled_weight_decay=True
+            ),
+        ],
+    )
+    assert_true(opt.group(1).decoupled_weight_decay)
+    assert_equal(opt.group(0).beta1, Scalar[S](0.8))
+    for bad in [
+        AdamGroup[S](beta1=1),
+        AdamGroup[S](beta2=-0.5),
+        AdamGroup[S](eps=0),
+        AdamGroup[S](weight_decay=-1),
+        AdamGroup[S](lr=-1),
+    ]:
+        with assert_raises():
+            opt.set_group(0, bad)
+    with assert_raises():
+        opt.set_group(2, AdamGroup[S]())
+    assert_equal(opt.group(0).beta1, Scalar[S](0.8))
+    assert_equal(opt.group(0).weight_decay, Scalar[S](0.1))
+    var xp: List[Float64] = [1, 0, 0]
+    var xq: List[Float64] = [-2, 0, 0]
+    var gp = Float64(Scalar[dtype](0.5))
+    var gq = Float64(Scalar[dtype](-1))
+    var graphed = dp.is_gpu() and dq.is_gpu()
+
+    def run() raises {mut opt}:
+        opt.step()
+
+    # Step 1, then step 2 without a gradient for q: q keeps step 1.
+    opt.step()
+    _ref_step(xp, gp, 1, opt.group(0))
+    _ref_step(xq, gq, 1, opt.group(1))
+    ParamRef(q).set_has_grad(False)
+    opt.step()
+    _ref_step(xp, gp, 2, opt.group(0))
+    ParamRef(q).set_has_grad(True)
+    with assert_raises():
+        opt.set_groups([2], [Scalar[S](1)])
+    var flipped = opt.group(1)
+    flipped.decoupled_weight_decay = False
+    with assert_raises():
+        opt.set_group(1, flipped)
+    assert_true(opt.group(1).decoupled_weight_decay)
+    # Steps 3 and 4 with new settings, replayed without recapture on a GPU.
+    opt.set_group(
+        0,
+        AdamGroup[S](lr=0.2, beta1=0.7, beta2=0.95, eps=1e-5, weight_decay=0.3),
+    )
+    if graphed:
+        var graph = capture(dp, run)
+        graph.replay()
+        _ref_step(xp, gp, 3, opt.group(0))
+        _ref_step(xq, gq, 2, opt.group(1))
+        opt.set_group(
+            1,
+            AdamGroup[S](
+                lr=0.02,
+                beta1=0.85,
+                beta2=0.9,
+                eps=1e-4,
+                weight_decay=0.4,
+                decoupled_weight_decay=True,
+            ),
+        )
+        opt.set_group_lr(0, 0.15)
+        graph.replay()
+    else:
+        opt.step()
+        _ref_step(xp, gp, 3, opt.group(0))
+        _ref_step(xq, gq, 2, opt.group(1))
+        opt.set_group(
+            1,
+            AdamGroup[S](
+                lr=0.02,
+                beta1=0.85,
+                beta2=0.9,
+                eps=1e-4,
+                weight_decay=0.4,
+                decoupled_weight_decay=True,
+            ),
+        )
+        opt.set_group_lr(0, 0.15)
+        opt.step()
+    _ref_step(xp, gp, 4, opt.group(0))
+    _ref_step(xq, gq, 3, opt.group(1))
+    var state = opt.state_dict()
+    assert_equal(state.steps[0], 4)
+    assert_equal(state.steps[1], 3)
+    assert_equal(len(state.settings), 10)
+    assert_false(state.flags[0])
+    assert_true(state.flags[1])
+    var tag = String(dtype) + " " + String(dp) + "/" + String(dq)
+    for i in range(3):
+        var actual: Float64
+        comptime if dtype == DType.bfloat16:
+            actual = Float64(state.master[0].load(i))
+            assert_equal(
+                p.value.cpu().load(i), state.master[0].load(i).cast[dtype]()
+            )
+        else:
+            actual = Float64(p.value.cpu().load(i))
+        results.assert_close(actual, xp[0], "Adam p " + tag, atol=tol)
+        results.assert_close(
+            Float64(state.exp_avg_sq[0].load(i)),
+            xp[2],
+            "Adam v " + tag,
+            atol=tol,
+        )
+    for i in range(2):
+        var actual: Float64
+        comptime if dtype == DType.bfloat16:
+            actual = Float64(state.master[1].load(i))
+        else:
+            actual = Float64(q.value.cpu().load(i))
+        results.assert_close(actual, xq[0], "Adam q " + tag, atol=tol)
+        results.assert_close(
+            Float64(state.exp_avg[1].load(i)),
+            xq[1],
+            "Adam m " + tag,
+            atol=tol,
+        )
+    # A fresh optimizer resumes per-parameter steps and flags exactly.
+    var p2 = Parameter[dtype](p.value.clone())
+    var q2 = Parameter[dtype](q.value.clone())
+    p2.grad.fill(0.5)
+    q2.grad.fill(-1)
+    ParamRef(p2).set_has_grad(True)
+    ParamRef(q2).set_has_grad(True)
+    var fresh = Adam[dtype]([ParamRef(p2), ParamRef(q2)], lr=1)
+    with assert_raises():
+        fresh.load_state_dict(state)
+    fresh.set_groups([1, 1], [Scalar[S](1), Scalar[S](1)])
+    var bad = opt.state_dict()
+    bad.steps[1] = -1
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad.steps[1] = 3
+    bad.settings[9] = -1
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    assert_false(fresh.group(1).decoupled_weight_decay)
+    fresh.load_state_dict(state)
+    assert_true(fresh.group(1).decoupled_weight_decay)
+    assert_equal(fresh.group(1).weight_decay, Scalar[S](0.4))
+    opt.step()
+    fresh.step()
+    var after = fresh.state_dict()
+    assert_equal(after.steps[0], 5)
+    assert_equal(after.steps[1], 4)
+    for i in range(3):
+        assert_equal(p2.value.cpu().load(i), p.value.cpu().load(i))
+    for i in range(2):
+        assert_equal(q2.value.cpu().load(i), q.value.cpu().load(i))
 
 
 def _large_sgd[dtype: DType]() raises:
@@ -244,6 +454,15 @@ def optimizer_state_test() raises:
             continue
         _groups[F32](device)
         _groups[DType.bfloat16](device)
+    var cpu = Device.cpu()
+    _adam_settings[F32](results, cpu, cpu)
+    _adam_settings[DType.bfloat16](results, cpu, cpu)
+    _adam_settings[DType.float64](results, cpu, cpu)
+    if gpu_count():
+        var gpu = Device.gpu()
+        _adam_settings[F32](results, gpu, gpu)
+        _adam_settings[DType.bfloat16](results, gpu, gpu)
+        _adam_settings[F32](results, cpu, gpu)
     results.print_summary()
     if results.failed:
         raise Error("optimizer state tests failed")

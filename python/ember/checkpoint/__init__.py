@@ -120,15 +120,44 @@ def _read(path, expected):
     return expected
 
 
+def _expected(path, model, optimizer):
+    # A 0.5.2 checkpoint has the version 1 or 2 optimizer layout. Read only
+    # the small version entry; _read checks everything else.
+    expected = _snapshot(model, optimizer, 0)
+    with zipfile.ZipFile(path) as archive:
+        try:
+            entry = archive.getinfo("optimizer.version.npy")
+        except KeyError:
+            return expected
+        if entry.file_size > 1024 or entry.compress_type != zipfile.ZIP_STORED:
+            return expected
+        with archive.open(entry) as stream:
+            try:
+                version = np.load(stream, allow_pickle=False)
+            except Exception:
+                return expected
+    if (
+        isinstance(version, np.ndarray)
+        and version.dtype == np.int64
+        and version.shape == ()
+        and int(version) in (1, 2)
+    ):
+        expected = {k: v for k, v in expected.items() if not k.startswith("optimizer.")}
+        template = optimizer._state_template(int(version))
+        expected.update(("optimizer." + k, x) for k, x in template.items())
+    return expected
+
+
 def load(path, model, optimizer) -> int:
     """Restore a checkpoint into matching objects and return the completed step.
 
     Create the optimizer after moving the model to its target device. The
     optimizer must reference the same named parameters in the original order.
+    Checkpoints from Ember 0.5.2 load too.
     Recreate tapes and recapture graphs before continuing.
     """
     try:
-        state = _read(path, _snapshot(model, optimizer, 0))
+        state = _read(path, _expected(path, model, optimizer))
     except (zipfile.BadZipFile, EOFError) as e:
         raise ValueError("invalid checkpoint archive") from e
     _validate(state, model, optimizer)

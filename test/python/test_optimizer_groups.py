@@ -87,7 +87,7 @@ def test_group_updates_and_clipping_match_torch(kind, device):
             )
             np.testing.assert_allclose(actual.grad, expected.grad.numpy(), atol=1e-6)
     if kind is ember.optim.Adam:
-        assert opt.state_dict()["steps"] == 4
+        assert all(opt.state_dict()[f"step.{i}"] == 4 for i in range(2))
 
 
 @pytest.mark.parametrize("device", ["cpu", GPU])
@@ -145,7 +145,7 @@ def test_group_checkpoint_roundtrip(kind, tmp_path):
     for a, b in zip(net.parameters(), restored.parameters()):
         np.testing.assert_array_equal(a.numpy(), b.numpy())
     state = other.state_dict()
-    assert state["version"] == 2
+    assert state["version"] == 3
     for bad in (np.array([0.3, np.nan]), np.array(0.1), np.array([0.3, -1.0])):
         with pytest.raises(ValueError):
             other.load_state_dict(dict(state, lr=bad))
@@ -180,5 +180,5 @@ def test_group_guards_and_flat_compatibility(kind):
             kind([{"params": p, "lr": invalid}], lr=0.1)
         assert group["lr"] == opt.lr == 0.2
     state = opt.state_dict()
-    assert state["version"] == 1 and state["lr"].shape == ()
-    assert "group_sizes" not in state
+    assert state["version"] == 3 and state["lr"].shape == (1,)
+    assert state["group_sizes"].tolist() == [1]

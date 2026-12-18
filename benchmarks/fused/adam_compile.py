@@ -145,7 +145,7 @@ def check_and_time(n, device, controls, native=None):
         zip(
             ("p", "m", "v"),
             state,
-            (ref.numpy(), snapshot["m.0"], snapshot["v.0"]),
+            (ref.numpy(), snapshot["exp_avg.0"], snapshot["exp_avg_sq.0"]),
             strict=True,
         )
     ):

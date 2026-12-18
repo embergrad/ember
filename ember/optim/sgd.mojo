@@ -9,7 +9,12 @@ from ember.kernels.cpu.optim import sgd_master
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
-from ember.optim.state import OptimizerState, _independent, _Rates
+from ember.optim.state import (
+    OptimizerState,
+    _Groups,
+    _independent,
+    _SGD,
+)
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
@@ -43,7 +48,7 @@ struct SGD[dtype_: DType](Optimizer):
     """The element type of the learning rate and of the master copies:
     float64 for float64 parameters, otherwise float32."""
 
-    var _rates: _Rates[Self.dtype]
+    var _groups: _Groups[Self.dtype]
     var params: List[ParamRef[Self.dtype]]
     """The parameters to update."""
     var lr: Scalar[Self.state_dtype]
@@ -75,7 +80,9 @@ struct SGD[dtype_: DType](Optimizer):
         comptime if Self.dtype != Self.state_dtype:
             for p in params:
                 self._master.append(p.tensor().cast[Self.state_dtype]())
-        self._rates = _Rates[Self.dtype](params, lr, [], [])
+        self._groups = _Groups[Self.dtype](
+            params, _SGD, [len(params)], [lr], []
+        )
         self.params = params^
         self.lr = lr
 
@@ -91,10 +98,12 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             For invalid groups, after stepping, during capture or on allocation failure.
         """
-        if self._rates.started or not len(sizes):
+        if self._groups.started or not len(sizes):
             raise Error("configure nonempty groups before the first step")
-        var groups = _Rates[Self.dtype](self.params, self.lr, sizes, rates)
-        self._rates = groups^
+        if len(sizes) != len(rates):
+            raise Error("expected one learning rate per group")
+        var groups = _Groups[Self.dtype](self.params, _SGD, sizes, rates, [])
+        self._groups = groups^
         self.lr = rates[0]
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:
@@ -109,9 +118,9 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             For an invalid group index.
         """
-        if index < 0 or index >= len(self._rates.values):
+        if index < 0 or index >= self._groups.groups():
             raise Error("invalid optimizer group index")
-        return self.lr if index == 0 else self._rates.values[index]
+        return self.lr if index == 0 else self._groups.value(index, 0)
 
     def set_group_lr(mut self, index: Int, lr: Scalar[Self.state_dtype]) raises:
         """Update a group rate between steps or graph replays.
@@ -123,7 +132,7 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        self._rates.change(index, lr)
+        self._groups.change(index, lr)
         if index == 0:
             self.lr = lr
 
@@ -136,7 +145,7 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        for i in range(len(self._rates.values)):
+        for i in range(self._groups.groups()):
             self.set_group_lr(i, lr)
 
     def state_dict(self) raises -> OptimizerState[Self.dtype]:
@@ -148,12 +157,11 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             During capture or if a transfer fails.
         """
-        var state = OptimizerState[Self.dtype](
-            self.params, adam=False, lr=self.lr
-        )
+        var state = OptimizerState[Self.dtype](self.params, kind=_SGD)
         for ref master in self._master:
             state.master.append(_independent(master, Device.cpu()))
-        self._rates.save(state)
+        self._groups.save(state)
+        state.settings[0] = self.lr
         return state^
 
     def load_state_dict(mut self, state: OptimizerState[Self.dtype]) raises:
@@ -165,16 +173,16 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             For invalid state, capture or failed transfer before replacement.
         """
-        state._check(self.params, adam=False)
-        var restored = self._rates.restored(self.params, state)
+        state._check(self.params, kind=_SGD)
+        var restored = self._groups.restored(self.params, state)
         var masters = List[Tensor[Self.state_dtype]]()
         for i in range(len(state.master)):
             masters.append(
                 _independent(state.master[i], self.params[i].device())
             )
         self._master = masters^
-        self._rates = restored^
-        self.lr = state.lr
+        self._groups = restored^
+        self.lr = state.settings[0]
 
     def step(mut self) raises:
         """Update every parameter that has a gradient: param -= lr * grad.
@@ -182,9 +190,9 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             If a kernel cannot be launched for a parameter on the GPU.
         """
-        if self.lr != self._rates.values[0]:
-            self._rates.change(0, self.lr)
-        self._rates.started = True
+        if self.lr != self._groups.value(0, 0):
+            self._groups.change(0, self.lr)
+        self._groups.started = True
         spark.push[spark.SGD_STEP]()
         try:
             self._step()
@@ -206,7 +214,7 @@ struct SGD[dtype_: DType](Optimizer):
                         p.unsafe_ptr(),
                         p.grad_ptr(),
                         rebind[Scalar[Self.dtype]](
-                            -self._rates.values[self._rates.slot(i)]
+                            -self._groups.value(self._groups.slot(i), 0)
                         ),
                         p.size(),
                     )
@@ -217,11 +225,13 @@ struct SGD[dtype_: DType](Optimizer):
                         p._value._gpu_ptr(),
                         p._grad._gpu_ptr(),
                         rebind[MutPointer[Scalar[Self.dtype], MutAnyOrigin]](
-                            self._rates.buffers[
-                                self._rates.device_index(p.device())
+                            self._groups.buffers[
+                                self._groups.device_index(p.device())
                             ]
                             ._gpu_ptr()
-                            .unsafe_offset(self._rates.slot(i))
+                            .unsafe_offset(
+                                self._groups.slot(i) * self._groups.columns
+                            )
                         ),
                         p.size(),
                     )
@@ -238,7 +248,7 @@ struct SGD[dtype_: DType](Optimizer):
                     p.unsafe_ptr(),
                     self._master[i].unsafe_ptr(),
                     p.grad_ptr(),
-                    -self._rates.values[self._rates.slot(i)],
+                    -self._groups.value(self._groups.slot(i), 0),
                     p.size(),
                 )
                 continue
@@ -248,9 +258,9 @@ struct SGD[dtype_: DType](Optimizer):
                     p._value._gpu_ptr(),
                     self._master[i]._gpu_ptr(),
                     p._grad._gpu_ptr(),
-                    self._rates.buffers[self._rates.device_index(p.device())]
+                    self._groups.buffers[self._groups.device_index(p.device())]
                     ._gpu_ptr()
-                    .unsafe_offset(self._rates.slot(i)),
+                    .unsafe_offset(self._groups.slot(i) * self._groups.columns),
                     p.size(),
                 )
 

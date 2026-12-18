@@ -49,23 +49,23 @@ def test_adam_rejects_malformed_without_writes():
     opt = ember.optim.Adam([p])
     _step(p, opt, 3.0)
     original = opt.state_dict()
-    candidate = dict(original, lr=np.array(0.5))
+    candidate = dict(original, lr=np.array([0.5]))
     for k, bad in [
-        ("v.0", np.array([3, -1], np.float32)),
-        ("m.0", np.full(2, np.nan, np.float32)),
-        ("m.0", np.zeros(2, np.float64)),
+        ("exp_avg_sq.0", np.array([3, -1], np.float32)),
+        ("exp_avg.0", np.full(2, np.nan, np.float32)),
+        ("exp_avg.0", np.zeros(2, np.float64)),
         ("shape.0", np.array([3], np.int64)),
-        ("steps", np.array(2**53, np.int64)),
-        ("steps", np.array(-1, np.int64)),
-        ("beta1", np.array(1.0)),
-        ("eps", np.array(0.0)),
+        ("step.0", np.array(2**53, np.int64)),
+        ("step.0", np.array(-1, np.int64)),
+        ("betas", np.array([[1.0, 0.999]])),
+        ("eps", np.array([0.0])),
         ("kind", np.array(0, np.int64)),
         ("extra", np.array(0)),
     ]:
         with pytest.raises(ValueError):
             opt.load_state_dict({**candidate, k: bad})
         _same(original, opt.state_dict())
-    candidate.pop("v.0")
+    candidate.pop("exp_avg_sq.0")
     with pytest.raises(ValueError):
         opt.load_state_dict(candidate)
     _same(original, opt.state_dict())
@@ -82,7 +82,7 @@ def test_optimizer_order_and_lr_validation(kind):
         opt.load_state_dict(reversed_state)
     for lr in (-1.0, np.inf, np.nan, 1e40):
         with pytest.raises(ValueError):
-            opt.load_state_dict(dict(original, lr=np.array(lr)))
+            opt.load_state_dict(dict(original, lr=np.array([lr])))
         _same(original, opt.state_dict())
 
 
@@ -102,11 +102,11 @@ def test_replay_count_and_resume():
     p = ember.nn.Parameter([1.0], device="gpu")
     opt = ember.optim.Adam([p], lr=0.01)
     first = capture(p, opt)
-    assert int(opt.state_dict()["steps"]) == 0
+    assert int(opt.state_dict()["step.0"]) == 0
     for _ in range(5):
         first.replay()
     state = opt.state_dict()
-    assert int(state["steps"]) == 5
+    assert int(state["step.0"]) == 5
     q = ember.nn.Parameter(p.numpy(), device="gpu")
     second = ember.optim.Adam([q])
     second.load_state_dict(state)
@@ -116,4 +116,4 @@ def test_replay_count_and_resume():
         replay.replay()
     np.testing.assert_array_equal(q.numpy(), p.numpy())
     _same(opt.state_dict(), second.state_dict())
-    assert int(second.state_dict()["steps"]) == 8
+    assert int(second.state_dict()["step.0"]) == 8

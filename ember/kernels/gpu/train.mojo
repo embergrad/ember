@@ -4,8 +4,9 @@ that is on the GPU, the optimizer updates and the softmax cross-entropy.
 They are memory-bound or tiny. What matters is that none of them needs a
 value from the host that changes between steps: a step scales its loss
 gradient by the gradient of the loss, which is on the GPU, and Adam counts
-its steps on the GPU. So a captured step (`ember.tensor.capture`) gives the
-same results as the same step run eagerly, at every replay.
+the steps of each parameter on the GPU. So a captured step
+(`ember.tensor.capture`) gives the same results as the same step run
+eagerly, at every replay.
 
 The launch functions queue the kernel on the context's stream and return
 without waiting.
@@ -346,58 +347,91 @@ def sgd_master[
     )
 
 
+comptime ADAM_COUNT_CHUNK = 1024
+"""Parameters per launch of `adam_count`: the bits of its mask."""
+
+
 def _adam_count_kernel[
     sdtype: DType
 ](
-    state: GpuPointer[DType.float64],
-    lr: GpuPointer[sdtype],
-    groups: Int64,
-    beta1: Float64,
-    beta2: Float64,
+    counts: GpuPointer[DType.float64],
+    slots: GpuPointer[DType.int32],
+    settings: GpuPointer[sdtype],
+    columns: Int64,
+    first: Int64,
+    size: Int64,
+    mask: SIMD[DType.uint64, ADAM_COUNT_CHUNK // 64],
 ):
-    var t = state.unsafe_load(0) + 1
-    state.unsafe_store(0, t)
-    var denom = 1 - beta1**t
-    var correction = sqrt(1 - beta2**t)
-    for i in range(Int(groups)):
-        state.unsafe_store(1 + 2 * i, Float64(lr.unsafe_load(i)) / denom)
-        state.unsafe_store(2 + 2 * i, correction)
+    var j = Int(global_idx.x)
+    if j >= Int(size):
+        return
+    if (mask[j // 64] >> UInt64(j % 64)) & 1 == 0:
+        return
+    var i = Int(first) + j
+    var row = Int(slots.unsafe_load(i)) * Int(columns)
+    var t = counts.unsafe_load(3 * i) + 1
+    var beta1 = Float64(settings.unsafe_load(row + 1))
+    var beta2 = Float64(settings.unsafe_load(row + 2))
+    counts.unsafe_store(3 * i, t)
+    counts.unsafe_store(
+        3 * i + 1, Float64(settings.unsafe_load(row)) / (1 - beta1**t)
+    )
+    counts.unsafe_store(3 * i + 2, sqrt(1 - beta2**t))
 
 
 def adam_count[
     sdtype: DType, //
 ](
     ctx: DeviceContext,
-    state: GpuPointer[DType.float64],
-    lr: GpuPointer[sdtype],
-    groups: Int,
-    beta1: Float64,
-    beta2: Float64,
+    counts: GpuPointer[DType.float64],
+    slots: GpuPointer[DType.int32],
+    settings: GpuPointer[sdtype],
+    columns: Int,
+    first: Int,
+    size: Int,
+    mask: SIMD[DType.uint64, ADAM_COUNT_CHUNK // 64],
 ) raises:
-    """Queue one step of Adam's count: state[0] += 1, then the bias
-    corrections for each group in consecutive pairs of Float64 values.
+    """Queue one step of Adam's counts for up to `ADAM_COUNT_CHUNK`
+    parameters from `first`, one thread each.
+
+    Parameter `first + j` counts if bit `j` of `mask` is set: its step
+    `t = counts[i, 0]` grows by one, and its bias corrections become
+    `counts[i, 1] = lr / (1 - beta1**t)` and
+    `counts[i, 2] = sqrt(1 - beta2**t)`, in Float64, with the settings of
+    its group. The mask is a kernel argument, so a captured step counts the
+    parameters that had a gradient when it was recorded.
 
     Parameters:
-        sdtype: Group rate storage type.
+        sdtype: The element type of the settings.
 
     Args:
         ctx: The context of the GPU that holds the memory.
-        state: Counter followed by two Float64 values per group.
-        lr: Device learning rate array.
-        groups: Number of rates.
-        beta1: The decay rate of the mean of the gradient.
-        beta2: The decay rate of the mean of the squared gradient.
+        counts: [parameters, 3] Float64 values.
+        slots: The group of each parameter.
+        settings: [groups, columns] settings: lr, beta1, beta2, ...
+        columns: The settings per group.
+        first: The first parameter of the chunk.
+        size: The parameters in the chunk, at most `ADAM_COUNT_CHUNK`.
+        mask: The parameters that count, one bit each.
 
     Raises:
         An error if the launch fails.
     """
     ctx.enqueue_function[_adam_count_kernel[sdtype]](
-        state, lr, Int64(groups), beta1, beta2, grid_dim=1, block_dim=1
+        counts,
+        slots,
+        settings,
+        Int64(columns),
+        Int64(first),
+        Int64(size),
+        mask,
+        grid_dim=_blocks(size),
+        block_dim=_BLOCK,
     )
 
 
 def _adam_kernel[
-    dtype: DType, sdtype: DType
+    dtype: DType, sdtype: DType, decoupled: Bool
 ](
     param: GpuPointer[dtype],
     master: GpuPointer[sdtype],
@@ -405,31 +439,41 @@ def _adam_kernel[
     m: GpuPointer[sdtype],
     v: GpuPointer[sdtype],
     size: Int64,
-    beta1: Scalar[sdtype],
-    beta2: Scalar[sdtype],
-    eps: Scalar[sdtype],
+    settings: GpuPointer[sdtype],
     state: GpuPointer[DType.float64],
 ):
     var i = Int(global_idx.x)
     if i >= Int(size):
         return
+    var beta1 = settings.unsafe_load(1)
+    var beta2 = settings.unsafe_load(2)
+    var eps = settings.unsafe_load(3)
+    var decay = settings.unsafe_load(4)
     var step_size = Scalar[sdtype](state.unsafe_load(1))
     var correction2_sqrt = Scalar[sdtype](state.unsafe_load(2))
     var g = grad.unsafe_load(i).cast[sdtype]()
+    var w = master.unsafe_load(i)
+    if decay != 0:
+        comptime if decoupled:
+            w = w * Scalar[sdtype](
+                1 - Float64(settings.unsafe_load(0)) * Float64(decay)
+            )
+        else:
+            g = w.fma(decay, g)
     var m_old = m.unsafe_load(i)
     var m_new = (g - m_old).fma(1 - beta1, m_old)
     var v_new = (g * g).fma(1 - beta2, v.unsafe_load(i) * beta2)
     var denom = sqrt(v_new) / correction2_sqrt + eps
     m.unsafe_store(i, m_new)
     v.unsafe_store(i, v_new)
-    var w = master.unsafe_load(i) - step_size * (m_new / denom)
+    w = w - step_size * (m_new / denom)
     master.unsafe_store(i, w)
     comptime if dtype != sdtype:
         param.unsafe_store(i, w.cast[dtype]())
 
 
 def adam_update[
-    dtype: DType, sdtype: DType, //
+    dtype: DType, sdtype: DType, //, decoupled: Bool = False
 ](
     ctx: DeviceContext,
     param: GpuPointer[dtype],
@@ -438,14 +482,17 @@ def adam_update[
     m: GpuPointer[sdtype],
     v: GpuPointer[sdtype],
     size: Int,
-    beta1: Scalar[sdtype],
-    beta2: Scalar[sdtype],
-    eps: Scalar[sdtype],
+    settings: GpuPointer[sdtype],
     state: GpuPointer[DType.float64],
 ) raises:
     """Queue one Adam update, with the formula of the CPU loop
     (`ember.kernels.cpu.optim.adam_update`) and the bias corrections that
     `adam_count` left in `state`.
+
+    The kernel reads the group's settings when it runs: beta1, beta2, eps
+    and weight_decay at offsets 1 to 4 of `settings`, and for decoupled
+    decay the learning rate at offset 0. A weight decay of 0 skips the
+    decay, as in torch.
 
     The moments and the update are in `sdtype`. If it differs from
     `dtype` (a 16-bit parameter), `master` is the parameter's wider copy:
@@ -455,6 +502,8 @@ def adam_update[
     Parameters:
         dtype: The element type of the parameter and the gradient.
         sdtype: The element type of the moments and the master copy.
+        decoupled: Whether weight decay scales the parameter (AdamW)
+            instead of adding to the gradient.
 
     Args:
         ctx: The context of the GPU that holds the memory.
@@ -465,26 +514,22 @@ def adam_update[
         m: The first moment, updated in place.
         v: The second moment, updated in place.
         size: The number of elements.
-        beta1: The decay rate of the first moment.
-        beta2: The decay rate of the second moment.
-        eps: The term added to the denominator.
-        state: The output of `adam_count` for this step.
+        settings: The settings row of the parameter's group.
+        state: The parameter's row of the `adam_count` output.
 
     Raises:
         An error if the launch fails.
     """
     if size == 0:
         return
-    ctx.enqueue_function[_adam_kernel[dtype, sdtype]](
+    ctx.enqueue_function[_adam_kernel[dtype, sdtype, decoupled]](
         param,
         master,
         grad,
         m,
         v,
         Int64(size),
-        beta1,
-        beta2,
-        eps,
+        settings,
         state,
         grid_dim=_blocks(size),
         block_dim=_BLOCK,

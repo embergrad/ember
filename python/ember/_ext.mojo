@@ -50,7 +50,7 @@ from ember.ops import (
     tanh as tanh_eager,
 )
 import ember.nn.utils as nn_utils
-from ember.optim import Adam, OptimizerState, SGD
+from ember.optim import Adam, AdamGroup, OptimizerState, SGD
 
 comptime F32 = DType.float32
 comptime BF16 = DType.bfloat16
@@ -171,6 +171,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.set_groups]("set_groups")
             .def_method[PyAdam.set_group_lr]("set_group_lr")
+            .def_method[PyAdam.set_group]("set_group")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
         )
@@ -2276,12 +2277,23 @@ def _rates(rates: PythonObject) raises -> List[Float32]:
     return out^
 
 
-def _restore_groups(
-    mut state: OptimizerState[F32], sizes: PythonObject, rates: PythonObject
-) raises:
-    if len(sizes) > 1:
-        state.group_sizes = _ints(sizes)
-        state.group_lrs = _rates(rates)
+def _adam_group(row: PythonObject) raises -> AdamGroup[F32]:
+    """A group from (lr, beta1, beta2, eps, weight_decay, decoupled)."""
+    return AdamGroup[F32](
+        lr=Float32(Float64(py=row[0])),
+        beta1=Float32(Float64(py=row[1])),
+        beta2=Float32(Float64(py=row[2])),
+        eps=Float32(Float64(py=row[3])),
+        weight_decay=Float32(Float64(py=row[4])),
+        decoupled_weight_decay=Bool(py=row[5]),
+    )
+
+
+def _adam_groups(rows: PythonObject) raises -> List[AdamGroup[F32]]:
+    var out = List[AdamGroup[F32]]()
+    for row in rows:
+        out.append(_adam_group(row))
+    return out^
 
 
 struct PySGD(Movable, Writable):
@@ -2293,20 +2305,16 @@ struct PySGD(Movable, Writable):
     @staticmethod
     def snapshot(py_self: PythonObject) raises -> PythonObject:
         var s = py_self.downcast_value_ptr[Self]()[].opt.state_dict()
-        return PythonObject(Float64(s.lr))
+        return PythonObject(Float64(s.settings[0]))
 
     @staticmethod
     def restore(
-        py_self: PythonObject,
-        args: PythonObject,
-        sizes: PythonObject,
-        rates: PythonObject,
+        py_self: PythonObject, sizes: PythonObject, rates: PythonObject
     ) raises -> PythonObject:
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        var state = OptimizerState[F32](
-            opt.params, adam=False, lr=Float32(Float64(py=args[0]))
-        )
-        _restore_groups(state, sizes, rates)
+        var state = OptimizerState[F32](opt.params, kind=0)
+        state.group_sizes = _ints(sizes)
+        state.settings = _rates(rates)
         opt.load_state_dict(state)
         return PythonObject(None)
 
@@ -2362,32 +2370,37 @@ struct PyAdam(Movable, Writable):
 
     @staticmethod
     def snapshot(py_self: PythonObject) raises -> PythonObject:
+        """[steps, exp_avg.0, exp_avg_sq.0, exp_avg.1, ...]."""
         var s = py_self.downcast_value_ptr[Self]()[].opt.state_dict()
-        var out = Python.list(s.steps)
-        for i in range(len(s.m)):
-            out.append(_to_numpy(s.m[i]))
-            out.append(_to_numpy(s.v[i]))
+        var steps = Python.list()
+        for step in s.steps:
+            steps.append(step)
+        var out = Python.list(steps)
+        for i in range(len(s.exp_avg)):
+            out.append(_to_numpy(s.exp_avg[i]))
+            out.append(_to_numpy(s.exp_avg_sq[i]))
         return out
 
     @staticmethod
     def restore(
         py_self: PythonObject,
-        args: PythonObject,
         sizes: PythonObject,
-        rates: PythonObject,
+        rows: PythonObject,
+        steps: PythonObject,
+        moments: PythonObject,
     ) raises -> PythonObject:
+        """Rows as in `set_groups`; moments as `snapshot` returns them."""
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        var state = OptimizerState[F32](
-            opt.params, adam=True, lr=Float32(Float64(py=args[0]))
-        )
-        _restore_groups(state, sizes, rates)
-        state.beta1 = Float32(Float64(py=args[1]))
-        state.beta2 = Float32(Float64(py=args[2]))
-        state.eps = Float32(Float64(py=args[3]))
-        state.steps = Int(py=args[4])
+        var state = OptimizerState[F32](opt.params, kind=1)
+        state.group_sizes = _ints(sizes)
+        for row in rows:
+            var group = _adam_group(row)
+            state.settings.extend(group._row())
+            state.flags.append(group.decoupled_weight_decay)
+        state.steps = _ints(steps)
         for i in range(len(opt.params)):
-            state.m.append(from_numpy[F32](args[5 + 2 * i]))
-            state.v.append(from_numpy[F32](args[6 + 2 * i]))
+            state.exp_avg.append(from_numpy[F32](moments[2 * i]))
+            state.exp_avg_sq.append(from_numpy[F32](moments[2 * i + 1]))
         opt.load_state_dict(state)
         return PythonObject(None)
 
@@ -2404,10 +2417,20 @@ struct PyAdam(Movable, Writable):
 
     @staticmethod
     def set_groups(
-        py_self: PythonObject, sizes: PythonObject, rates: PythonObject
+        py_self: PythonObject, sizes: PythonObject, rows: PythonObject
     ) raises -> PythonObject:
+        """Rows of (lr, beta1, beta2, eps, weight_decay, decoupled)."""
         py_self.downcast_value_ptr[Self]()[].opt.set_groups(
-            _ints(sizes), _rates(rates)
+            _ints(sizes), _adam_groups(rows)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group(
+        py_self: PythonObject, index: PythonObject, row: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_group(
+            Int(py=index), _adam_group(row)
         )
         return PythonObject(None)
 
@@ -2440,15 +2463,18 @@ def sgd(params: PythonObject, lr: PythonObject) raises -> PythonObject:
 
 def adam(params: PythonObject, settings: PythonObject) raises -> PythonObject:
     """Adam over a list of Parameter objects; `settings` is (lr, beta1,
-    beta2, eps)."""
+    beta2, eps, weight_decay, decoupled_weight_decay)."""
+    var group = _adam_group(settings)
     return PythonObject(
         alloc=PyAdam(
             Adam[F32](
                 _param_list(params),
-                lr=Float32(Float64(py=settings[0])),
-                beta1=Float32(Float64(py=settings[1])),
-                beta2=Float32(Float64(py=settings[2])),
-                eps=Float32(Float64(py=settings[3])),
+                lr=group.lr,
+                beta1=group.beta1,
+                beta2=group.beta2,
+                eps=group.eps,
+                weight_decay=group.weight_decay,
+                decoupled_weight_decay=group.decoupled_weight_decay,
             )
         )
     )

@@ -285,7 +285,7 @@ def test_assign_and_state_dict_on_gpu():
 # --------------------------------------------------------------------------- #
 
 
-def test_adam_lr_recapture_keeps_state():
+def test_adam_lr_replay_keeps_state():
     p = ember.nn.Parameter(np.array([1.0], dtype=np.float32), device="gpu")
     opt = ember.optim.Adam([p], lr=0.1)
     tape = ember.autograd.Tape()
@@ -302,14 +302,14 @@ def test_adam_lr_recapture_keeps_state():
     first.replay()
     opt.lr = 0.02
     second = ember.capture(step)
-    # Replaying the first graph still applies 0.1, even after the assignment.
+    # Both graphs now read 0.02, including the graph captured before assignment.
     first.replay()
-    np.testing.assert_allclose(p.numpy(), 0.8, atol=1e-6)
+    np.testing.assert_allclose(p.numpy(), 0.88, atol=1e-6)
     grad.copy_from([-1.0])
     second.replay()
     # Bias correction and moments include both of the previous replays.
     m_hat = (0.9**2 + 0.9 - 1) / (0.9**2 + 0.9 + 1)
-    np.testing.assert_allclose(p.numpy(), 0.8 - 0.02 * m_hat, atol=1e-6)
+    np.testing.assert_allclose(p.numpy(), 0.88 - 0.02 * m_hat, atol=1e-6)
 
 
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])

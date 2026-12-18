@@ -16,6 +16,9 @@ comptime CONV2D = 8
 comptime CONV2D_BACKWARD = 9
 comptime MAX_POOL2D = 10
 comptime MAX_POOL2D_BACKWARD = 11
+comptime CLIP_GRAD_NORM = 12
+comptime CLIP_GRAD_VALUE = 13
+comptime ADAM_STEP = 14
 
 
 @always_inline

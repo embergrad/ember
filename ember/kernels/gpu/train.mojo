@@ -18,7 +18,7 @@ from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.warp import shuffle_xor
 
-from ember.kernels.gpu.elementwise import GpuPointer
+from ember.kernels.gpu.elementwise import GpuPointer, _aligned
 
 comptime _BLOCK = 256
 """Threads per block."""
@@ -178,17 +178,40 @@ def fill_scaled[
     )
 
 
+comptime _SGD_VECTOR_MIN = 65536
+"""Minimum update size for sharing a rate load across four elements.
+Small tensors need the thread parallelism of the scalar path.
+"""
+
+
 def _axpy_kernel[
-    dtype: DType
+    dtype: DType, width: Int
 ](
     y: GpuPointer[dtype],
     x: GpuPointer[dtype],
-    alpha: Scalar[dtype],
+    lr: GpuPointer[dtype],
     size: Int64,
 ):
-    var i = Int(global_idx.x)
-    if i < Int(size):
-        y.unsafe_store(i, x.unsafe_load(i).fma(alpha, y.unsafe_load(i)))
+    var i = Int(global_idx.x) * width
+    comptime if width > 1:
+        if i + width <= Int(size):
+            var scale = SIMD[dtype, width](-lr.unsafe_load(0))
+            y.unsafe_store[alignment=16](
+                i,
+                x.unsafe_load[width=width, alignment=16](i).fma(
+                    scale, y.unsafe_load[width=width, alignment=16](i)
+                ),
+            )
+            return
+        for j in range(i, Int(size)):
+            y.unsafe_store(
+                j, x.unsafe_load(j).fma(-lr.unsafe_load(0), y.unsafe_load(j))
+            )
+    else:
+        if i < Int(size):
+            y.unsafe_store(
+                i, x.unsafe_load(i).fma(-lr.unsafe_load(0), y.unsafe_load(i))
+            )
 
 
 def axpy[
@@ -197,10 +220,10 @@ def axpy[
     ctx: DeviceContext,
     y: GpuPointer[dtype],
     x: GpuPointer[dtype],
-    alpha: Scalar[dtype],
+    lr: GpuPointer[dtype],
     size: Int,
 ) raises:
-    """Queue y[i] = alpha * x[i] + y[i], one fused multiply-add as in the CPU
+    """Queue y[i] = -lr * x[i] + y[i], one fused multiply-add as in the CPU
     loop: the SGD update.
 
     Parameters:
@@ -210,7 +233,7 @@ def axpy[
         ctx: The context of the GPU that holds the memory.
         y: The vector updated in place.
         x: The vector added.
-        alpha: The factor of `x`.
+        lr: Device pointer to the group learning rate.
         size: The number of elements.
 
     Raises:
@@ -218,27 +241,51 @@ def axpy[
     """
     if size == 0:
         return
-    ctx.enqueue_function[_axpy_kernel[dtype]](
-        y, x, alpha, Int64(size), grid_dim=_blocks(size), block_dim=_BLOCK
+    comptime if dtype == DType.float32:
+        if size >= _SGD_VECTOR_MIN and _aligned(y, x):
+            ctx.enqueue_function[_axpy_kernel[dtype, 4]](
+                y,
+                x,
+                lr,
+                Int64(size),
+                grid_dim=_blocks(ceildiv(size, 4)),
+                block_dim=_BLOCK,
+            )
+            return
+    ctx.enqueue_function[_axpy_kernel[dtype, 1]](
+        y, x, lr, Int64(size), grid_dim=_blocks(size), block_dim=_BLOCK
     )
 
 
 def _sgd_master_kernel[
-    dtype: DType, sdtype: DType
+    dtype: DType, sdtype: DType, width: Int
 ](
     param: GpuPointer[dtype],
     master: GpuPointer[sdtype],
     grad: GpuPointer[dtype],
-    alpha: Scalar[sdtype],
+    lr: GpuPointer[sdtype],
     size: Int64,
 ):
-    var i = Int(global_idx.x)
-    if i < Int(size):
+    var i = Int(global_idx.x) * width
+    comptime if width > 1:
+        if i + width <= Int(size):
+            var scale = SIMD[sdtype, width](-lr.unsafe_load(0))
+            var w = (
+                grad.unsafe_load[width=width, alignment=8](i)
+                .cast[sdtype]()
+                .fma(scale, master.unsafe_load[width=width, alignment=16](i))
+            )
+            master.unsafe_store[alignment=16](i, w)
+            param.unsafe_store[alignment=8](i, w.cast[dtype]())
+            return
+    for j in range(i, min(i + width, Int(size))):
         var w = (
-            grad.unsafe_load(i).cast[sdtype]().fma(alpha, master.unsafe_load(i))
+            grad.unsafe_load(j)
+            .cast[sdtype]()
+            .fma(-lr.unsafe_load(0), master.unsafe_load(j))
         )
-        master.unsafe_store(i, w)
-        param.unsafe_store(i, w.cast[dtype]())
+        master.unsafe_store(j, w)
+        param.unsafe_store(j, w.cast[dtype]())
 
 
 def sgd_master[
@@ -248,11 +295,11 @@ def sgd_master[
     param: GpuPointer[dtype],
     master: GpuPointer[sdtype],
     grad: GpuPointer[dtype],
-    alpha: Scalar[sdtype],
+    lr: GpuPointer[sdtype],
     size: Int,
 ) raises:
     """Queue the SGD update of a 16-bit parameter that keeps a wider master
-    copy: master[i] += alpha * grad[i], one fused multiply-add in `sdtype`
+    copy: master[i] += -lr * grad[i], one fused multiply-add in `sdtype`
     as in `axpy`, then param[i] = master[i] rounded to `dtype`.
 
     Parameters:
@@ -264,7 +311,7 @@ def sgd_master[
         param: The parameter, overwritten.
         master: The master copy, updated in place.
         grad: The gradient.
-        alpha: The factor of the gradient, minus the learning rate.
+        lr: Device pointer to the group learning rate.
         size: The number of elements.
 
     Raises:
@@ -272,52 +319,80 @@ def sgd_master[
     """
     if size == 0:
         return
-    ctx.enqueue_function[_sgd_master_kernel[dtype, sdtype]](
+    comptime if dtype == DType.bfloat16 and sdtype == DType.float32:
+        if (
+            size >= _SGD_VECTOR_MIN
+            and _aligned(param, grad)
+            and _aligned(master, master)
+        ):
+            ctx.enqueue_function[_sgd_master_kernel[dtype, sdtype, 4]](
+                param,
+                master,
+                grad,
+                lr,
+                Int64(size),
+                grid_dim=_blocks(ceildiv(size, 4)),
+                block_dim=_BLOCK,
+            )
+            return
+    ctx.enqueue_function[_sgd_master_kernel[dtype, sdtype, 1]](
         param,
         master,
         grad,
-        alpha,
+        lr,
         Int64(size),
         grid_dim=_blocks(size),
         block_dim=_BLOCK,
     )
 
 
-def _adam_count_kernel(
+def _adam_count_kernel[
+    sdtype: DType
+](
     state: GpuPointer[DType.float64],
-    lr: Float64,
+    lr: GpuPointer[sdtype],
+    groups: Int64,
     beta1: Float64,
     beta2: Float64,
 ):
     var t = state.unsafe_load(0) + 1
     state.unsafe_store(0, t)
-    state.unsafe_store(1, lr / (1 - beta1**t))
-    state.unsafe_store(2, sqrt(1 - beta2**t))
+    var denom = 1 - beta1**t
+    var correction = sqrt(1 - beta2**t)
+    for i in range(Int(groups)):
+        state.unsafe_store(1 + 2 * i, Float64(lr.unsafe_load(i)) / denom)
+        state.unsafe_store(2 + 2 * i, correction)
 
 
-def adam_count(
+def adam_count[
+    sdtype: DType, //
+](
     ctx: DeviceContext,
     state: GpuPointer[DType.float64],
-    lr: Float64,
+    lr: GpuPointer[sdtype],
+    groups: Int,
     beta1: Float64,
     beta2: Float64,
 ) raises:
     """Queue one step of Adam's count: state[0] += 1, then the bias
-    corrections of that step, state[1] = lr / (1 - beta1**t) and
-    state[2] = sqrt(1 - beta2**t), in Float64 as torch computes them.
+    corrections for each group in consecutive pairs of Float64 values.
+
+    Parameters:
+        sdtype: Group rate storage type.
 
     Args:
         ctx: The context of the GPU that holds the memory.
-        state: Three Float64 values on the GPU.
-        lr: The learning rate.
+        state: Counter followed by two Float64 values per group.
+        lr: Device learning rate array.
+        groups: Number of rates.
         beta1: The decay rate of the mean of the gradient.
         beta2: The decay rate of the mean of the squared gradient.
 
     Raises:
         An error if the launch fails.
     """
-    ctx.enqueue_function[_adam_count_kernel](
-        state, lr, beta1, beta2, grid_dim=1, block_dim=1
+    ctx.enqueue_function[_adam_count_kernel[sdtype]](
+        state, lr, Int64(groups), beta1, beta2, grid_dim=1, block_dim=1
     )
 
 

@@ -107,6 +107,14 @@ status = "bound"
 python = "nn.functional.cross_entropy"
 note = "On arrays it returns a float; on a `Value` it records the loss."
 
+["ember.nn.clip_grad_norm_"]
+status = "bound"
+python = "nn.utils.clip_grad_norm_"
+
+["ember.nn.clip_grad_value_"]
+status = "bound"
+python = "nn.utils.clip_grad_value_"
+
 ["ember.optim.SGD"]
 status = "bound"
 python = "optim.SGD"

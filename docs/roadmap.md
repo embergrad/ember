@@ -266,9 +266,15 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.2 — Optimizer infrastructure
 
-Support parameter groups with independent learning rates. Let CUDA graphs
-read learning rates from device memory so changes take effect on the next
-replay without recapture. Add gradient clipping by norm and by value.
+- [x] Support ordered parameter groups and independent learning rates for
+  SGD and Adam in [Mojo](guide/training.md#parameter-groups-and-gradient-clipping)
+  and [Python](getting-started/python.md#parameter-groups-and-gradient-clipping).
+- [x] Read rates from device memory so changes apply on the next CUDA graph
+  replay without recapture. Keep optimizer state across rate changes.
+- [x] Clip gradients by global L2 norm or element value before the update.
+  Compare CPU updates and CUDA graph replays with PyTorch.
+- [x] Preserve single-group checkpoints and validate group sizes and rates
+  when restoring a grouped optimizer.
 
 ### 0.5.3 — Optimizers
 
@@ -403,8 +409,9 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 - For GPU-resident labels outside the class range, cross-entropy returns
   infinite loss. Validate labels before upload to catch these errors without
   synchronizing a captured training step.
-- A captured step fixes what its host code decided at the capture: the shapes, the learning
-  rate, and which parameters get a gradient. A different batch size needs its own capture.
+- A captured step fixes shapes, scalar formula arguments, clipping limits
+  and which parameters get a gradient. A different batch size needs its own
+  capture. Starting in 0.5.2, SGD and Adam rates can change between replays.
 - On the GPU, a float32 product on 128 x 128 tiles (1024 x 1024 and larger) is one sum per
   thread over all of K. 1024 x 1024 x 1024 of equal elements is off by 1.1e-5, 3 times
   cuBLAS's error. Smaller products with a long K run in

@@ -12,7 +12,7 @@ from .._api import (
     Sigmoid,
     Tanh,
 )
-from . import functional
+from . import functional, utils
 
 __all__ = [
     "Conv2d",
@@ -26,4 +26,5 @@ __all__ = [
     "Sigmoid",
     "Tanh",
     "functional",
+    "utils",
 ]

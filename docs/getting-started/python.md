@@ -231,18 +231,47 @@ Only the GPU work is replayed, not the Python code:
 
 - Inputs and outputs are tensors made before the capture. Fill the inputs with `copy_from`
   before each replay. Copy the loss into an output inside the step.
-- Shapes, the learning rate and which parameters get gradients are fixed at the capture. A
+- Shapes, clipping limits and which parameters get gradients are fixed at capture. A
   last batch of another size needs its own capture, or eager steps.
-- For Adam, assign a finite non-negative rate such as `opt.lr = 1e-4` between steps.
-  Eager updates use the new rate immediately. Capture a new graph for each training
-  slot with the same optimizer to preserve the step count and both running averages.
-  Previously captured graphs continue to use their original rate.
+- Starting in 0.5.2, SGD and Adam read learning rates on each replay.
+  Assign `opt.lr = 1e-4` between steps to update all groups, including
+  both slots of a captured pipeline. This preserves Adam's running averages.
 - The step cannot copy between the host and the GPU: `numpy()`, `item()` and NumPy inputs
   raise an error while it is recorded.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the
   model, the optimizer and the tape are gone.
 
 See [training results](../performance/results.md) for measured throughput with batch transfers.
+
+## Parameter groups and gradient clipping
+
+In 0.5.2 and later, pass SGD or Adam an ordered collection of groups to
+train some parameters at a different rate. Each group inherits the
+optimizer rate unless it supplies its own. For example, for a linear
+layer with a bias:
+
+```python
+layer = ember.nn.Linear(8, 2)
+opt = ember.optim.Adam([
+    {"params": [layer.weight]},
+    {"params": [layer.bias], "lr": 0.002},
+], lr=0.001)
+
+# Between steps or replays, adjust only the bias rate.
+opt.param_groups[1]["lr"] = 0.0005
+```
+
+Each parameter belongs to exactly one group. Group membership stays fixed.
+Learning rates must be finite and nonnegative. Reading `opt.lr` returns the
+first rate. Assigning to it sets every rate.
+
+To bound the global L2 norm, call
+`norm = ember.nn.utils.clip_grad_norm_(model.parameters(), 1.0)`
+after backward and before `opt.step()`. The scalar tensor holds the original
+norm on the model's device. Use `norm.item()` outside capture if needed.
+To clamp individual values instead, call
+`ember.nn.utils.clip_grad_value_(model.parameters(), 0.5)`.
+See [clipping semantics](../guide/training.md#parameter-groups-and-gradient-clipping).
 
 ## Your own formulas
 

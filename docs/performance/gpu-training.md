@@ -46,7 +46,10 @@ into the graph. A replay repeats that GPU work with the same addresses:
 - The inputs are tensors created before the capture. `copy_from` overwrites them between
   replays. The step copies the loss to a tensor that was also created before.
 - The host code of the body, including the tape's bookkeeping, runs only once. What it
-  decided is fixed: shapes, kernel choices, the learning rate passed to a kernel.
+  decided is fixed, including shapes, kernel choices and scalar arguments to
+  compiled formulas. From 0.5.2, SGD and Adam read their group learning rates
+  from device memory. The next replay sees any updates made via the
+  [optimizer setters](../guide/training.md#parameter-groups-and-gradient-clipping).
 - Copies between the host and the GPU raise an error during the recording, since they would
   wait for the GPU: `to`, `cpu`, and `copy_from` with a host tensor.
 

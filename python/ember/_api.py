@@ -39,7 +39,7 @@ import operator
 from numbers import Real
 import threading
 import weakref
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TypeVar
@@ -613,8 +613,9 @@ def capture(step, device: str = "gpu") -> StepGraph:
     - Inputs and outputs are `Tensor`s on the GPU made before the capture.
       Fill the inputs with `copy_from` before each replay; copy the loss
       into an output with `out.copy_from(loss)` inside `step`.
-    - Shapes, the learning rate and which parameters get gradients are
-      fixed at the capture.
+    - Shapes and which parameters get gradients are fixed at capture.
+      SGD and Adam read their current learning rates on each replay.
+      Scalars passed to compiled formulas keep their captured values.
     - `step` cannot copy between the host and the GPU: `numpy()`, `item()`
       and arrays as inputs raise an error while it is recorded.
     """
@@ -1656,18 +1657,48 @@ class Sequential(Module):
 def _params(params: Iterable[Parameter]) -> list:
     params = list(params)
     if not params:
-        raise ValueError("the optimizer got no parameters")
+        raise ValueError("expected at least one parameter")
     for p in params:
         if not isinstance(p, Parameter):
             raise TypeError(f"expected ember.nn.Parameter, got {type(p).__name__}")
+    if len({id(p._p) for p in params}) != len(params):
+        raise ValueError("duplicate parameter")
     return [p._p for p in params]
 
 
-def _optimizer_header(params, kind, lr):
+def clip_grad_norm_(parameters: Iterable[Parameter], max_norm: float) -> Tensor:
+    """Clip the global L2 gradient norm in place and return its original value.
+
+    The result is a scalar float32 tensor on the parameters' device. Parameters
+    without a gradient are skipped. Pass a nonempty collection on one device
+    and a finite nonnegative limit. Call after backward and before step.
+    """
+    return Tensor(_ext.clip_grad_norm_(_params(parameters), float(max_norm)))
+
+
+def clip_grad_value_(parameters: Iterable[Parameter], clip_value: float) -> None:
+    """Clamp each gradient in place to the range [-clip_value, clip_value].
+
+    The limit must be finite and nonnegative. Parameters without gradients
+    are skipped. Call after backward and before step.
+    """
+    _ext.clip_grad_value_(_params(parameters), float(clip_value))
+
+
+def _rate(value):
+    rate = float(value)
+    if not 0 <= rate <= float(np.finfo(np.float32).max):
+        raise ValueError("invalid optimizer learning rate")
+    return rate
+
+
+def _optimizer_header(params, kind, rates, sizes):
+    grouped = len(sizes) > 1
     return {
-        "version": np.array(1, dtype=np.int64),
+        "version": np.array(2 if grouped else 1, dtype=np.int64),
         "kind": np.array(kind, dtype=np.int64),
-        "lr": np.array(lr, dtype=np.float64),
+        "lr": np.array(rates if grouped else rates[0], dtype=np.float64),
+        **({"group_sizes": np.array(sizes, dtype=np.int64)} if grouped else {}),
         **{
             f"shape.{i}": np.asarray(p.shape, dtype=np.int64)
             for i, p in enumerate(params)
@@ -1675,8 +1706,8 @@ def _optimizer_header(params, kind, lr):
     }
 
 
-def _checked_optimizer_state(params, state, *, adam):
-    header = _optimizer_header(params, int(adam), 0)
+def _checked_optimizer_state(params, state, sizes, *, adam):
+    header = _optimizer_header(params, int(adam), [0] * len(sizes), sizes)
     keys = set(header)
     if adam:
         keys.update(("beta1", "beta2", "eps", "steps"))
@@ -1695,11 +1726,9 @@ def _checked_optimizer_state(params, state, *, adam):
             array(k, expected.dtype, expected.shape), expected
         ):
             raise ValueError(f"incompatible optimizer state {k}")
-    lr = float(array("lr", np.float64))
-    if not 0 <= lr <= float(np.finfo(np.float32).max):
-        raise ValueError("invalid optimizer learning rate")
+    rates = [_rate(x) for x in array("lr", np.float64, header["lr"].shape).flat]
     if not adam:
-        return lr
+        return rates, [rates[0]]
     b1, b2, eps = (float(array(k, np.float64)) for k in ("beta1", "beta2", "eps"))
     steps = int(array("steps", np.int64))
     if not (
@@ -1712,131 +1741,174 @@ def _checked_optimizer_state(params, state, *, adam):
         and 0 <= steps < 2**53
     ):
         raise ValueError("invalid Adam settings")
-    values = [lr, b1, b2, eps, steps]
+    values = [rates[0], b1, b2, eps, steps]
     for i, param in enumerate(params):
         for key in ("m", "v"):
             x = array(f"{key}.{i}", np.float32, param.shape)
             if not np.isfinite(x).all() or (key == "v" and (x < 0).any()):
                 raise ValueError("invalid Adam moment")
             values.append(np.require(x, requirements=["C", "A"]))
-    return values
+    return rates, values
 
 
-class SGD:
-    """Plain stochastic gradient descent: p -= lr * grad."""
+class _Group(Mapping):
+    """Fixed membership with writes to lr forwarded to the native optimizer."""
 
-    def __init__(self, params: Iterable[Parameter], lr: float) -> None:
-        self._params = tuple(params)
-        self._lr = float(lr)
-        self._opt = _ext.sgd(_params(self._params), self._lr)
+    def __init__(self, opt, index):
+        self._optimizer = opt
+        self._index = index
+
+    def __iter__(self):
+        return iter(("params", "lr"))
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, key):
+        if key == "params":
+            return self._optimizer._groups[self._index]
+        if key == "lr":
+            return self._optimizer._rates[self._index]
+        raise KeyError(key)
+
+    def __setitem__(self, key, value):
+        if key != "lr":
+            raise KeyError("only the group learning rate can be changed")
+        opt = self._optimizer
+        rate = _rate(value)
+        opt._opt.set_group_lr(self._index, rate)
+        opt._rates[self._index] = rate
+
+
+class _Optimizer:
+    _adam = False
+
+    def _init(self, params, lr):
+        params = tuple(params)
+        default = _rate(lr)
+        groups, rates = [], []
+        if params and isinstance(params[0], Mapping):
+            for spec in params:
+                if not isinstance(spec, Mapping):
+                    raise TypeError("cannot mix parameters and parameter groups")
+                if "params" not in spec or spec.keys() - {"params", "lr"}:
+                    raise ValueError("each group requires params and optionally lr")
+                members = spec["params"]
+                if isinstance(members, Parameter):
+                    members = (members,)
+                group = tuple(members)
+                if not group:
+                    raise ValueError("empty parameter group")
+                groups.append(group)
+                rates.append(_rate(spec.get("lr", default)))
+        else:
+            groups.append(params)
+            rates.append(default)
+        self._groups = tuple(groups)
+        self._sizes = tuple(map(len, groups))
+        self._rates = rates
+        self._params = tuple(p for group in groups for p in group)
+        native = _params(self._params)
+        if self._adam:
+            self._opt = _ext.adam(native, (rates[0], *self._settings))
+        else:
+            self._opt = _ext.sgd(native, rates[0])
+        if len(groups) > 1:
+            self._opt.set_groups(self._sizes, rates)
         for p in self._params:
             p._optimizers.add(self)
 
     @property
+    def param_groups(self) -> tuple:
+        """Ordered group views. Assign group["lr"] between steps to change one
+        rate for both eager execution and existing captures. Membership is fixed.
+        """
+        return tuple(_Group(self, i) for i in range(len(self._groups)))
+
+    @property
     def lr(self) -> float:
-        """Learning rate for eager steps and new captures."""
-        return self._lr
+        """Read the first group's learning rate. Assign a finite nonnegative
+        value to update all groups, including the next replay of existing graphs.
+        """
+        return self._rates[0]
 
     @lr.setter
     def lr(self, value: float) -> None:
-        rate = float(value)
-        if not 0 <= rate <= float(np.finfo(np.float32).max):
-            raise ValueError("invalid SGD learning rate")
-        self._opt.restore(rate)
-        self._lr = rate
+        rate = _rate(value)
+        self._opt.set_lr(rate)
+        self._rates = [rate] * len(self._groups)
 
     def state_dict(self) -> dict[str, np.ndarray]:
-        """Copy the SGD settings and parameter shapes into numeric arrays."""
-        self._opt.snapshot()
-        return _optimizer_header(self._params, 0, self.lr)
+        """Copy settings, parameter shapes and any optimizer buffers to CPU arrays."""
+        state = _optimizer_header(
+            self._params, int(self._adam), self._rates, self._sizes
+        )
+        snapshot = self._opt.snapshot()
+        if self._adam:
+            steps, *moments = snapshot
+            state["steps"] = np.array(steps, dtype=np.int64)
+            for key, value in zip(("beta1", "beta2", "eps"), self._settings):
+                state[key] = np.array(value, dtype=np.float64)
+            for i in range(len(self._params)):
+                state[f"m.{i}"], state[f"v.{i}"] = moments[2 * i : 2 * i + 2]
+        return state
 
     def _validate_state_dict(self, state):
-        _checked_optimizer_state(self._params, state, adam=False)
+        return _checked_optimizer_state(
+            self._params, state, self._sizes, adam=self._adam
+        )
 
     def load_state_dict(self, state) -> None:
-        """Restore SGD for the same parameter order. Recapture training graphs."""
-        self.lr = _checked_optimizer_state(self._params, state, adam=False)
+        """Restore after model weights, with the original group and parameter order.
+
+        Recapture training graphs after restoring a checkpoint. Changing learning
+        rates alone does not require recapture.
+        """
+        rates, values = self._validate_state_dict(state)
+        self._opt.restore(values, self._sizes, rates)
+        self._rates = rates
+        if self._adam:
+            self._settings = tuple(values[1:4])
 
     def step(self) -> None:
         """Update each parameter that has a gradient."""
         self._opt.step()
 
     def zero_grad(self) -> None:
-        """Forget the gradients, so that the next backward pass does not
-        add to them."""
+        """Forget gradients so the next backward pass starts fresh."""
         self._opt.zero_grad()
 
 
-class Adam:
-    """Adam, with the defaults of `torch.optim.Adam`."""
+class SGD(_Optimizer):
+    """Plain stochastic gradient descent: p -= lr * grad.
+
+    Pass parameters or groups such as [{"params": weights}, {"params": biases,
+    "lr": 0.01}]. Each group uses the optimizer rate unless it supplies its own.
+    """
+
+    def __init__(self, params: Iterable[Parameter] | Iterable[dict], lr: float) -> None:
+        self._init(params, lr)
+
+
+class Adam(_Optimizer):
+    """Adam, with the defaults of torch.optim.Adam.
+
+    Pass parameters or groups with "params" and an optional "lr" override.
+    All groups share betas, epsilon and the optimizer step counter.
+    """
+
+    _adam = True
 
     def __init__(
         self,
-        params: Iterable[Parameter],
+        params: Iterable[Parameter] | Iterable[dict],
         lr: float = 1e-3,
         betas: Sequence[float] = (0.9, 0.999),
         eps: float = 1e-8,
     ) -> None:
-        self._lr = float(lr)
         b1, b2 = betas
         self._settings = (float(b1), float(b2), float(eps))
-        self._params = tuple(params)
-        self._opt = _ext.adam(_params(self._params), (self._lr, *self._settings))
-        for p in self._params:
-            p._optimizers.add(self)
-
-    def state_dict(self) -> dict[str, np.ndarray]:
-        """Copy settings, completed updates and moments to numeric CPU arrays."""
-        state = _optimizer_header(self._params, 1, self.lr)
-        steps, *moments = self._opt.snapshot()
-        state["steps"] = np.array(steps, dtype=np.int64)
-        for key, value in zip(("beta1", "beta2", "eps"), self._settings):
-            state[key] = np.array(value, dtype=np.float64)
-        for i in range(len(self._params)):
-            state[f"m.{i}"], state[f"v.{i}"] = moments[2 * i : 2 * i + 2]
-        return state
-
-    def _validate_state_dict(self, state):
-        _checked_optimizer_state(self._params, state, adam=True)
-
-    def load_state_dict(self, state) -> None:
-        """Restore Adam after model weights, using the original parameter order.
-
-        This replaces moment storage. Recapture every training graph before
-        continuing, including both slots of any batch pipeline.
-        """
-        values = _checked_optimizer_state(self._params, state, adam=True)
-        self._opt.restore(values)
-        self._lr = values[0]
-        self._settings = tuple(values[1:4])
-
-    @property
-    def lr(self) -> float:
-        """Learning rate for subsequent eager steps and new captures.
-
-        Assign a finite non-negative rate between steps to keep Adam's
-        moments and step count. Existing GPU graphs retain their captured
-        rate. Recapture each training graph with the same optimizer after
-        changing it, including both slots of a batch pipeline.
-        """
-        return self._lr
-
-    @lr.setter
-    def lr(self, value: float) -> None:
-        rate = float(value)
-        if not 0 <= rate <= float(np.finfo(np.float32).max):
-            raise ValueError("Adam requires a finite non-negative learning rate")
-        self._opt.set_lr(rate)
-        self._lr = rate
-
-    def step(self) -> None:
-        """Update each parameter that has a gradient."""
-        self._opt.step()
-
-    def zero_grad(self) -> None:
-        """Forget the gradients, so that the next backward pass does not
-        add to them."""
-        self._opt.zero_grad()
+        self._init(params, lr)
 
 
 def _dtype(dtype):

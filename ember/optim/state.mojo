@@ -1,5 +1,6 @@
 """Host snapshots of optimizer state, independent of parameters and graphs."""
 
+from std.collections import Set
 from std.math import isinf, isnan
 
 from ember.nn.param import ParamRef
@@ -21,6 +22,10 @@ struct OptimizerState[dtype: DType](Movable):
     """Whether this state belongs to Adam."""
     var lr: Scalar[Self.S]
     """Learning rate."""
+    var group_sizes: List[Int]
+    """Ordered group sizes, empty for flat optimizers."""
+    var group_lrs: List[Scalar[Self.S]]
+    """Rates for the groups, empty for flat optimizers."""
     var shapes: List[List[Int]]
     """Expected parameter shapes in order."""
     var steps: Int
@@ -59,6 +64,8 @@ struct OptimizerState[dtype: DType](Movable):
             raise Error("optimizer state requires a step boundary")
         self.adam = adam
         self.lr = lr
+        self.group_sizes = List[Int]()
+        self.group_lrs = List[Scalar[Self.S]]()
         self.shapes = List[List[Int]]()
         for p in params:
             self.shapes.append(p.shape())
@@ -134,3 +141,111 @@ def _independent[
     if t.device() == device:
         return t.clone()
     return t.to(device)
+
+
+struct _Rates[dtype: DType](Movable):
+    """Fixed parameter partition with one rate vector per participating GPU."""
+
+    comptime S = OptimizerState[Self.dtype].S
+    var sizes: List[Int]
+    var values: List[Scalar[Self.S]]
+    var slots: List[Int]
+    var buffers: List[Tensor[Self.S]]
+    var started: Bool
+
+    def __init__(
+        out self,
+        params: List[ParamRef[Self.dtype]],
+        lr: Scalar[Self.S],
+        sizes: List[Int],
+        rates: List[Scalar[Self.S]],
+    ) raises:
+        if is_recording():
+            raise Error("configure optimizer outside graph capture")
+        if len(sizes) != len(rates):
+            raise Error("expected one learning rate per group")
+        self.sizes = List[Int]()
+        self.values = [lr]
+        self.slots = List[Int]()
+        self.buffers = List[Tensor[Self.S]]()
+        self.started = False
+        if len(sizes):
+            self.values = rates.copy()
+            var remaining = len(params)
+            for i in range(len(sizes)):
+                if sizes[i] <= 0 or sizes[i] > remaining:
+                    raise Error("invalid group size")
+                remaining -= sizes[i]
+                if not (rates[i] >= 0) or isinf(rates[i]):
+                    raise Error("invalid group learning rate")
+                if len(sizes) > 1:
+                    self.sizes.append(sizes[i])
+                    for _ in range(sizes[i]):
+                        self.slots.append(i)
+            if remaining:
+                raise Error("groups must cover all parameters")
+        var seen = Set[Int]()
+        for ref p in params:
+            var addr = Int(p._value._data) if p.size() else Int(p._flag[].ptr)
+            if addr in seen:
+                raise Error("duplicate parameter in optimizer")
+            seen.add(addr)
+            if p.device().is_cpu():
+                continue
+            var found = False
+            for ref buf in self.buffers:
+                if buf.device() == p.device():
+                    found = True
+                    break
+            if not found:
+                var buf = Tensor[Self.S].zeros(
+                    [len(self.values), 1], p.device()
+                )
+                for j in range(len(self.values)):
+                    var cell = buf.slice(j, 0, 1, 1)
+                    cell.fill(self.values[j])
+                self.buffers.append(buf^)
+
+    @always_inline
+    def slot(self, i: Int) -> Int:
+        return self.slots[i] if len(self.slots) else 0
+
+    def device_index(self, device: Device) raises -> Int:
+        for i in range(len(self.buffers)):
+            if self.buffers[i].device() == device:
+                return i
+        raise Error("unexpected parameter device")
+
+    def change(mut self, index: Int, lr: Scalar[Self.S]) raises:
+        if is_recording():
+            raise Error("change rates outside graph capture")
+        if index < 0 or index >= len(self.values):
+            raise Error("invalid optimizer group index")
+        if not (lr >= 0) or isinf(lr):
+            raise Error("invalid learning rate")
+        if self.values[index] != lr:
+            for ref buf in self.buffers:
+                var cell = buf.slice(index, 0, 1, 1)
+                cell.fill(lr)
+            self.values[index] = lr
+
+    def save(self, mut state: OptimizerState[Self.dtype]):
+        if len(self.sizes):
+            state.group_sizes = self.sizes.copy()
+            state.group_lrs = self.values.copy()
+            state.group_lrs[0] = state.lr
+
+    def restored(
+        self,
+        params: List[ParamRef[Self.dtype]],
+        state: OptimizerState[Self.dtype],
+    ) raises -> Self:
+        if self.sizes != state.group_sizes or len(self.sizes) != len(
+            state.group_lrs
+        ):
+            raise Error("optimizer state: group layout mismatch")
+        if len(self.sizes) and state.lr != state.group_lrs[0]:
+            raise Error("optimizer state: inconsistent first group rate")
+        var rates = Self(params, state.lr, state.group_sizes, state.group_lrs)
+        rates.started = True
+        return rates^

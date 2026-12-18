@@ -128,6 +128,10 @@ its identity. Recreate other constructor choices, such as strides, yourself.
 The file contains numeric arrays only and loads with pickling disabled.
 Use archives from trusted runs. Validation does not authenticate a file.
 
+With parameter groups (0.5.2 onward), reconstruct the same ordered groups
+before loading. The optimizer restores each rate and rejects changes to
+group sizes. Single-group optimizers retain the original scalar-rate format.
+
 Restart with a new tape and recapture any GPU graphs, including both
 pipeline slots. Resume at the next batch. Save your data cursor,
 augmentation and sampler RNGs, Python and NumPy generators, scheduler

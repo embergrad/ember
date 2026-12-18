@@ -88,6 +88,38 @@ the memory of the parameters.
     The batch is an `input`, not a `leaf`. Thus no operation calculates its gradient: the
     first layer skips the matmul for dx without a special case.
 
+## Parameter groups and gradient clipping
+
+Starting in 0.5.2, SGD and Adam can divide the parameter list into
+consecutive groups. Configure them before stepping or recording a graph.
+The MLP above has two parameters per layer, a weight followed by a bias.
+
+```mojo
+from ember.nn.utils import clip_grad_norm_, clip_grad_value_
+
+var params = model.parameters()
+var opt = SGD[F32](params, lr=0.01)
+opt.set_groups([2, 2], [Float32(0.01), Float32(0.1)])
+
+# Inside the step, after tape.backward(loss)
+var original_norm = clip_grad_norm_(params, 1.0)
+opt.step()
+
+# Between steps or graph replays
+opt.set_group_lr(1, 0.05)
+```
+
+Group sizes must be positive and cover each parameter once. Use
+`opt.group_lr(1)` to read the second rate or `opt.set_lr(0.01)` to change
+every group. Adam shares its step counter, betas and epsilon across groups.
+
+Norm clipping computes one L2 norm across the supplied gradients, then
+multiplies them by `min(1, max_norm / (norm + 1e-6))`. The returned scalar
+tensor stays on the same device. Alternatively, `clip_grad_value_(params, 0.5)`
+clamps each gradient element to `[-0.5, 0.5]`. Both operations skip frozen
+parameters and missing gradients. Pass distinct parameters on one device
+and a finite nonnegative limit.
+
 ## On the GPU
 
 Create the layers on the GPU and move each batch there. Everything else stays the same:
@@ -121,8 +153,10 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
 
 - Inputs and outputs are tensors created before the capture. Fill the inputs with
   `copy_from` before each replay, and copy the loss into an output inside the step.
-- Shapes, the learning rate and the set of parameters with gradients are fixed at the
-  capture. Capture again to change them.
+- Shapes, clipping limits and the set of parameters with gradients are fixed
+  at capture. SGD and Adam read group rates from device memory on replay.
+  Update rates between replays with `set_lr` or `set_group_lr`. A direct
+  write to `opt.lr` updates the first group at the next eager step.
 - The step cannot copy to or from the host: `to()`, `cpu()` and `item()` raise an error while
   it records.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the

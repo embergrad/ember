@@ -18,7 +18,6 @@ function's GPU work as a `StepGraph`.
 """
 
 from std.ffi import OwnedDLHandle, external_call
-from std.math import isinf
 from std.memory import unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
@@ -50,6 +49,7 @@ from ember.ops import (
     sigmoid as sigmoid_eager,
     tanh as tanh_eager,
 )
+import ember.nn.utils as nn_utils
 from ember.optim import Adam, OptimizerState, SGD
 
 comptime F32 = DType.float32
@@ -115,6 +115,8 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[conv2d_parameters]("conv2d_parameters")
         m.def_function[sgd]("sgd")
         m.def_function[adam]("adam")
+        m.def_function[_clip_norm]("clip_grad_norm_")
+        m.def_function[_clip_value]("clip_grad_value_")
 
         _ = (
             m.add_type[PyParameter]("Parameter")
@@ -156,6 +158,9 @@ def PyInit__ext() abi("C") -> PythonObject:
             m.add_type[PySGD]("SGD")
             .def_method[PySGD.snapshot]("snapshot")
             .def_method[PySGD.restore]("restore")
+            .def_method[PySGD.set_lr]("set_lr")
+            .def_method[PySGD.set_groups]("set_groups")
+            .def_method[PySGD.set_group_lr]("set_group_lr")
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
         )
@@ -164,6 +169,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.snapshot]("snapshot")
             .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
+            .def_method[PyAdam.set_groups]("set_groups")
+            .def_method[PyAdam.set_group_lr]("set_group_lr")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
         )
@@ -2243,6 +2250,40 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
 # --------------------------------------------------------------------------- #
 
 
+def _clip_norm(
+    params: PythonObject, limit: PythonObject
+) raises -> PythonObject:
+    return PythonObject(
+        alloc=PyTensor(
+            nn_utils.clip_grad_norm_[F32](
+                _param_list(params), Float64(py=limit)
+            )
+        )
+    )
+
+
+def _clip_value(
+    params: PythonObject, limit: PythonObject
+) raises -> PythonObject:
+    nn_utils.clip_grad_value_[F32](_param_list(params), Float64(py=limit))
+    return PythonObject(None)
+
+
+def _rates(rates: PythonObject) raises -> List[Float32]:
+    var out = List[Float32]()
+    for rate in rates:
+        out.append(Float32(Float64(py=rate)))
+    return out^
+
+
+def _restore_groups(
+    mut state: OptimizerState[F32], sizes: PythonObject, rates: PythonObject
+) raises:
+    if len(sizes) > 1:
+        state.group_sizes = _ints(sizes)
+        state.group_lrs = _rates(rates)
+
+
 struct PySGD(Movable, Writable):
     var opt: SGD[F32]
 
@@ -2255,10 +2296,45 @@ struct PySGD(Movable, Writable):
         return PythonObject(Float64(s.lr))
 
     @staticmethod
-    def restore(py_self: PythonObject, rate: PythonObject) raises -> PythonObject:
+    def restore(
+        py_self: PythonObject,
+        args: PythonObject,
+        sizes: PythonObject,
+        rates: PythonObject,
+    ) raises -> PythonObject:
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        var state = OptimizerState[F32](opt.params, adam=False, lr=Float32(Float64(py=rate)))
+        var state = OptimizerState[F32](
+            opt.params, adam=False, lr=Float32(Float64(py=args[0]))
+        )
+        _restore_groups(state, sizes, rates)
         opt.load_state_dict(state)
+        return PythonObject(None)
+
+    @staticmethod
+    def set_lr(
+        py_self: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_lr(
+            Float32(Float64(py=rate))
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_groups(
+        py_self: PythonObject, sizes: PythonObject, rates: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_groups(
+            _ints(sizes), _rates(rates)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group_lr(
+        py_self: PythonObject, index: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_group_lr(
+            Int(py=index), Float32(Float64(py=rate))
+        )
         return PythonObject(None)
 
     def write_to(self, mut writer: Some[Writer]):
@@ -2294,16 +2370,24 @@ struct PyAdam(Movable, Writable):
         return out
 
     @staticmethod
-    def restore(py_self: PythonObject, args: PythonObject) raises -> PythonObject:
+    def restore(
+        py_self: PythonObject,
+        args: PythonObject,
+        sizes: PythonObject,
+        rates: PythonObject,
+    ) raises -> PythonObject:
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        var state = OptimizerState[F32](opt.params, adam=True, lr=Float32(Float64(py=args[0])))
+        var state = OptimizerState[F32](
+            opt.params, adam=True, lr=Float32(Float64(py=args[0]))
+        )
+        _restore_groups(state, sizes, rates)
         state.beta1 = Float32(Float64(py=args[1]))
         state.beta2 = Float32(Float64(py=args[2]))
         state.eps = Float32(Float64(py=args[3]))
         state.steps = Int(py=args[4])
         for i in range(len(opt.params)):
-            state.m.append(from_numpy[F32](args[5 + 2*i]))
-            state.v.append(from_numpy[F32](args[6 + 2*i]))
+            state.m.append(from_numpy[F32](args[5 + 2 * i]))
+            state.v.append(from_numpy[F32](args[6 + 2 * i]))
         opt.load_state_dict(state)
         return PythonObject(None)
 
@@ -2315,10 +2399,25 @@ struct PyAdam(Movable, Writable):
 
     @staticmethod
     def set_lr(py_self: PythonObject, lr: PythonObject) raises -> PythonObject:
-        var value = Float64(py=lr)
-        if not (value >= 0) or isinf(Float32(value)):
-            raise Error("adam: expected a finite non-negative learning rate")
-        py_self.downcast_value_ptr[Self]()[].opt.lr = Float32(value)
+        py_self.downcast_value_ptr[Self]()[].opt.set_lr(Float32(Float64(py=lr)))
+        return PythonObject(None)
+
+    @staticmethod
+    def set_groups(
+        py_self: PythonObject, sizes: PythonObject, rates: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_groups(
+            _ints(sizes), _rates(rates)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group_lr(
+        py_self: PythonObject, index: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_group_lr(
+            Int(py=index), Float32(Float64(py=rate))
+        )
         return PythonObject(None)
 
     @staticmethod

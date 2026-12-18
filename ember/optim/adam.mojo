@@ -4,11 +4,12 @@ from std.math import sqrt
 from std.math import isinf
 from std.sys import has_accelerator
 
+import ember._spark as spark
 from ember.kernels.cpu.optim import adam_update
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
-from ember.optim.state import OptimizerState, _independent
+from ember.optim.state import OptimizerState, _independent, _Rates
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
@@ -48,10 +49,12 @@ struct Adam[dtype_: DType](Optimizer):
     """The element type of the settings, the averages and the master
     copies: float64 for float64 parameters, otherwise float32."""
 
+    var _rates: _Rates[Self.dtype]
     var params: List[ParamRef[Self.dtype]]
     """The parameters to update."""
     var lr: Scalar[Self.state_dtype]
-    """The learning rate. Change it between steps for a schedule."""
+    """First group rate. Direct writes apply on the next eager step.
+    Use set_lr or set_group_lr to update existing captured graphs."""
     var beta1: Scalar[Self.state_dtype]
     """The decay rate of the mean of the gradient."""
     var beta2: Scalar[Self.state_dtype]
@@ -121,12 +124,77 @@ struct Adam[dtype_: DType](Optimizer):
                 self._counts.append(
                     Tensor[DType.float64].zeros([3], p.device())
                 )
+        self._rates = _Rates[Self.dtype](params, lr, [], [])
         self.params = params^
         self.lr = lr
         self.beta1 = beta1
         self.beta2 = beta2
         self.eps = eps
         self.steps = 0
+
+    def set_groups(
+        mut self, sizes: List[Int], rates: List[Scalar[Self.state_dtype]]
+    ) raises:
+        """Partition parameters into consecutive groups before the first step.
+
+        Args:
+            sizes: Positive counts summing to the number of parameters.
+            rates: One finite nonnegative learning rate per group.
+
+        Raises:
+            For invalid groups, after stepping, during capture or on allocation failure.
+        """
+        if self._rates.started or not len(sizes):
+            raise Error("configure nonempty groups before the first step")
+        var groups = _Rates[Self.dtype](self.params, self.lr, sizes, rates)
+        if len(self._counts):
+            self._counts[0] = Tensor[DType.float64].zeros(
+                [1 + 2 * len(rates)], self._counts[0].device()
+            )
+        self._rates = groups^
+        self.lr = rates[0]
+
+    def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:
+        """Get a group learning rate.
+
+        Args:
+            index: Zero-based group index.
+
+        Returns:
+            The current group rate.
+
+        Raises:
+            For an invalid group index.
+        """
+        if index < 0 or index >= len(self._rates.values):
+            raise Error("invalid optimizer group index")
+        return self.lr if index == 0 else self._rates.values[index]
+
+    def set_group_lr(mut self, index: Int, lr: Scalar[Self.state_dtype]) raises:
+        """Update a group rate between steps or graph replays.
+
+        Args:
+            index: Zero-based group index.
+            lr: Finite nonnegative learning rate.
+
+        Raises:
+            On invalid input, during capture or if a device update fails.
+        """
+        self._rates.change(index, lr)
+        if index == 0:
+            self.lr = lr
+
+    def set_lr(mut self, lr: Scalar[Self.state_dtype]) raises:
+        """Update all group rates between steps or graph replays.
+
+        Args:
+            lr: Finite nonnegative learning rate.
+
+        Raises:
+            On invalid input, during capture or if a device update fails.
+        """
+        for i in range(len(self._rates.values)):
+            self.set_group_lr(i, lr)
 
     def state_dict(self) raises -> OptimizerState[Self.dtype]:
         """Snapshot settings and buffers at a step boundary.
@@ -154,6 +222,7 @@ struct Adam[dtype_: DType](Optimizer):
             state.v.append(_independent(self._v[i], Device.cpu()))
         for ref master in self._master:
             state.master.append(_independent(master, Device.cpu()))
+        self._rates.save(state)
         return state^
 
     def load_state_dict(mut self, state: OptimizerState[Self.dtype]) raises:
@@ -166,6 +235,7 @@ struct Adam[dtype_: DType](Optimizer):
             For invalid state, capture or failed transfer before replacement.
         """
         state._check(self.params, adam=True)
+        var restored = self._rates.restored(self.params, state)
         var masters = List[Tensor[Self.state_dtype]]()
         for i in range(len(state.master)):
             masters.append(
@@ -179,7 +249,9 @@ struct Adam[dtype_: DType](Optimizer):
             variances.append(_independent(state.v[i], device))
         var counts = List[Tensor[DType.float64]]()
         if len(self._counts):
-            var counter = Tensor[DType.float64].zeros([3], Device.cpu())
+            var counter = Tensor[DType.float64].zeros(
+                [self._counts[0].size], Device.cpu()
+            )
             counter.store(0, Float64(state.steps))
             counts.append(counter.to(self._counts[0].device()))
         self._counts = counts^
@@ -190,6 +262,7 @@ struct Adam[dtype_: DType](Optimizer):
         self.beta2 = state.beta2
         self.eps = state.eps
         self._master = masters^
+        self._rates = restored^
         self.lr = state.lr
 
     def step(mut self) raises:
@@ -202,6 +275,17 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             If a kernel cannot be launched for a parameter on the GPU.
         """
+        spark.push[spark.ADAM_STEP]()
+        try:
+            self._step()
+        finally:
+            spark.pop()
+
+    @always_inline
+    def _step(mut self) raises:
+        if self.lr != self._rates.values[0]:
+            self._rates.change(0, self.lr)
+        self._rates.started = True
         self.steps += 1
         if len(self._counts) > 0:
             self._step_gpu()
@@ -209,7 +293,6 @@ struct Adam[dtype_: DType](Optimizer):
         var t = Float64(self.steps)
         var correction1 = 1 - Float64(self.beta1) ** t
         var correction2 = 1 - Float64(self.beta2) ** t
-        var step_size = Scalar[Self.state_dtype](Float64(self.lr) / correction1)
         var correction2_sqrt = Scalar[Self.state_dtype](sqrt(correction2))
 
         for i in range(len(self.params)):
@@ -234,7 +317,10 @@ struct Adam[dtype_: DType](Optimizer):
                 self.beta1,
                 self.beta2,
                 self.eps,
-                step_size,
+                Scalar[Self.state_dtype](
+                    Float64(self._rates.values[self._rates.slot(i)])
+                    / correction1
+                ),
                 correction2_sqrt,
             )
 
@@ -248,7 +334,8 @@ struct Adam[dtype_: DType](Optimizer):
             gpu_train.adam_count(
                 ctx,
                 counts,
-                Float64(self.lr),
+                self._rates.buffers[0]._gpu_ptr(),
+                len(self._rates.values),
                 Float64(self.beta1),
                 Float64(self.beta2),
             )
@@ -277,7 +364,7 @@ struct Adam[dtype_: DType](Optimizer):
                     self.beta1,
                     self.beta2,
                     self.eps,
-                    counts,
+                    counts.unsafe_offset(2 * self._rates.slot(i)),
                 )
 
     def zero_grad(mut self):

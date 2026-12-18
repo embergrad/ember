@@ -28,6 +28,7 @@ from max.algorithm import parallelize
 from ember import Tensor, matmul_into, matmul_nt_into
 from ember.ops import matmul_tn_into
 from ember.tensor import Device, Event, StepGraph, Stream, capture, gpu_count
+from ember.tensor._gpu import _CONTEXTS, is_recording
 from ember.tensor.stream import _Pinned
 import ember.autograd as ag
 import ember.gpu as gpu
@@ -83,6 +84,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[set_rng_state]("set_rng_state")
         # Devices, tensors and step capture.
         m.def_function[gpus]("gpu_count")
+        m.def_function[_formula_context]("_formula_context")
         m.def_function[set_precision]("set_float32_matmul_precision")
         m.def_function[get_precision]("get_float32_matmul_precision")
         m.def_function[tensor]("tensor")
@@ -118,6 +120,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             m.add_type[PyParameter]("Parameter")
             .def_method[PyParameter.numpy]("numpy")
             .def_method[PyParameter.grad]("grad")
+            .def_method[PyParameter.grad_tensor]("grad_tensor")
+            .def_method[PyParameter.formula_address]("_formula_address")
             .def_method[PyParameter.has_grad]("has_grad")
             .def_method[PyParameter.shape]("shape")
             .def_method[PyParameter.trainable]("trainable")
@@ -127,6 +131,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         )
         _ = (
             m.add_type[PyTensor]("Tensor")
+            .def_method[PyTensor.formula_address]("_formula_address")
             .def_method[PyTensor.numpy]("numpy")
             .def_method[PyTensor.item]("item")
             .def_method[PyTensor.shape]("shape")
@@ -420,6 +425,25 @@ def seed(value: PythonObject) raises -> PythonObject:
 # --------------------------------------------------------------------------- #
 
 
+def _formula_context() raises -> PythonObject:
+    # Identity token only. Generated modules check that they use the same
+    # stream, capture context and graph ownership registry as this extension.
+    return PythonObject(Int(_CONTEXTS.get_or_create_ptr()))
+
+
+def _check_formula_tensor(t: Tensor[F32]) raises:
+    # Borrow the descriptor, not just its data. The caller retains the native
+    # Python owner for the entire call. GPU access still goes through
+    # Tensor._gpu_ptr(), which retains storage for subsequent graph replays.
+    if not t.is_contiguous():
+        raise Error("ember.compile requires contiguous tensors")
+    if is_recording():
+        if not t.device().is_gpu() or (
+            t.device().index != _CONTEXTS.get_or_create_ptr()[].recording_gpu
+        ):
+            raise Error("ember.compile must use the GPU being captured")
+
+
 struct PyParameter(Movable, Writable):
     """A trainable tensor and its gradient, shared with the layer and the
     optimizer."""
@@ -445,6 +469,19 @@ struct PyParameter(Movable, Writable):
         if not p.has_grad():
             return PythonObject(None)
         return _to_numpy(p.grad_tensor())
+
+    @staticmethod
+    def grad_tensor(py_self: PythonObject) raises -> PythonObject:
+        ref p = py_self.downcast_value_ptr[Self]()[].param
+        if not p.has_grad():
+            return PythonObject(None)
+        return PythonObject(alloc=PyTensor(p.grad_tensor()))
+
+    @staticmethod
+    def formula_address(py_self: PythonObject) raises -> PythonObject:
+        ref t = py_self.downcast_value_ptr[Self]()[].param._value
+        _check_formula_tensor(t)
+        return PythonObject(Int(UnsafePointer(to=t)))
 
     @staticmethod
     def has_grad(py_self: PythonObject) raises -> PythonObject:
@@ -604,6 +641,14 @@ struct PyTensor(Movable, Writable):
     var wide: Optional[Tensor[DType.int64]]
     var mask: Optional[Tensor[DType.bool]]
     var is_int: Bool
+
+    @staticmethod
+    def formula_address(py_self: PythonObject) raises -> PythonObject:
+        ref s = py_self.downcast_value_ptr[Self]()[]
+        if s.is_int:
+            raise Error("ember.compile requires float32 tensors")
+        _check_formula_tensor(s.f)
+        return PythonObject(Int(UnsafePointer(to=s.f)))
 
     def __init__(out self, var x: Tensor[DType.float32]) raises:
         self.f = x^

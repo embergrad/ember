@@ -8,6 +8,7 @@ on the host.
 
     mojo build -I . benchmarks/fused/adam.mojo -o adam && ./adam
     ./adam 1048576          # one size
+    ./adam --check          # deterministic states for adam_compile.py
 
 Each row is the best of 8 rounds of about 20 ms after 0.5 s of steps that do
 not count, measured twice in turn, and the largest difference between the two
@@ -185,10 +186,32 @@ def run(n: Int, device: Device) raises:
     )
 
 
+def check(device: Device) raises:
+    """Emit every FP32 lane for comparison after three bias corrections."""
+    var p = Tensor[F32]([257])
+    var g = Tensor[F32]([257])
+    for i in range(257):
+        p.store(i, Float32(i - 128) / 128)
+        g.store(i, Float32(i % 31 - 15) / 256)
+    var written = Written(p, g, device)
+    for _ in range(3):
+        written.step()
+    var params = written.p.cpu()
+    var m = written.m.cpu()
+    var v = written.v.cpu()
+    for i in range(257):
+        print(device, params.load(i), m.load(i), v.load(i))
+
+
 def main() raises:
     var sizes: List[Int] = [65536, 1048576, 16777216]
     var args = argv()
     if len(args) > 1:
+        if args[1] == "--check":
+            check(Device.cpu())
+            if gpu_count() > 0:
+                check(Device.gpu())
+            return
         sizes = [Int(args[1])]
     print(
         "| Device | Elements | Adam.step(), µs | Formula, µs | Ratio |"

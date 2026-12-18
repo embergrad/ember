@@ -1133,6 +1133,17 @@ class Parameter:
         """A copy of the gradient, or None if there is none."""
         return self._p.grad()
 
+    def grad_tensor(self) -> Tensor | None:
+        """Return a writable float32 view of the current gradient, or None.
+
+        The view stays on the parameter's device and owns a reference to the
+        buffer. Later backward passes can reuse that buffer. Check this method
+        again after zero_grad() to see whether a new gradient exists. Use
+        `grad` for a NumPy snapshot.
+        """
+        grad = self._p.grad_tensor()
+        return None if grad is None else Tensor(grad)
+
     @property
     def requires_grad(self) -> bool:
         """Whether a new tape tracks this parameter."""

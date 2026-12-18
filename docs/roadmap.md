@@ -248,9 +248,15 @@ verify an installation and publish measurements.
 
 ### 0.5.1 — Formula engine
 
-Expose multi-output Mojo `map` through Python's `ember.compile`. Fuse updates
-to parameters and optimizer state in one pass. Compare both APIs on the same
-inputs and measure user-defined updates against built-in optimizers.
+Use [tuple formulas](getting-started/python.md#update-a-parameter-and-its-state-together)
+to update parameters and optimizer state in one pass.
+
+- Expose two to four results through Python's `ember.compile`, matching
+  [Mojo `map` and `map_`](guide/tensors.md#a-formula-with-several-results).
+- Keep float32 parameters, gradients and optimizer state on the same device.
+  Check buffer lifetimes, alias rejection and replay with fresh gradients.
+- Compare both APIs on identical inputs and measure user-defined updates
+  against built-in optimizers after first-call compilation.
 
 ### 0.5.2 — Optimizer infrastructure
 
@@ -397,17 +403,16 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
   thread over all of K. 1024 x 1024 x 1024 of equal elements is off by 1.1e-5, 3 times
   cuBLAS's error. Smaller products with a long K run in
   [slices](performance/gpu-matmul.md#ordered-slices).
-- A formula with one result takes at most eight values. A formula with two to four results
-  takes up to 12 values, in Mojo only. On the tape `map` takes one to
-  three inputs in Mojo, and up to seven
-  arrays and numbers through `ember.compile` in Python.
+- A single-result formula takes up to eight values in Mojo and seven in Python.
+  A formula with two to four results takes up to 12 values in either language.
+  Only single-result formulas work on a tape, with up to three Mojo inputs
+  or seven Python inputs.
 - Starting a parallel region from Python can add overhead. For CPU training, see [the Python guide](getting-started/python.md) for when to use `ember.run`.
 
 - In a captured step, the scalars of a formula keep the values of the capture. An optimizer
   that a user writes as a formula cannot change a scalar from step to step there.
-- A formula of `ember.compile` has one output, does not broadcast and contains no
+- A formula of `ember.compile` does not broadcast and contains no
   reduction. The first call compiles and caches the formula.
-- A formula computes the gradient for a parameter into a new tensor and copies it into
-  the parameter's buffer. That is one pass more than for another value. The layers write
-  theirs in place.
+- Compiled formulas can write gradients directly into parameter buffers.
+  With seven arguments, accumulating an existing gradient needs another pass.
 - CPU parallelism depends on input size and the runtime thread. See [running a CPU training loop](getting-started/python.md).

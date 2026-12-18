@@ -76,8 +76,8 @@ for measurements, supported settings and instructions for testing another card.
 
 - `Tensor[dtype]`: an N-D tensor with broadcasting, strided views and axis reductions. NumPy arrays come in through `ember.interop`: `from_numpy` copies, `numpy_view`
   does not.
-- `map`: a formula over the elements of up to eight tensors and scalars, compiled into one
-  loop or one GPU kernel, with no temporary tensors.
+- `map` compiles an elementwise formula into one loop or one GPU kernel.
+  A single result takes up to eight inputs, two to four results up to twelve.
 - `matmul` with `torch.matmul` semantics (1-D, 2-D, batched, broadcasting).
   `matmul_nt` and `matmul_tn` compute `a @ b.T` and `a.T @ b` without materializing
   the transpose.
@@ -88,8 +88,9 @@ for measurements, supported settings and instructions for testing another card.
   cross-entropy losses. `optim.SGD` and `optim.Adam`
   update the parameters from their gradients.
 - Python bindings for training on NumPy arrays (`pip install ember-mojo`).
-- `ember.compile` in Python: a function of NumPy operations becomes one loop or one GPU
-  kernel, with its derivative, on arrays and on the tape.
+- `ember.compile` in Python compiles a NumPy formula and derives its gradient
+  for the tape. The unreleased 0.5.1 API also supports [fused parameter
+  and state updates](docs/getting-started/python.md#update-a-parameter-and-its-state-together).
 
 ```mojo
 from ember import Tensor, matmul

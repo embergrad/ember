@@ -283,8 +283,8 @@ tape.backward(loss)
 - A formula can contain `+ - * / **`, comparisons, `&`, `|` and `~` between
   conditions, `abs`, NumPy's `exp`, `log`, `log1p`, `log2`, `log10`, `sqrt`, `tanh`,
   `maximum`, `minimum`, `where`, `clip`, `square` and `sign`, and `ember.relu`,
-  `ember.sigmoid` and `ember.tanh`. It returns one expression of its arguments.
-- Arguments are arrays or Values of one shape (there is no broadcasting) and numbers,
+  `ember.sigmoid` and `ember.tanh`. Return one expression to use the formula on a tape.
+- A single-result formula takes arrays or Values of one shape and numbers,
   at most seven together. A number, such as `delta` above, is a value of the loop: it can
   change at every call. A string, a bool or `None` selects a formula: each value compiles
   its own.
@@ -307,6 +307,61 @@ tape's address, and it launches through the same GPU context. Thus a
 [captured step](#capturing-the-step) records a compiled formula as any other operation.
 
 Both modules are built from the same Mojo sources. The cache key contains a hash of them.
+
+### Update a parameter and its state together
+
+This section requires the unreleased 0.5.1 Python API.
+
+Return a tuple of two to four expressions to compute all the results in one
+pass. Each element sees the original values of every input. For example,
+momentum updates the velocity and uses the new velocity to update the weight.
+
+```python
+import numpy as np
+import ember
+
+@ember.compile
+def momentum(weight, velocity, gradient, lr):
+    v = 0.9 * velocity + gradient
+    return weight - lr * v, v
+
+device = "cpu"  # or "gpu"
+p = ember.nn.Parameter(np.array([1.0, 2.0], dtype=np.float32), device=device)
+velocity = ember.Tensor.zeros(p.shape, device=device)
+tape = ember.autograd.Tape()
+w = tape.param(p)
+tape.backward((w * w).sum())
+g = p.grad_tensor()
+if g is not None:
+    momentum(p, velocity, g, 0.1, out=(p, velocity))
+
+np.testing.assert_allclose(p.numpy(), [0.8, 1.6])
+np.testing.assert_allclose(velocity.numpy(), [2.0, 4.0])
+```
+
+`p.grad_tensor()` returns a writable float32 view on the same device, even
+after mixed-precision training. It returns `None` if no gradient is present.
+The view keeps the memory alive, but the next backward pass can overwrite
+or accumulate into it. Clear gradients between steps with the optimizer's
+`zero_grad()` and obtain a fresh view after backward. Use `p.grad` for a NumPy
+snapshot.
+
+- Pass up to 12 inputs including numbers. All tensor inputs must have the
+  same shape. Tuple formulas have no backward rule. Run updates after
+  backward, outside the tape.
+- For resident data, use contiguous float32 `Tensor` or `Parameter` objects
+  on one device. Pass the first tensor arguments in order as `out=`, one per
+  result. Output buffers must be disjoint from one another and from the
+  remaining inputs. The call returns the supplied tuple.
+- With NumPy inputs, omit `out=` for fresh float32 arrays or supply a tuple
+  of writable, contiguous float32 arrays. Keep NumPy and resident inputs in
+  separate calls. Neither form broadcasts arrays.
+- Before [GPU capture](#capturing-the-step), warm up the formula on scratch
+  buffers. Replays use the same storage and scalar learning rate. Recapture
+  after changing a scalar or replacing any of the buffers.
+
+See the [Mojo version](../guide/tensors.md#a-formula-with-several-results)
+for the equivalent `map_` update.
 
 ## The first import compiles the kernel
 

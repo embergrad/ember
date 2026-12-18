@@ -152,6 +152,10 @@ h = gelu(tape.input(x))         # on a Value: one operation on the tape, CPU or 
 
 The first call compiles the formula. Later runs reuse the cached result.
 
+The unreleased 0.5.1 API also accepts a tuple of two to four expressions
+outside the tape. Use `out=(weight, velocity)` to update a parameter and its
+state in one pass, reading the gradient on the same device with `weight.grad_tensor()`.
+
 ## How it works
 
 The package contains the Mojo source of Ember. The first `import ember` compiles it for the CPU

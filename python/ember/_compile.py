@@ -33,6 +33,7 @@ __all__ = ["compile"]
 # `map` takes eight values. The loop on arrays spends one on the output, and
 # the backward formula one on the gradient.
 MAX_ARGUMENTS = 7
+MAX_MULTI_ARGUMENTS = 12
 
 # --------------------------------------------------------------------------- #
 # The expression
@@ -541,7 +542,11 @@ def _body(root: tuple) -> list[str]:
         lines.append(f"    var {name} = {text}")
         return name
 
-    result = emit(root)
+    if root[0] == "tuple":
+        # All results share this expression table, including their intermediates.
+        result = "(" + ", ".join(emit(r) for r in root[1:]) + ")"
+    else:
+        result = emit(root)
     lines.append(f"    return {result}")
     return lines
 
@@ -679,8 +684,96 @@ def _one_pass(
     return lines
 
 
+def _multi_source(root: tuple, tensors: int, scalars: int) -> str:
+    """Use the native map adapters for a tuple, without a backward function."""
+    outputs = len(root) - 1
+    inputs = tensors + scalars
+    adapter = f"_new{inputs}to{outputs}"
+    xs = [f"x{i}" for i in range(tensors)]
+    ss = [f"s{i}" for i in range(scalars)]
+    params = xs + ss
+    typed = ", ".join(f"{p}: SIMD[F32, w]" for p in params)
+    returns = ", ".join(["SIMD[F32, w]"] * outputs)
+    load_s = [f"    var {s} = Float64(py=scalars[{i}])" for i, s in enumerate(ss)]
+    # As in map, the adapter ignores the result slots. Mask them as constants
+    # to avoid reading the uninitialized destination arrays.
+    mask = (1 << outputs) - 1 | (((1 << scalars) - 1) << (outputs + tensors))
+    out = [
+        _HEADER,
+        "from std.sys import size_of",
+        "from ember.tensor._gpu import _CONTEXTS",
+        "from ember.ops.map import (",
+        f"    MAP_SLOTS, _add_output, _add_slot, _first_output, _run_outputs, {adapter}, map_,",
+        ")",
+        "",
+        "@always_inline",
+        f"def _f[w: Int]({typed}) -> Tuple[{returns}]:",
+        "    comptime T = SIMD[F32, w]",
+        *_body(root),
+        "",
+        "def eager(",
+        "    arrays: PythonObject, scalars: PythonObject, dst: PythonObject",
+        ") raises -> PythonObject:",
+        *[f"    var o{i} = numpy_view[F32](dst[{i}])" for i in range(outputs)],
+        *[f"    var {x} = numpy_view[F32](arrays[{i}])" for i, x in enumerate(xs)],
+        *load_s,
+        '    var addresses = _first_output("map", o0)',
+        "    var constants = SIMD[F32, MAP_SLOTS](0)",
+        *[
+            f'    _add_output("map", o0, {i}, o{i}, addresses)'
+            for i in range(1, outputs)
+        ],
+        *[
+            f'    _add_slot("map", o0, {outputs + i}, {p}, addresses, constants)'
+            for i, p in enumerate(params)
+        ],
+        f"    _run_outputs[{inputs + outputs}, {outputs}, {mask}, {adapter}[F32, _f, ...]](",
+        "        o0, addresses, constants",
+        "    )",
+        "    return dst",
+        "",
+        "",
+    ]
+    functions = ["eager"]
+    if tensors >= outputs:
+        functions.append("update")
+        out += [
+            "def update(addresses: PythonObject, scalars: PythonObject, context: PythonObject) raises -> PythonObject:",
+            "    var expected = Int(py=context)",
+            "    if expected != 0 and expected != Int(_CONTEXTS.get_or_create_ptr()):",
+            '        raise Error("ember.compile: the GPU context is not shared with Ember")',
+            *[
+                f"    ref {x} = MutPointer[Tensor[F32], MutAnyOrigin]("
+                f"unsafe_from_address=Int(py=addresses[{i}]))[]"
+                for i, x in enumerate(xs)
+            ],
+            *load_s,
+        ]
+        if tensors > outputs:
+            # map_ checks the outputs against one another. Check any remaining
+            # input views against those outputs before writing or marking them.
+            out += [
+                "    var size = x0.size * size_of[F32]()",
+                *[
+                    f"    if abs(Int(x{i}._gpu_ptr()) - Int(x{j}._gpu_ptr())) < size:\n"
+                    '        raise Error("ember.compile: output overlaps another input")'
+                    for i in range(outputs)
+                    for j in range(outputs, tensors)
+                ],
+            ]
+        out += [
+            f"    map_[_f]({', '.join(params)})",
+            "    return addresses",
+            "",
+            "",
+        ]
+    return _export(out, functions)
+
+
 def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
     """The Mojo module of a formula, with `@NAME@` for the module's name."""
+    if root[0] == "tuple":
+        return _multi_source(root, tensors, scalars)
     xs = [f"x{i}" for i in range(tensors)]
     ss = [f"s{j}" for j in range(scalars)]
     params = xs + ss
@@ -879,6 +972,10 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
             "",
             "",
         ]
+    return _export(out, functions)
+
+
+def _export(out: list[str], functions: list[str]) -> str:
     out += [
         "@export",
         'def PyInit_@NAME@() abi("C") -> PythonObject:',
@@ -1037,13 +1134,12 @@ class CompiledFunction:
             bound.apply_defaults()
             values = list(bound.arguments.values())
         kinds = []
+        has_tensor = False
         for v in values:
             if isinstance(v, _api.Tensor):
-                raise TypeError(
-                    "an ember.Tensor runs on a tape: pass tape.input(tensor) to"
-                    " the compiled function, or tensor.numpy() for an array"
-                )
-            if isinstance(v, (_api.Value, _api.Parameter)):
+                has_tensor = True
+                kinds.append("x")
+            elif isinstance(v, (_api.Value, _api.Parameter)):
                 kinds.append("x")
             elif isinstance(v, (bool, np.bool_, str, type(None))):
                 kinds.append(_Static(v))
@@ -1062,7 +1158,7 @@ class CompiledFunction:
                         f" {self.name}"
                     ) from None
                 kinds.append(_Static(v))
-        return values, tuple(kinds)
+        return values, tuple(kinds), has_tensor
 
     def _trace(self, kinds: tuple):
         """The expression of the function for arguments of these kinds, and
@@ -1084,18 +1180,29 @@ class CompiledFunction:
             raise TypeError(
                 f"ember.compile: {self.name} needs at least one array or Value"
             )
-        if tensors + scalars > MAX_ARGUMENTS:
+        result = self._fn(*symbols)
+        limit = MAX_MULTI_ARGUMENTS if isinstance(result, tuple) else MAX_ARGUMENTS
+        if tensors + scalars > limit:
             raise TypeError(
                 f"ember.compile: {self.name} takes {tensors + scalars} arrays and"
-                f" numbers; a formula takes at most {MAX_ARGUMENTS}"
+                f" numbers; a formula takes at most {limit}"
             )
-        result = self._fn(*symbols)
-        if not isinstance(result, _Sym):
+        if isinstance(result, tuple):
+            if not 2 <= len(result) <= 4 or not all(
+                isinstance(r, _Sym) for r in result
+            ):
+                raise TypeError(
+                    "ember.compile: return a tuple of 2 to 4 formula expressions"
+                )
+            root = ("tuple", *(_num(r.n) for r in result))
+        elif isinstance(result, _Sym):
+            root = _num(result.n)
+        else:
             raise TypeError(
                 f"ember.compile: {self.name} must return one formula of its"
                 f" arguments, not a {type(result).__name__}"
             )
-        trace = (_num(result.n), tensors, scalars)
+        trace = (root, tensors, scalars)
         self._traces[kinds] = trace
         return trace
 
@@ -1108,22 +1215,111 @@ class CompiledFunction:
 
     def source(self, *args, **kwargs) -> str:
         """The Mojo module that these arguments compile to, as text."""
-        _, kinds = self._bind(args, kwargs)
+        _, kinds, has_tensor = self._bind(args, kwargs)
         root, tensors, scalars = self._trace(kinds)
+        if has_tensor and root[0] != "tuple":
+            raise TypeError("pass tape.input(tensor) for a single-output formula")
         return _source(root, tensors, scalars, False).replace("@NAME@", "formula")
 
     # -- calling ------------------------------------------------------------
+
+    def _multi(self, kinds, tensors, scalars, out, count):
+        from . import _api, _ext
+
+        if any(isinstance(v, _api.Value) for v in tensors):
+            raise TypeError("ember.compile: tuple formulas do not support tape Values")
+        if out is not None and (not isinstance(out, tuple) or len(out) != count):
+            raise ValueError(f"ember.compile: out must be a tuple of {count} outputs")
+        resident = (_api.Tensor, _api.Parameter)
+        if any(isinstance(v, resident) for v in tensors):
+            if not all(isinstance(v, resident) for v in tensors):
+                raise TypeError("ember.compile: cannot mix resident tensors and arrays")
+            if (
+                out is None
+                or len(tensors) < count
+                or any(v is not tensors[i] for i, v in enumerate(out))
+            ):
+                raise ValueError(
+                    f"ember.compile: out must be the first {count} Tensor or Parameter inputs"
+                )
+            if len({id(v) for v in out}) != count:
+                raise ValueError("ember.compile: outputs must not overlap")
+            shape, device = tensors[0].shape, tensors[0].device
+            for v in tensors:
+                if v.dtype != "float32":
+                    raise TypeError(
+                        "ember.compile: resident tensors must have dtype float32"
+                    )
+                if v.shape != shape or v.device != device:
+                    raise ValueError(
+                        "ember.compile: tensors must share shape and device"
+                    )
+            if not math.prod(shape):
+                return out
+            module = self._module(kinds, False)
+            context = 0 if device == "cpu" else _ext._formula_context()
+            # Keep each native owner alive through the synchronous dispatch.
+            # GPU graph retention is handled by the same Tensor path as map_.
+            owners = [v._p if isinstance(v, _api.Parameter) else v._t for v in tensors]
+            if any(type(o) not in (_ext.Parameter, _ext.Tensor) for o in owners):
+                raise TypeError("ember.compile: invalid native tensor owner")
+            addresses = tuple(owner._formula_address() for owner in owners)
+            module.update(addresses, scalars, context)
+            return out
+
+        arrays = tuple(
+            np.require(v, dtype=np.float32, requirements=["C", "A"]) for v in tensors
+        )
+        shape = arrays[0].shape
+        if any(a.shape != shape for a in arrays):
+            raise ValueError("ember.compile: arrays must share one shape")
+        if out is None:
+            out = tuple(np.empty(shape, dtype=np.float32) for _ in range(count))
+        else:
+            for i, dst in enumerate(out):
+                if not (
+                    isinstance(dst, np.ndarray)
+                    and dst.dtype == np.float32
+                    and dst.shape == shape
+                    and dst.flags.c_contiguous
+                    and dst.flags.aligned
+                    and dst.flags.writeable
+                ):
+                    raise ValueError(
+                        f"ember.compile: out must contain writeable C-contiguous "
+                        f"float32 arrays of shape {shape}"
+                    )
+                if any(
+                    dst is prior or np.shares_memory(dst, prior) for prior in out[:i]
+                ):
+                    raise ValueError("ember.compile: outputs must not overlap")
+                if any(
+                    np.shares_memory(dst, a) and dst.ctypes.data != a.ctypes.data
+                    for a in arrays
+                ):
+                    raise ValueError("ember.compile: partial input/output overlap")
+        if arrays[0].size:
+            self._module(kinds, False).eager(arrays, scalars, out)
+        return out
 
     def __call__(self, *args, **kwargs):
         from . import _api
 
         out = kwargs.pop("out", None) if self._takes_out else None
-        values, kinds = self._bind(args, kwargs)
+        values, kinds, has_tensor = self._bind(args, kwargs)
         tensors = [v for v, k in zip(values, kinds) if k == "x"]
         scalars = tuple(float(v) for v, k in zip(values, kinds) if k == "s")
         if not tensors:
             raise TypeError(
                 f"ember.compile: {self.name} needs at least one array or Value"
+            )
+        root, _, _ = self._traces.get(kinds) or self._trace(kinds)
+        if root[0] == "tuple":
+            return self._multi(kinds, tensors, scalars, out, len(root) - 1)
+        if has_tensor:
+            raise TypeError(
+                "an ember.Tensor runs on a tape: pass tape.input(tensor) to"
+                " the compiled function, or tensor.numpy() for an array"
             )
         tape = next((v._tape for v in tensors if isinstance(v, _api.Value)), None)
         if tape is None and any(isinstance(v, _api.Parameter) for v in tensors):
@@ -1194,10 +1390,9 @@ def compile(fn=None, *, name: str | None = None):
     The function may use `+ - * / **`, comparisons, `&`, `|` and `~` between
     conditions, NumPy's `exp`, `log`, `log1p`, `sqrt`, `tanh`, `abs`,
     `maximum`, `minimum`, `where`, `clip`, `square` and `sign`, and
-    `ember.relu`, `ember.sigmoid` and `ember.tanh`. It must return one
-    expression of its arguments.
+    `ember.relu`, `ember.sigmoid` and `ember.tanh`.
 
-    Arguments are arrays or Values of one shape (there is no broadcasting)
+    For one result, arguments are arrays or Values of one shape (no broadcasting)
     and numbers, at most seven together. A number may change between calls
     without a new compilation. The derivative comes from the expression: no
     backward function is needed.
@@ -1205,6 +1400,19 @@ def compile(fn=None, *, name: str | None = None):
     On arrays the result is a new float32 array, or the array passed as
     `out=`, which may be one of the inputs. A new array of 64 MB costs more
     than the formula: its pages are mapped at the first write.
+
+    A tuple of two to four expressions shares intermediate computations and
+    supports up to twelve arrays and numbers together. On NumPy arrays the
+    result is a tuple of float32 arrays, optionally supplied with `out=`.
+    For a resident update, pass contiguous float32 Tensors or Parameters on
+    one device and supply the first result-count tensor arguments as `out=`.
+    Tuple formulas do not record gradients on a tape.
+
+        >>> @ember.compile
+        ... def momentum(p, velocity, grad, lr):
+        ...     v = 0.9 * velocity + grad
+        ...     return p - lr * v, v
+        >>> momentum(p, v, p.grad_tensor(), 0.01, out=(p, v))
 
     The function runs once, with placeholders instead of data. Python `if`
     cannot branch on the values (use `np.where`), and a variable from outside

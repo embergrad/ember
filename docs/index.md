@@ -16,8 +16,8 @@ Explore the [benchmark results](performance/results.md) or
 
 - **`Tensor[dtype]`**: an N-dimensional row-major tensor on the CPU or on a GPU, with
   elementwise arithmetic, transposes, reshapes, 2D views and a copy from NumPy.
-- **`map`**: a formula over the elements of up to eight tensors and scalars, compiled into
-  one loop or one GPU kernel.
+- **`map`** compiles an elementwise formula into one loop or one GPU kernel.
+  A single result takes up to eight inputs, two to four results up to twelve.
 - **`matmul`**: matrix products with the semantics of `torch.matmul`, including
   batches and broadcasting.
 - **`matmul_nt`** and **`matmul_tn`** compute `a @ b.T` and `a.T @ b`
@@ -36,6 +36,7 @@ Explore the [benchmark results](performance/results.md) or
   and a tape can compute a step in bfloat16.
 - **Python**: `pip install ember-mojo` provides training on NumPy arrays.
   `ember.compile` turns a Python function into one loop or one GPU kernel.
+  The unreleased 0.5.1 API adds [tuple formulas for parameter updates](getting-started/python.md#update-a-parameter-and-its-state-together).
   Python modules keep float32 master weights. Move them before optimizer
   construction and recapture training graphs after restoring a checkpoint.
 

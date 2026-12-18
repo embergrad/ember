@@ -64,16 +64,26 @@ For `matmul_tn`, the stored matrix is A transposed. The packing of A reads each 
 as a contiguous row of A^T. The A block is small (`mc x kc`), so this costs little. `a.T @ b`
 is the weight gradient of a linear layer, dW = dyᵀ x.
 
-The `_into` forms take `accumulate=True`. Then the first K block also adds to C, so the call
-calculates C += A B. Without it, the first K block overwrites C, and C is never read.
+The `_into` forms take `accumulate=True` to calculate C += A B. Without it, the first K
+block overwrites C, so the caller may leave C uninitialized.
 
 ## Long sums
 
 A float32 sum loses a little at every add. One sum over a long K loses the most when the
-terms are alike: each add then rounds the same way. The micro kernel used to continue from
-the values in C, so the K blocks made one sum over all of K. It now sums each block of `kc`
-from zero and adds the block sum to C, as BLIS and OpenBLAS do. The largest error of a
-product, relative to its largest element:
+terms are alike and successive additions round the same way. The micro kernel sums
+each block of `kc` terms from zero. For up to 32 blocks, it adds these sums directly to C.
+
+The cache model can select different block depths on different CPUs. For example, with
+both inputs filled with 77/256 and K = 65536, adding every block sum directly to C gives
+a relative error of 3.62e-6 at `kc=76` and an exact result at `kc=128`. More than 32 blocks
+now use groups of up to eight. C holds each group's float32 sum. Each worker merges the
+groups into private float64 totals, starting with the original C for `accumulate=True`.
+It rounds the final totals back to float32 once. The products and inner SIMD loop still
+use float32, so rounding within a block or group can still affect the result.
+
+The table below records the earlier comparison of one continuous sum with direct
+addition of block sums, before grouping. Errors are relative to the largest element
+of each reference product.
 
 | Product (float32) | One sum | Block sums | NumPy (OpenBLAS) |
 | ----------------- | ------: | ---------: | ---------------: |
@@ -112,9 +122,10 @@ they are not known, for example on macOS, it uses a 32 KiB 8-way L1d and a 512 K
 
 ## Threads
 
-- Each matmul is one parallel region. The kernel divides C into a grid of blocks, one for
-  each worker. Each worker has its own packing buffers. There is no synchronization during
-  the product.
+- Each matmul is one parallel region. The kernel divides C into a grid of blocks, normally
+  one per worker. Each worker has its own packing buffers. For grouped float32 reductions,
+  large blocks are subdivided on tile boundaries so the extra float64 totals require at most
+  2 MiB per active worker. There is no synchronization during the product.
 - The kernel chooses the shape of the grid. It tries each grid of at most one block for
   each worker and estimates the time of its largest block. The estimate is the area of the
   block (rows x columns of C, in whole `mr` and `nr` panels) plus 160 times its rows plus

@@ -54,7 +54,7 @@ def _matmul_impl[
     B^T ([N, K]). Both are read transposed while packing. With `accumulate`,
     the product is added to C; otherwise C is overwritten.
 
-    C is split into one 2D block per worker. Each worker runs the BLIS loop
+    C is split into 2D blocks, normally one per worker. Workers run the BLIS loop
     nest (pc -> ic -> macro kernel) on its block with private packing buffers,
     so there is one `parallelize` barrier per matmul. A few rows of A / columns
     of B are packed by more than one worker, which is cheap compared to the
@@ -89,6 +89,19 @@ def _matmul_impl[
     var block_m = ((M + mr - 1) // mr + grid_rows - 1) // grid_rows * mr
     var block_n = ((N + nr - 1) // nr + grid_cols - 1) // grid_cols * nr
 
+    # Hundreds of sequential FP32 panel additions can lose even identical
+    # terms. Merge short groups into private FP64 totals, capping scratch
+    # at 2 MiB per active worker even for a serial, very large output.
+    comptime panel_limit = 32
+    comptime group_size = 8
+    comptime scratch_side = 512
+    var wide = dtype == DType.float32 and K > panel_limit * kc
+    if wide and block_m * block_n > scratch_side * scratch_side:
+        block_m = min(block_m, scratch_side // mr * mr)
+        block_n = min(block_n, scratch_side // nr * nr)
+        grid_rows = (M + block_m - 1) // block_m
+        grid_cols = (N + block_n - 1) // block_n
+
     def block(idx: Int) {imm}:
         var i0 = (idx // grid_cols) * block_m
         var j0 = (idx % grid_cols) * block_n
@@ -97,7 +110,27 @@ def _matmul_impl[
         var m = min(M - i0, block_m)
         var n = min(N - j0, block_n)
 
-        var Ac_buffer = unsafe_alloc[Scalar[dtype]](mc * kc, alignment=64)
+        # Reuse the packing allocation. Each FP64 total occupies two FP32
+        # slots after the aligned end of A. The normal path needs no extra space.
+        var capacity = _roundup(mc * kc, 16) if wide else mc * kc
+        var Ac_buffer = unsafe_alloc[Scalar[dtype]](
+            capacity + (2 * m * n if wide else 0), alignment=64
+        )
+        var totals = Ac_buffer.unsafe_offset(
+            capacity if wide else 0
+        ).unsafe_bitcast[Float64]()
+        var stride = C.layout.strides[0]
+        comptime if accumulate:
+            if wide:
+                for i in range(m):
+                    for j in range(n):
+                        totals.unsafe_store(
+                            i * n + j,
+                            Float64(
+                                C._data.unsafe_load((i0 + i) * stride + j0 + j)
+                            ),
+                        )
+        var group = 0
         var Bc_buffer = unsafe_alloc[Scalar[dtype]](
             kc * _roundup(n, nr), alignment=64
         )
@@ -122,14 +155,36 @@ def _matmul_impl[
                         Ac_buffer, A._unsafe_slice(ic, pc, mcur, k)
                     )
                 var Cc = C._unsafe_slice(ic, j0, mcur, n)
-                # The first K-block overwrites C, unless the caller asked to
-                # add to it; later K-blocks always add.
-                _macro_kernel[mr, nr](Cc, Ac, Bc, accumulate or pc != 0)
+                # On long reductions C holds only the current group.
+                var add = group != 0 if wide else (accumulate or pc != 0)
+                _macro_kernel[mr, nr](Cc, Ac, Bc, add)
+            if wide:
+                group += 1
+                if group == group_size or pc + k == K:
+                    for i in range(m):
+
+                        def merge[width: Int](j: Int) {imm}:
+                            var pos = (i0 + i) * stride + j0 + j
+                            var total = C._data.unsafe_load[width=width](
+                                pos
+                            ).cast[DType.float64]()
+                            if accumulate or pc >= group_size * kc:
+                                total += totals.unsafe_load[width=width](
+                                    i * n + j
+                                )
+                            if pc + k == K:
+                                C._data.unsafe_store(pos, total.cast[dtype]())
+                            else:
+                                totals.unsafe_store(i * n + j, total)
+
+                        vectorize[simd_width_of[DType.float64]()](n, merge)
+                    group = 0
         Ac_buffer.unsafe_free()
         Bc_buffer.unsafe_free()
 
     if workers == 1:
-        block(0)
+        for idx in range(grid_rows * grid_cols):
+            block(idx)
     else:
         parallelize(block, grid_rows * grid_cols, workers)
 

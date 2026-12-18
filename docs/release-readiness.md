@@ -71,7 +71,23 @@ in `check_long_sums` in `test/mojo/matmul_test.mojo`. The matrix product
 at K = 65,536, accumulated product at K = 20,000 and matrix-vector product
 at K = 100,000 exceeded the 1e-6 tolerance. With `-D EMBER_KC=128` all
 seven checks passed. The block width changes the FP32 summation order.
-The rerun leaves this sensitivity unresolved.
+The published 0.5.0 artifacts retain this sensitivity.
+
+### Post-release CPU regression check
+
+The CPU kernel now merges groups of eight FP32 panel sums into FP64
+totals for reductions longer than 32 panels. The original tolerances
+are unchanged. Run `cd test && uv run python run.py --filter matmul`
+from the repository root. The suite forces a width of 76 in one test
+regardless of the host cache, compares an accumulated K = 20,003 product
+with a float64 reference, and checks a serial product spanning multiple
+scratch tiles.
+
+On WSL, all 88 CPU matmul checks passed with official Mojo 1.2.0.
+All nine long-sum checks passed at each forced width (76 and 128)
+with both official Mojo and the optional 1.2.0+ember.5 SDK. At width
+76 on official Mojo, relative errors for the three cases above fell
+from 3.62e-6, 3.91e-6 and 4.91e-6 to 0, 0 and 5.40e-8, respectively.
 
 ## Release and performance publication
 

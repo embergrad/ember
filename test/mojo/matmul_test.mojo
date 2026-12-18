@@ -4,6 +4,8 @@ from std.utils.numerics import nan
 from ember import Tensor, matmul, matmul_nt, matmul_into, matmul_nt_into
 from ember.ops import matmul_tn, matmul_tn_into, sum_rows
 from ember.kernels.cpu import gemm
+from ember.kernels.cpu.gemm import _matmul_impl
+from ember.kernels.cpu.tuning import matmul_params
 from ember.interop import from_numpy
 from test.utils.test_results import TensorTestResults
 
@@ -306,7 +308,7 @@ def check_long_sums(mut results: TensorTestResults) raises:
     print("\nTest: long sums in float32")
     # Equal elements round the same way at every add, so one sum over a
     # long K drifts: these products were off by 1.1e-4 and 5e-5, the dot
-    # product by 9e-5. As sums of block sums the products are exact here.
+    # product by 9e-5. Even adding panel totals can drift for some widths.
     var e = Float32(77) / 256
     var square = Float64(e) * Float64(e)
 
@@ -371,6 +373,43 @@ def check_long_sums(mut results: TensorTestResults) raises:
         1e-6,
         "matrix-vector product, 64 x 100000",
     )
+    # Reproduce the 76-wide panel reduction regardless of the host cache.
+    # Vary rows, columns and adjacent products, including a partial K panel.
+    comptime tile = matmul_params[F32]()
+    comptime k = 20003
+    var left = Tensor[F32](7, k)
+    var right = Tensor[F32](k, 3)
+    for q in range(k):
+        for i in range(7):
+            left[i, q] = Float32(76 + i + 2 * (q % 2)) / 256
+        for j in range(3):
+            right[q, j] = Float32(77 + j) / 256
+    var product = _filled([7, 3], 1)
+    _matmul_impl[tile[0], tile[1], accumulate=True, serial=True](
+        product, left, right, tile[0], 76
+    )
+    var error = Float64(0)
+    for i in range(7):
+        for j in range(3):
+            var expected = Float64(1)
+            for q in range(k):
+                expected += Float64(left[i, q]) * Float64(right[q, j])
+            var relative = abs(Float64(product[i, j]) - expected) / expected
+            if not (relative <= 1):
+                relative = 1
+            error = max(error, relative)
+    close(results, error, 1e-6, "accumulated GEMM with KC = 76 and a tail")
+
+    # Cross both scratch-tile boundaries on one worker. A narrow K panel
+    # reaches the long path without requiring a huge matrix product.
+    var wide = _filled([513, 521], 1)
+    _matmul_impl[tile[0], tile[1], accumulate=True, serial=True](
+        wide, _filled([513, 521], e), _filled([521, 521], e), 8 * tile[0], 8
+    )
+    close(
+        results, _worst_error(wide, 521 * square + 1), 1e-6, "tiled long GEMM"
+    )
+
     # Random rows against sums in Float64: one sum over 100,000 rows was
     # off by 5e-6.
     var rows = Tensor[F32]([100000, 10])

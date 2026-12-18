@@ -3,8 +3,8 @@
 This register records development observations through Ember 0.4.5 on Mojo
 1.2.0 (`2016d0cd`) and MAX 26.7.0. GPU observations primarily concern the
 RTX 5060 Ti under WSL 2. Numbers identify findings, including related symptoms
-and constraints. They do not count independent compiler defects. Unless a row
-says otherwise, newer toolchains remain unverified.
+and constraints. They do not count independent compiler defects. For selected
+rechecks, see the [local toolchain investigation](#local-toolchain-investigation).
 
 ## Numerical behavior
 
@@ -139,14 +139,86 @@ See [autograd design](autograd/design.md#how-mojo-affects-the-design) and
 | 58 | `mojo format` rejected valid calls and imports of `where`. | Check compiler acceptance separately from formatting. |
 | 59 | The 1.2 migration changed syntax, pointers, ownership and package paths. | Pin the supported versions and test upgrades separately. |
 
+## Local toolchain investigation
+
+**Development and release baseline.** Use official Mojo 1.2.0 and
+MAX 26.7.0 for development, CI, release builds and published benchmarks.
+No custom compiler or library is required.
+
+**Stable-source experiments.** The [public 1.2.0 tag](https://github.com/modular/modular/tree/527d069ee11a41ac5320af1f9402db0a66b2b868)
+yielded a CPU-only compiler in our build. The [six patches on the fork](https://github.com/nico-byte/modular/tree/0d89f5ee9ba97db9f101825f61e8910805f71a15)
+cover the boolean bitcast diagnostic, GPU fills, graph resets, optional
+math, random state and PTX loads. They do not include an NVIDIA backend.
+To test library changes alone, load the rebuilt standard library and MAX
+Mojo packages with the official compiler in an isolated environment.
+That configuration retains the official compiler's diagnostics.
+
+**Local NVIDIA port.** The experimental `1.2.0+ember.3` build adds
+NVPTX support to those sources with the tag's LLVM revision. It uses
+the CUDA driver and the official MAX 26.7.0 SDK's `libNVPTX.so` and
+`libAsyncRTMojoBindings.so`. The unmodified Ember 0.4.6 wheel compiled
+and ran on the RTX 5060 Ti. The verifier diagnosed invalid boolean
+bitcasts without relaxing width checks. The graph builder, fill, load,
+random-state and math regression tests passed.
+
+**Other revisions are for reference only.** With local build patches,
+both the built-in NVIDIA backend on the October snapshot
+[e6f980e1](https://github.com/modular/modular/tree/e6f980e12a8f9f559245fa17329115f85d038100)
+and the Mojo 1.4 compiler plugin on
+[8d17e033](https://github.com/modular/modular/tree/8d17e033b5870ec6576bbc3ef15152f601c6a96f)
+compiled and ran CUDA kernels on the RTX 5060 Ti. The built-in backend
+used the official SDK's `libNVPTX.so`. These experimental builds differ
+from the official distribution even when base versions match.
+
+**Compatibility warning.** The October and Mojo 1.4 snapshots removed
+`@__parameter` closures and rejected the unmodified Ember 0.4.6 wheel.
+The comparisons used a temporary nine-file migration with explicit
+captures and other API updates, applied to identical local copies for
+each compiler. We did not isolate the minimum changes for each revision.
+The migration is outside the shipped Ember sources.
+
+**Graph replay.** Reset an externally owned buffer through the recording
+context with `rec.enqueue_memset(buffer, value)`. Calling
+`buffer.enqueue_fill(value)` can use its backing context instead.
+The stable port passed three reset replays. A separate programmatic
+dependent launch (PDL) test from October timed out waiting for kernel
+overlap on the official 1.2.0 SDK, the stable port and e6f980e1. All
+three returned the expected value. The overlap check passed with PDL
+enabled on 8d17e033. Ember does not explicitly request PDL.
+
+**Local library experiments.** A MAX patch converts booleans to bytes
+for fills and graph memset nodes. Other experiments fixed the
+scalar PTX load operand and propagated read-only hints. Optional
+`-D EMBER_ACCURATE_MATH=1` improved sampled exp, log and tanh results
+at extra compute cost. Experimental `std.random` snapshots round-tripped
+all 11 host Philox words with Ember's [adapter](#random-state).
+
+**Launches.** Official Mojo can retain a fixed tuple of differently typed
+handles returned by `type_of(ctx.compile_function[kernel]())` helpers
+for one context. A dynamic heterogeneous cache remains open. On the
+plugin build, `nvvm.maxnreg` metadata with `SIMDLength(64)` enforced a
+register limit that `link_options` did not. The limit caused spills.
+Independent aligned loads could issue before their dependent shifts.
+
+**Language and CPU runtime.** The original 1.2 probes accepted an
+inferred capturing callable. A `thin` callback cannot carry captured
+state. The probes also rejected trait objects in lists, pack separators,
+cross-module overloads and a callback width derived from `len(Ts)` where
+the fixed-width control passed. Keep the generated formula overloads.
+Capping CPU workers can move a single task onto the caller.
+
 ## Upstream work
 
-Keep the official distribution as the release baseline. Compare each minimal
-reproducer against the pinned version and a recorded upstream revision. Start
-with numerical behavior, graph replay, boolean fills, PTX hints and register
-metadata. Then investigate scheduling, handle caching, diagnostics and build
-memory. Discuss variadics, closures and trait objects with maintainers before
-changing language semantics.
+Accept a local fix only after reproducing the issue on the pinned SDK,
+adding a standalone regression and checking the affected Ember paths on
+both stock and patched builds. For GPU changes, check device results and
+graph replay where applicable. For performance-sensitive code, compare
+matched warm runs on the same GPU and investigate regressions before
+adoption. Keep the unpatched SDK working without source changes.
+
+Recheck each reproducer against current upstream before submitting a patch. Prioritize
+the boolean fills, verifier diagnostic and PTX loads. Discuss variadics,
+closures and trait objects with maintainers before changing language semantics.
 
 For each experimental patch, record the target, compiler revision, expected
 and actual behavior, a standalone regression, the upstream issue and the

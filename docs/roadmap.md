@@ -1,13 +1,14 @@
 # Roadmap
 
-See the [road to version 1.0](#road-to-10), [OI-20 and Spark](#oi-20-and-spark),
+See the [road to version 1.0](#road-to-10), [development rules](#development-rules),
+[YOLOv1 reproduction](#parallel-work-yolov1-reproduction), [OI-20 and Spark](#oi-20-and-spark),
 [scope](#not-planned) and [known limits](#known-limits).
 
 ## Road to 1.0
 
 Version 1.0 promises three things:
 
-- Five reference models train on CPU and GPU within 5 % of PyTorch`s time, with less
+- Five reference models train on CPU and GPU within 5 % of PyTorch's time, with less
   memory. The targets are the MLP, CNN, ResNet-style network, LSTM and small transformer.
   Check the [measured results](performance/results.md) for each device and version.
 - Invalid shapes, devices and types produce recoverable errors before a write or launch.
@@ -23,17 +24,45 @@ Version 1.0 promises three things:
 | 0.4.5 | Mathematical primitives |
 | 0.4.6 | Numerical correctness |
 | 0.5.0 | Stable training core |
-| 0.6 | Optimizers, losses and schedules |
+| 0.5.1 | Multi-output formulas and fused parameter updates |
+| 0.5.2 | Parameter groups, dynamic learning rates and gradient clipping |
+| 0.5.3 | Optimizers |
+| 0.5.4 | Learning-rate schedulers |
+| 0.5.5 | Losses |
+| 0.5.6 | Activations |
+| 0.5.7 | Training integration and checkpoint verification |
+| 0.6.0 | API review, documentation, full benchmarks and release |
 | 0.7 | Convolutional layers and ResNet |
 | 0.8 | Recurrent layers and LSTM |
 | 0.9 | Transformer language model |
 | 0.10 | Hardware coverage and performance |
 | 1.0 | Public API freeze |
 
-During development and for patch releases, run targeted regression tests
-for the affected operations. Schedule the [full benchmark suite](performance/gpu-playbook.md)
-for minor releases such as 0.5.0. Keep published results tied to the
-release that was measured.
+### Development rules
+
+- Keep the official Mojo 1.2.0 toolchain supported. The custom SDK is optional.
+- Align the Python and Mojo APIs with each other and with PyTorch's naming
+  and behavior. Document differences and test numerical agreement.
+- Preserve existing checkpoints. Test loading earlier saves and resuming
+  training whenever state or serialization changes.
+- During development and for patch releases, run targeted regression tests
+  for affected CPU and GPU paths. Protect RTX 5060 Ti performance with paired
+  measurements against the previous implementation when a hot path changes.
+- Run the [full benchmark suite](performance/gpu-playbook.md) for minor
+  releases. Tie published measurements to the tested release, device,
+  toolchain and PyTorch version.
+- Stream every training run to Spark, including pilots and comparison runs.
+  Use a unique run ID and record configuration, training and validation
+  metrics, throughput and GPU telemetry when applicable.
+
+### Parallel work — YOLOv1 reproduction
+
+Follow the [YOLOv1 reproduction plan](https://github.com/nico-byte/ember/blob/master/experiments/yolo/YOLOV1_PLAN.md)
+alongside the training milestones. Keep the PASCAL VOC protocol and results
+separate from the Open Images detector. Use the experiment to exercise
+momentum SGD, weight decay, scheduling and LeakyReLU as they become available.
+Feed gaps in convolution, pooling and dropout support into 0.7. Reproducing
+the paper's results is independent of the 0.6.0 release.
 
 ### OI-20 and Spark
 
@@ -217,20 +246,53 @@ verify an installation and publish measurements.
 - [ ] Verify the published artifacts and run the minor-release suite on
   the tagged build before publishing new measurements.
 
-### 0.6: optimizers and losses
+### 0.5.1 — Formula engine
 
-An optimizer that a user writes as formulas is as fast as a built-in one.
+Expose multi-output Mojo `map` through Python's `ember.compile`. Fuse updates
+to parameters and optimizer state in one pass. Compare both APIs on the same
+inputs and measure user-defined updates against built-in optimizers.
 
-- Extend multi-output Mojo `map` to Python through `ember.compile`.
-- `SGD` with momentum and weight decay, `AdamW`, `RMSprop`, `Adagrad`.
-- Groups of parameters with their own learning rate, and gradient clipping by norm and
-  by value.
-- Schedules: step, cosine, linear warm-up, one cycle, reduce on plateau, and a function
-  of the user. The learning rate becomes an input of a captured step, which fixes it
-  today.
-- Losses: options for cross-entropy (label smoothing, ignored labels, class weights, no
-  reduction), `NLLLoss`, binary cross-entropy with logits, L1, Huber, KL divergence.
-- Activations: GELU, SiLU, LeakyReLU, ELU, Softplus. Each is a `map` formula.
+### 0.5.2 — Optimizer infrastructure
+
+Support parameter groups with independent learning rates. Let CUDA graphs
+read learning rates from device memory so changes take effect on the next
+replay without recapture. Add gradient clipping by norm and by value.
+
+### 0.5.3 — Optimizers
+
+Add momentum and weight decay to `SGD`. Implement `AdamW`, `RMSprop` and
+`Adagrad`. Compare parameters and optimizer state across successive updates.
+
+### 0.5.4 — Learning-rate schedulers
+
+Implement step, cosine, linear warm-up, one cycle, reduce on plateau and
+user-defined functions. Verify each group's learning rate at schedule
+boundaries in eager execution and CUDA graph replay.
+
+### 0.5.5 — Losses
+
+Extend cross-entropy with label smoothing, ignored labels, class weights
+and an unreduced output. Add `NLLLoss`, binary cross-entropy with logits,
+L1, Huber and KL divergence. Check forward results and gradients.
+
+### 0.5.6 — Activations
+
+Implement GELU, SiLU, LeakyReLU, ELU and Softplus as `map` formulas. Test
+outputs and gradients near branch boundaries and at extreme inputs.
+
+### 0.5.7 — Training integration
+
+Save and restore scheduler state alongside model and optimizer state.
+Compare interrupted and uninterrupted runs across a learning-rate change.
+Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
+training on CPU and GPU, including CUDA graph replay.
+
+### 0.6.0 — Review and release
+
+Review the Python and Mojo APIs, update guides, examples and reference
+documentation, and verify the installed packages. Run the full minor-release
+benchmark suite and investigate regressions. Publish the release and its
+versioned results after verification.
 
 ### 0.7: layers for convolutional networks
 
@@ -248,8 +310,7 @@ An optimizer that a user writes as formulas is as fast as a built-in one.
   `linear`, `add` and `tanh`. A parameter that is used at every time step already gets
   its gradients added up. The layer unrolls the cell over the time steps. The slice and
   the concatenation of 0.4.5 take one step out of the input and join the hidden states.
-- The update of an LSTM cell is one formula with two results, c and h: one kernel with
-  the `map` of 0.6.
+- The LSTM cell update returns c and h in one multi-output `map` kernel.
 - On the GPU, a captured step removes the launch cost of the unrolled steps when the
   sequence length is fixed.
 

@@ -5,8 +5,8 @@ your program imports it from the repository root with `-I .`.
 
 ## Requirements
 
-- **Mojo 1.2.0.** `pyproject.toml` pins this version. Other versions are not tested, and
-  Mojo still changes between releases.
+- **Official Mojo 1.2.0 and MAX 26.7.0.** `pyproject.toml` pins both versions
+  for development and releases. No experimental patches are required.
 - **Linux or macOS.** Mojo does not run directly on Windows. On Windows, use WSL 2 with
   Ubuntu.
 - **[uv](https://docs.astral.sh/uv/)** to install Mojo and the Python packages.

@@ -30,6 +30,10 @@ mode to the best of PyTorch eager, CUDA graphs and three `torch.compile` modes
 (`default`, `reduce-overhead` and `max-autotune`). It records compiler time
 separately and ranks steady training throughput at matched precision.
 
+[Optimizer step comparisons](../docs/performance/optimizer-pairs.md) time SGD
+and Adam steps of two Ember revisions in alternating order and write the runs
+to Spark.
+
 [GPU tuning](../docs/performance/gpu-tuning.md) compares kernel choices on one
 NVIDIA device. Use it to measure a GPU and contribute settings.
 

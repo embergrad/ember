@@ -291,6 +291,17 @@ assertion build stopped in `inferBindParamsResultType` with
 `Failed to specialize generator`. A fixed `Int` callback with a splat
 and a width-dependent SIMD callback without a splat both compiled.
 
+The local `1.2.0+ember.5.dev1` compiler passed this case. The variadic
+signature adds an implicit origin after the SIMD width. The conversion
+thunk previously forwarded the last parameter as the width. The fix
+forwards the parameters selected by the function type matcher.
+
+With explicit input and output counts, a 12-input, 4-output callback
+produced the expected values in every lane at widths 1, 4 and 8. The
+compiler rejected mismatched arity, dtype, width and output count.
+Inferring both counts from `TypeList.splat` alone still failed with a
+diagnostic. Ember retains its overloads for official Mojo 1.2.0.
+
 ## Upstream work
 
 Accept a local fix only after reproducing the issue on the pinned SDK,

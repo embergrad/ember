@@ -50,8 +50,28 @@ original suite gives 3,327 passing checks across 17 test functions.
 
 The strict site build, operation inventory, benchmark registry tests and
 isolated release preview passed. The preview used a synthetic local commit
-for pending changes. Repeat the dry run on the actual clean release branch.
-Published package verification and tagged measurements remain open.
+for pending changes.
+
+## Tagged release evidence
+
+The [0.5.0 release](https://github.com/nico-byte/ember/releases/tag/v0.5.0)
+points to `a0359c25e845762cb239a6fc89aa2e77c9735ef5`. The wheel and source
+distribution each matched byte for byte between GitHub and PyPI. The check
+covered all 100 shared source files and a fresh installation. The
+[RTX 5060 Ti report](performance/results/2026-12-18-nvidia-geforce-rtx-5060-ti-ember-0.5.0-pytorch-2.15.0-cu132/index.md)
+records 39 GPU tests and suite 1.2 coverage across training, fused formulas
+and paired kernels. The optional profile sweep was omitted.
+
+### CPU reproducibility
+
+The first native CI run failed three long FP32 reductions and passed on
+an unchanged rerun. On the tagged sources with stock Mojo 1.2.0, forcing a
+reduction block width of 76 with `-D EMBER_KC=76` reproduced the failures
+in `check_long_sums` in `test/mojo/matmul_test.mojo`. The matrix product
+at K = 65,536, accumulated product at K = 20,000 and matrix-vector product
+at K = 100,000 exceeded the 1e-6 tolerance. With `-D EMBER_KC=128` all
+seven checks passed. The block width changes the FP32 summation order.
+The rerun leaves this sensitivity unresolved.
 
 ## Release and performance publication
 

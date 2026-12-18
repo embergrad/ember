@@ -1,0 +1,258 @@
+{
+  "method": "Matched ELF-embedded NVIDIA machine-code objects by symbol and compared SHA-256 of both .text and full object, no timing instrumentation here. CUPTI dispatch uses a reference check and two groups of four invocations per process.",
+  "binaries": {
+    "previous": "81eb039b1f812a2a5ab61dd442140d4b92276dea53b33456fc3c06d980118044",
+    "baseline": "a02221cc9b8188f9444350e135986d67f018c4309b160d6f6dea4c0f18eb7ff3"
+  },
+  "cubin_count": [
+    603,
+    613
+  ],
+  "matching_cubins": 603,
+  "shapes": {
+    "conv 64 32 14 64 1 1 0 0": {
+      "previous": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "text_sha256": "480ce21ccd93544a0f642173795f18ad2afed0db367d4ebb69edbe4774fde320",
+          "cubin_sha256": "9ce3f828237ca9777fd0f49432b0d46cc97032a68746c6d4db33cf834e935d71"
+        }
+      ],
+      "baseline": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "text_sha256": "480ce21ccd93544a0f642173795f18ad2afed0db367d4ebb69edbe4774fde320",
+          "cubin_sha256": "9ce3f828237ca9777fd0f49432b0d46cc97032a68746c6d4db33cf834e935d71"
+        }
+      ],
+      "sequences": [
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26"
+        ],
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_fa1c89ada857bf26"
+        ]
+      ]
+    },
+    "conv 64 32 14 64 1 1 0 2": {
+      "previous": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "text_sha256": "5dac61e46694daab80bcccf685f02b05a332d5a3d83f3a796c2bedb81fa2029c",
+          "cubin_sha256": "3c145d5ca19b01c5080f414d8cb6e377de8c9de6f7864433e61133081d523dd7"
+        },
+        {
+          "name": "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "text_sha256": "05ba52e2742a5f8d056ed556ecf04fe2138492d224d26467d70eb5eb5b87e3b2",
+          "cubin_sha256": "4d3b7465fb698833e10d012c5f9b735b44dd1f7cba769bb0dc8c5f7113bc4b63"
+        }
+      ],
+      "baseline": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "text_sha256": "5dac61e46694daab80bcccf685f02b05a332d5a3d83f3a796c2bedb81fa2029c",
+          "cubin_sha256": "3c145d5ca19b01c5080f414d8cb6e377de8c9de6f7864433e61133081d523dd7"
+        },
+        {
+          "name": "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "text_sha256": "05ba52e2742a5f8d056ed556ecf04fe2138492d224d26467d70eb5eb5b87e3b2",
+          "cubin_sha256": "4d3b7465fb698833e10d012c5f9b735b44dd1f7cba769bb0dc8c5f7113bc4b63"
+        }
+      ],
+      "sequences": [
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355"
+        ],
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_1fd9af27554bcb54",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355"
+        ]
+      ]
+    },
+    "conv 64 32 14 64 3 2 1 2": {
+      "previous": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "text_sha256": "553cf0d5be20f1a2881e3274e8982ef5b33f524b1227ff3bceb2f993b7c00c44",
+          "cubin_sha256": "053834c46312caae2a2f5b8c318a37874b825e0a286831d7d665d79355f674de"
+        },
+        {
+          "name": "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "text_sha256": "05ba52e2742a5f8d056ed556ecf04fe2138492d224d26467d70eb5eb5b87e3b2",
+          "cubin_sha256": "4d3b7465fb698833e10d012c5f9b735b44dd1f7cba769bb0dc8c5f7113bc4b63"
+        }
+      ],
+      "baseline": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "text_sha256": "553cf0d5be20f1a2881e3274e8982ef5b33f524b1227ff3bceb2f993b7c00c44",
+          "cubin_sha256": "053834c46312caae2a2f5b8c318a37874b825e0a286831d7d665d79355f674de"
+        },
+        {
+          "name": "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "text_sha256": "05ba52e2742a5f8d056ed556ecf04fe2138492d224d26467d70eb5eb5b87e3b2",
+          "cubin_sha256": "4d3b7465fb698833e10d012c5f9b735b44dd1f7cba769bb0dc8c5f7113bc4b63"
+        }
+      ],
+      "sequences": [
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355"
+        ],
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_dff45984d11a7dc2",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355"
+        ]
+      ]
+    },
+    "conv 8 9 11 17 5 1 1 2": {
+      "previous": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "text_sha256": "65f8e2f73b49c336703eeff1e1bef4dd301eeeff6f29fb44161cc2150a5f39a9",
+          "cubin_sha256": "42cafa4f74a6d53845612cd8c8a46b8a7863abbab8b72629266b725fb6925edd"
+        },
+        {
+          "name": "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "text_sha256": "05ba52e2742a5f8d056ed556ecf04fe2138492d224d26467d70eb5eb5b87e3b2",
+          "cubin_sha256": "4d3b7465fb698833e10d012c5f9b735b44dd1f7cba769bb0dc8c5f7113bc4b63"
+        }
+      ],
+      "baseline": [
+        {
+          "name": "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "text_sha256": "65f8e2f73b49c336703eeff1e1bef4dd301eeeff6f29fb44161cc2150a5f39a9",
+          "cubin_sha256": "42cafa4f74a6d53845612cd8c8a46b8a7863abbab8b72629266b725fb6925edd"
+        },
+        {
+          "name": "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "text_sha256": "05ba52e2742a5f8d056ed556ecf04fe2138492d224d26467d70eb5eb5b87e3b2",
+          "cubin_sha256": "4d3b7465fb698833e10d012c5f9b735b44dd1f7cba769bb0dc8c5f7113bc4b63"
+        }
+      ],
+      "sequences": [
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355"
+        ],
+        [
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355",
+          "ember_kernels_gpu_conv_tensor6A6A6A6A6A6A_9ae44235124e56bb",
+          "ember_kernels_gpu_gemm__add_6A6A6A6A6A6A6A6A_4e8e6ee9e0055355"
+        ]
+      ]
+    }
+  }
+}

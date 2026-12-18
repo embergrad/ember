@@ -7,6 +7,7 @@ memory. Each report covers one machine. [GPU profiles](gpu-tuning.md) describe k
 
 | GPU | Started (UTC) | Ember | PyTorch | Coverage |
 | --- | --- | --- | --- | --- |
+| [GeForce RTX 5060 Ti, 16 GB](results/2026-12-18-nvidia-geforce-rtx-5060-ti-ember-0.5.0-pytorch-2.15.0-cu132/index.md) | 2026-12-18 | 0.5.0 | 2.15.0+cu132 | 84 of 84 cases, 3 epochs |
 | [GeForce RTX 5060 Ti, 16 GB](results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.1-pytorch-2.15.0-cu132-10-epochs/index.md) | 2026-12-14 | 0.4.1 | 2.15.0+cu132 | 84 of 84 cases, 10 epochs |
 | [GeForce RTX 5060 Ti, 16 GB](results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.0-pytorch-2.15.0-cu132/index.md) | 2026-12-14 | 0.4.0 | 2.15.0+cu132 | 84 of 84 cases |
 | [A100-SXM4-80GB](results/2026-12-14-nvidia-a100-sxm4-80gb-ember-0.3.9-pytorch-2.15.0-cu132/index.md) | 2026-12-14 | 0.3.9 | 2.15.0+cu132 | 84 of 84 cases |
@@ -18,7 +19,7 @@ includes CPU work, so these results cannot isolate the effect of GPU hardware.
 
 ### Reading a comparison
 
-The RTX 5060 Ti report for 0.4.1 uses ten epochs per mode. Earlier reports
+The RTX 5060 Ti report for 0.4.1 uses ten epochs per mode. The other reports
 use three. Compare the [two timing windows](results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.1-pytorch-2.15.0-cu132-10-epochs/index.md#what-changes-after-epoch-three)
 within one run to see how the longer interval affects CNN throughput and accuracy.
 
@@ -28,6 +29,7 @@ It predates the suite version field. Check the original epoch records locally
 without modifying the report.
 
 ```bash
+make benchmark-verify RESULTS=docs/performance/results/2026-12-18-nvidia-geforce-rtx-5060-ti-ember-0.5.0-pytorch-2.15.0-cu132
 make benchmark-verify EPOCHS=10 RESULTS=docs/performance/results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.1-pytorch-2.15.0-cu132-10-epochs
 make benchmark-verify RESULTS=docs/performance/results/2026-12-14-nvidia-geforce-rtx-5060-ti-ember-0.4.0-pytorch-2.15.0-cu132
 make benchmark-verify SECTION=training RESULTS=docs/performance/results/2026-12-13-nvidia-geforce-rtx-5060-ti-ember-0.3.8-pytorch-2.15.0-cu132

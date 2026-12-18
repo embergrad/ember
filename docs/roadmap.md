@@ -243,8 +243,8 @@ verify an installation and publish measurements.
   an isolated checkout. List the versioned benchmark suite.
 - [x] Complete native CPU and GPU regression checks, including the updated
   strided transfer test.
-- [ ] Verify the published artifacts and run the minor-release suite on
-  the tagged build before publishing new measurements.
+- [x] Verify the published artifacts and run the
+  [minor-release suite on the tagged build](performance/results/2026-12-18-nvidia-geforce-rtx-5060-ti-ember-0.5.0-pytorch-2.15.0-cu132/index.md).
 
 ### 0.5.1 — Formula engine
 

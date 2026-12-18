@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 
 import numpy as np
+from ember_backend import _spark_collector
 from ember_backend import select as _select_backend
 
 __all__ = ["compile"]
@@ -637,6 +638,19 @@ def _narrow_exp[w: Int](y: SIMD[F32, w]) -> SIMD[DType.bfloat16, w]:
 """
 
 
+def _dispatch(operation: int, indent: str, *lines: str) -> list[str]:
+    """Keep the ordinary path free of profiler symbols and launch overhead."""
+    if not operation:
+        return list(lines)
+    return [
+        f"{indent}_spark.push[{operation}]()",
+        f"{indent}try:",
+        *["    " + line for line in lines],
+        f"{indent}finally:",
+        f"{indent}    _spark.pop()",
+    ]
+
+
 def _one_pass(
     indent: str,
     formula: str,
@@ -644,6 +658,7 @@ def _one_pass(
     values: list[tuple[str, bool]],
     result: str | None = None,
     into: str | None = None,
+    operation: int = 0,
 ) -> list[str]:
     """The Mojo statements that run `formula` over `values` in one pass.
 
@@ -677,15 +692,17 @@ def _one_pass(
             f"{indent}    {first}.layout.shape, {first}.device()",
             f"{indent})",
         ]
-    lines += [
+    lines += _dispatch(
+        operation,
+        indent,
         f"{indent}_run_inputs[{count}, {scalars}, _pack{count}[{dtype}, {formula}, ...]](",
         f"{indent}    {first}, Int({target}._gpu_ptr()), addresses, constants",
         f"{indent})",
-    ]
+    )
     return lines
 
 
-def _multi_source(root: tuple, tensors: int, scalars: int) -> str:
+def _multi_source(root: tuple, tensors: int, scalars: int, operation: int = 0) -> str:
     """Use the native map adapters for a tuple, without a backward function."""
     outputs = len(root) - 1
     inputs = tensors + scalars
@@ -765,7 +782,7 @@ def _multi_source(root: tuple, tensors: int, scalars: int) -> str:
                 ],
             ]
         out += [
-            f"    map_[_f]({', '.join(params)})",
+            *_dispatch(operation, "    ", f"    map_[_f]({', '.join(params)})"),
             "    return addresses",
             "",
             "",
@@ -773,10 +790,13 @@ def _multi_source(root: tuple, tensors: int, scalars: int) -> str:
     return _export(out, functions)
 
 
-def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
+def _source(
+    root: tuple, tensors: int, scalars: int, bf16: bool, operation: int = 0
+) -> str:
     """The Mojo module of a formula, with `@NAME@` for the module's name."""
     if root[0] == "tuple":
-        return _multi_source(root, tensors, scalars)
+        return _multi_source(root, tensors, scalars, operation)
+    run = functools.partial(_one_pass, operation=operation)
     xs = [f"x{i}" for i in range(tensors)]
     ss = [f"s{j}" for j in range(scalars)]
     params = xs + ss
@@ -840,7 +860,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
             if not uniform:
                 place += f" and {grad}.is_contiguous()"
             new_tensor = taken or [
-                *_one_pass(deep, f"_g{i}", "D", given, result="d"),
+                *run(deep, f"_g{i}", "D", given, result="d"),
                 f"{deep}tape.accumulate(x{i}, d^)",
             ]
             lines += [f"{indent}if tape.needs_grad(x{i}):"]
@@ -850,7 +870,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
                     f"{deep}var add_to = tape.has_grad(x{i})",
                     f"{deep}var buffer = tape.grad_buffer(x{i})",
                     f"{deep}if add_to:",
-                    *_one_pass(
+                    *run(
                         deep + "    ",
                         f"_a{i}",
                         "D",
@@ -858,7 +878,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
                         into="buffer",
                     ),
                     f"{deep}else:",
-                    *_one_pass(deep + "    ", f"_g{i}", "D", given, into="buffer"),
+                    *run(deep + "    ", f"_g{i}", "D", given, into="buffer"),
                     f"{deep}tape.set_has_grad(x{i})",
                 ]
             else:
@@ -867,7 +887,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
                 lines += [
                     f"{indent}    if not tape.has_grad(x{i}) and {place}:",
                     f"{deep}var buffer = tape.grad_buffer(x{i})",
-                    *_one_pass(deep, f"_g{i}", "D", given, into="buffer"),
+                    *run(deep, f"_g{i}", "D", given, into="buffer"),
                     f"{deep}tape.set_has_grad(x{i})",
                 ]
             lines += [f"{indent}    else:", *new_tensor]
@@ -907,7 +927,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
                 "            # The gradient of the output is not read again: it",
                 "            # becomes the gradient of the input.",
                 "            var dx = tape.take_grad(y)",
-                *_one_pass(" " * 12, "_g0_into", "D", [("dx", False), *values]),
+                *run(" " * 12, "_g0_into", "D", [("dx", False), *values]),
                 "            tape.accumulate(x0, dx^)",
             ],
         )
@@ -932,7 +952,7 @@ def _source(root: tuple, tensors: int, scalars: int, bf16: bool) -> str:
         "    ref tape = pointer[]",
         *load_x,
         *load_s,
-        *_one_pass("    ", "_f", "D", values, result="result"),
+        *run("    ", "_f", "D", values, result="result"),
         "    var v = tape.record(",
         "        String(name),",
         f"        [{', '.join(xs)}],",
@@ -1037,12 +1057,37 @@ def _library() -> tuple[Path, str]:
     return package.parent, hasher.hexdigest()
 
 
+def _register_formula(collector: str, name: str) -> int:
+    """Register even on disk hits. Only the numeric ID goes into Mojo source."""
+    import ctypes
+
+    label = ("compile." + ("formula" if name == "<lambda>" else name)).encode()
+    try:
+        register = ctypes.CDLL(collector).spark_register_name
+    except AttributeError as exc:
+        raise RuntimeError(
+            "Rebuild the Spark target with a collector supporting spark_register_name"
+        ) from exc
+    register.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
+    register.restype = ctypes.c_uint64
+    operation = register(label, len(label))
+    if not operation:
+        raise RuntimeError("Spark rejected the compiled formula name")
+    return operation
+
+
 def _build(source: str):
     """Compile a module of `_source` if the cache lacks it, and load it."""
     from mojo.run import subprocess_run_mojo
 
     _select_backend().check_driver()
     include, library = _library()
+    flags = []
+    if _spark_collector:
+        collector, digest = _spark_collector
+        library += digest + collector
+        flags = ["-D", "EMBER_SPARK=1", "-Xlinker", collector]
+        source = "from ember import _spark\n" + source
     key = hashlib.sha256((library + source).encode()).hexdigest()[:20]
     name = f"ember_formula_{key}"
     cache = _cache_dir()
@@ -1064,6 +1109,7 @@ def _build(source: str):
                 str(partial),
                 "-I",
                 str(include),
+                *flags,
             ],
             capture_output=True,
         )
@@ -1220,7 +1266,14 @@ class CompiledFunction:
         key = (kinds, bf16)
         if key not in self._modules:
             root, tensors, scalars = self._trace(kinds)
-            self._modules[key] = _build(_source(root, tensors, scalars, bf16))
+            operation = (
+                _register_formula(_spark_collector[0], self.name)
+                if _spark_collector
+                else 0
+            )
+            self._modules[key] = _build(
+                _source(root, tensors, scalars, bf16, operation)
+            )
         return self._modules[key]
 
     def source(self, *args, **kwargs) -> str:

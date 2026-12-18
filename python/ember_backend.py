@@ -249,8 +249,14 @@ def build_instrumented(library: Path) -> None:
         output.replace(binary)
 
 
+# Captured during import, after validating the extension and its collector.
+_spark_collector: tuple[str, str] | None = None
+
+
 def instrumented_extension(selected: Selection) -> Path | None:
     """Require the original compiler, package and collector for a Spark build."""
+    global _spark_collector
+    _spark_collector = None
     package = _HERE / "ember"
     if (package / ".spark-incomplete").exists():
         raise ImportError("Incomplete Spark build")
@@ -265,6 +271,7 @@ def instrumented_extension(selected: Selection) -> Path | None:
             current = _instrumentation(selected, Path(saved["collector"]))
             current["extension_sha256"] = _sha(binary)
             if current == saved:
+                _spark_collector = (current["collector"], current["collector_sha256"])
                 return binary
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise ImportError("Invalid Spark extension or collector") from error

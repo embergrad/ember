@@ -156,6 +156,15 @@ The unreleased 0.5.1 API also accepts a tuple of two to four expressions
 outside the tape. Use `out=(weight, velocity)` to update a parameter and its
 state in one pass, reading the gradient on the same device with `weight.grad_tensor()`.
 
+In a Spark-instrumented 0.5.1 development build, GPU launches from the
+example above appear as `compile.gelu` in both the forward and backward
+passes. Use `@ember.compile(name="adam")` to label a tuple update
+`compile.adam`. An unnamed lambda uses `compile.formula`. Labels include
+the prefix and must fit in 1024 UTF-8 bytes. Captured graphs keep their
+replay label. The first call registers the name even on a disk cache hit.
+An older collector without `spark_register_name` requires rebuilding the
+instrumented target. Ordinary wheels need no collector and emit no profiling calls.
+
 ## How it works
 
 The package contains the Mojo source of Ember. The first `import ember` compiles it for the CPU

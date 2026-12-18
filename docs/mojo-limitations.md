@@ -112,8 +112,8 @@ See [autograd design](autograd/design.md#how-mojo-affects-the-design) and
 | --- | --- | --- |
 | 37 | No trait objects in the tested version. | Concrete models, layer variants and thin backward functions. |
 | 38 | Capturing closures could not be stored as arbitrary runtime callbacks. | Limits the proposed dynamic hook API. |
-| 39 | Formula types depending on inferred variadic pack length failed to match. | Generate overloads for input and output counts. |
-| 40 | A variadic type pack could not precede the required `//` separator. | Keep explicit signatures. |
+| 39 | Formula types depending on inferred variadic pack length failed to match. | Generate overloads for input and output counts. See [formula packs](#formula-packs). |
+| 40 | A variadic type pack could not precede the required `//` separator. | Keep explicit signatures. See [formula packs](#formula-packs). |
 | 41 | Same-name overloads from separate modules did not merge as required. | Keep generated overloads together. |
 | 42 | First use checked many overload candidates. | Compiled Python formulas emit the body directly. |
 | 43 | Ordinary mutable module state was unavailable for this design. | Precision settings also use private globals. |
@@ -206,6 +206,90 @@ state. The probes also rejected trait objects in lists, pack separators,
 cross-module overloads and a callback width derived from `len(Ts)` where
 the fixed-width control passed. Keep the generated formula overloads.
 Capping CPU workers can move a single task onto the caller.
+
+### Formula packs
+
+The official 1.2.0 compiler and the local `1.2.0+ember.3` build both
+reproduced findings 39 and 40. For 39, a callback accepting
+`Array[Int, 2]` failed to match `def(Array[Int, len(Ts)]) thin -> Int`
+when the first argument inferred `Ts` from `Tuple[Int, Int]`. For 40,
+`def width[*Ts: Movable, //, offset: Int](values: Tuple[*Ts]) -> Int`
+failed at the separator. Use the `Movable` bound required by `Tuple` to
+isolate that diagnostic.
+
+The experimental [`1.2.0+ember.4` compiler](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.4)
+folded the known pack length
+and accepted `//` immediately after the named pack. It also accepted a
+pack passed by keyword and rejected extra positional parameters. These
+fixes are optional for Ember.
+
+An independent prototype on official Mojo infers the input and output
+counts directly from a callback of type
+`def[w: Int](Array[SIMD[d, w], n]) thin -> Array[SIMD[d, w], m]`.
+It checks the argument count separately at compile time. Ember's kernel
+already accepts this representation. A generated Python formula can use
+it internally without changing the user's Python tuple or `out=` call.
+The prototype still needs one address slot per input and per newly
+allocated output, up to 16 slots total. It does not expand the public
+arity limits.
+
+To reproduce the inference on official Mojo 1.2.0, save this example as
+`formula_packs.mojo` and run `mojo run formula_packs.mojo`. It prints
+`3.0 6.0` without specifying either count at the call site.
+
+```mojo
+comptime F = DType.float32
+
+
+def pair[w: Int](v: Array[SIMD[F, w], 3]) -> Array[SIMD[F, w], 2]:
+    return [v[0] + v[1], v[1] * v[2]]
+
+
+def apply[
+    n: Int,
+    m: Int,
+    //,
+    f: def[w: Int](Array[SIMD[F, w], n]) thin -> Array[SIMD[F, w], m],
+](values: Array[Float32, n]) -> Array[Float32, m]:
+    return f[1](values)
+
+
+def main():
+    var result = apply[pair]([1.0, 2.0, 3.0])
+    print(result[0], result[1])
+```
+
+**Decision.** Ember keeps its generated Mojo overloads because existing
+callbacks take separate SIMD arguments and return a tuple. The Python
+generator also keeps using those overloads. The array prototype emitted
+more source and did not meet the performance criteria for adoption.
+
+#### Separate callback specialization crash
+
+Expanding a width-dependent SIMD parameter through `TypeList.splat` in
+a thin callback crashes both official 1.2.0 and the experimental
+`1.2.0+ember.4` compiler. This reduced case fails during compilation at
+`invoke[op]()`, even with an empty body.
+
+```mojo
+comptime Callback = def[w: Int](
+    *v: *TypeList.splat[Trait=Movable, 1, SIMD[DType.float32, w]]()
+) thin -> NoneType
+
+def op[w: Int](x: SIMD[DType.float32, w]):
+    pass
+
+def invoke[f: Callback]():
+    pass
+
+def main():
+    invoke[op]()
+```
+
+Official 1.2.0 segfaulted in `CallParamInf::inferForCall`. The local
+assertion build stopped in `inferBindParamsResultType` with
+`Failed to specialize generator`. A fixed `Int` callback with a splat
+and a width-dependent SIMD callback without a splat both compiled.
 
 ## Upstream work
 

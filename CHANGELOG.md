@@ -2,6 +2,20 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.1](https://github.com/nico-byte/ember/releases/tag/v0.5.1) - 2026-12-18
+
+- Document the 0.5.1 formula engine and CPU accuracy improvements ([4f24918](https://github.com/nico-byte/ember/commit/4f249187851aff173802508d6e0ab0e9f0552fc0))
+- Bound CPU FP32 GEMM reduction error across cache block sizes ([05b98c7](https://github.com/nico-byte/ember/commit/05b98c7c83077d44f4c7118d75ebe4a12305cc08))
+- Label compiled GPU formulas in Spark and isolate instrumented caches ([2f11d6b](https://github.com/nico-byte/ember/commit/2f11d6b5f05788bf0fba705c033d25c7e5601c24))
+- Validate Spark extensions against the selected Ember compiler and map backend ([c82c2d1](https://github.com/nico-byte/ember/commit/c82c2d1e1e227e23569c30f82a22a16c20d4402f))
+- Select generic maps for the active Ember SDK and isolate compiler caches ([79a8f4d](https://github.com/nico-byte/ember/commit/79a8f4d32e01c98b72b70c7f2397f752ef1e7445))
+- Add opt-in generic multi-output map and test every supported arity ([4327708](https://github.com/nico-byte/ember/commit/43277085050495c400c2e7ae37763ca6bda77633))
+- Document automatic input and output count inference for SIMD callbacks ([da0d95d](https://github.com/nico-byte/ember/commit/da0d95de9632bb086c9e00ba7fbae7e906bf8397))
+- Document the SIMD callback specialization fix and inference limits ([ee2901e](https://github.com/nico-byte/ember/commit/ee2901ea370b3e0fe9515ff3c9e71c672a04ff2a))
+- Document variadic callback fixes and the remaining SIMD specialization crash ([0bffc0c](https://github.com/nico-byte/ember/commit/0bffc0c17a8bd7a86255e6ef20738125d9466072))
+- Compile multi-output Python formulas and fuse resident parameter and optimizer updates ([704cbf9](https://github.com/nico-byte/ember/commit/704cbf99212289e17f93ea2097b33d50c0b9d51a))
+- Publish Ember 0.5.0 RTX 5060 Ti results and document CPU and GPU timing controls ([fcde462](https://github.com/nico-byte/ember/commit/fcde4628fe9776d5ab9b7aa1e38c8bf6f809a246))
+
 ## [0.5.0](https://github.com/nico-byte/ember/releases/tag/v0.5.0) - 2026-12-18
 
 - Plan the optimization toolkit through 0.6.0 and document stable Mojo compatibility ([8493493](https://github.com/nico-byte/ember/commit/849349384c24895e30c3595c1af4b7c1167b7e81))

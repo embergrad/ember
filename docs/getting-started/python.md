@@ -265,6 +265,25 @@ Each parameter belongs to exactly one group. Group membership stays fixed.
 Learning rates must be finite and nonnegative. Reading `opt.lr` returns the
 first rate. Assigning to it sets every rate.
 
+Adam groups also accept `betas`, `eps`, `weight_decay` and
+`decoupled_weight_decay`, with the names and meanings of
+`torch.optim.Adam`. Missing keys take the optimizer's arguments. Assign
+`lr`, `betas`, `eps` or `weight_decay` through `opt.param_groups[i]`
+between steps or replays. `decoupled_weight_decay=True` gives the update
+of `torch.optim.AdamW`. It stays fixed after construction.
+
+```python
+opt = ember.optim.Adam([
+    {"params": [layer.weight], "weight_decay": 0.01},
+    {"params": [layer.bias]},
+], lr=0.001, decoupled_weight_decay=True)
+opt.param_groups[0]["betas"] = (0.9, 0.99)
+```
+
+`opt.state_dict()` writes format version 3, with the settings of each
+group and the `step`, `exp_avg` and `exp_avg_sq` of each Adam parameter.
+`load_state_dict` and `ember.checkpoint.load` also accept 0.5.2 states.
+
 To bound the global L2 norm, call
 `norm = ember.nn.utils.clip_grad_norm_(model.parameters(), 1.0)`
 after backward and before `opt.step()`. The scalar tensor holds the original

@@ -111,7 +111,31 @@ opt.set_group_lr(1, 0.05)
 
 Group sizes must be positive and cover each parameter once. Use
 `opt.group_lr(1)` to read the second rate or `opt.set_lr(0.01)` to change
-every group. Adam shares its step counter, betas and epsilon across groups.
+every group.
+
+Adam groups can also differ in betas, epsilon and weight decay. Pass one
+`AdamGroup` per group, or rates only to take the other settings from the
+constructor. `set_group` changes a group between steps or graph replays.
+
+```mojo
+from ember.optim import Adam, AdamGroup
+
+var adam = Adam[F32](params, lr=1e-3, weight_decay=0.01)
+adam.set_groups(
+    [2, 2],
+    [AdamGroup[F32](lr=1e-3, weight_decay=0.01), AdamGroup[F32](lr=1e-3)],
+)
+var bias = adam.group(1)
+bias.beta2 = 0.99
+adam.set_group(1, bias)
+```
+
+Weight decay adds `weight_decay * param` to the gradient, as in
+`torch.optim.Adam`. With `decoupled_weight_decay=True`, the update scales
+the parameter by `1 - lr * weight_decay` instead, as in `torch.optim.AdamW`.
+The mode is fixed after the first step. As in PyTorch, each parameter
+counts its own steps, and only steps in which it has a gradient count
+toward its bias correction.
 
 Norm clipping computes one L2 norm across the supplied gradients, then
 multiplies them by `min(1, max_norm / (norm + 1e-6))`. The returned scalar

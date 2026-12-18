@@ -215,7 +215,7 @@ tensors, one for each result:
 A formula has at most four results. An AMSGrad step has four: the parameter, two averages
 and the largest second average.
 
-In the unreleased 0.5.1 Python API, return a tuple from `@ember.compile`
+In Ember 0.5.1 or later, return a tuple from `@ember.compile`
 and use `out=(params, velocity)`
 for the [same momentum update](../getting-started/python.md#update-a-parameter-and-its-state-together).
 

@@ -251,12 +251,18 @@ verify an installation and publish measurements.
 Use [tuple formulas](getting-started/python.md#update-a-parameter-and-its-state-together)
 to update parameters and optimizer state in one pass.
 
-- Expose two to four results through Python's `ember.compile`, matching
+- [x] Expose two to four results through Python's `ember.compile`, matching
   [Mojo `map` and `map_`](guide/tensors.md#a-formula-with-several-results).
-- Keep float32 parameters, gradients and optimizer state on the same device.
+- [x] Keep float32 parameters, gradients and optimizer state on the same device.
   Check buffer lifetimes, alias rejection and replay with fresh gradients.
-- Compare both APIs on identical inputs and measure user-defined updates
+- [x] Compare both APIs on identical inputs and measure user-defined updates
   against built-in optimizers after first-call compilation.
+- [x] Support generic maps with the optional Mojo 1.2.0+ember.5 SDK and
+  keep generated maps on the standard Mojo 1.2.0 installation.
+- [x] Label compiled formulas in Spark and isolate instrumented builds
+  from the normal formula cache.
+- [x] Improve long float32 matrix products on CPU by combining groups
+  of partial sums in float64.
 
 ### 0.5.2 — Optimizer infrastructure
 

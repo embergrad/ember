@@ -152,11 +152,11 @@ h = gelu(tape.input(x))         # on a Value: one operation on the tape, CPU or 
 
 The first call compiles the formula. Later runs reuse the cached result.
 
-The unreleased 0.5.1 API also accepts a tuple of two to four expressions
+Since 0.5.1, the API also accepts a tuple of two to four expressions
 outside the tape. Use `out=(weight, velocity)` to update a parameter and its
 state in one pass, reading the gradient on the same device with `weight.grad_tensor()`.
 
-In a Spark-instrumented 0.5.1 development build, GPU launches from the
+In a Spark-instrumented build of 0.5.1 or later, GPU launches from the
 example above appear as `compile.gelu` in both the forward and backward
 passes. Use `@ember.compile(name="adam")` to label a tuple update
 `compile.adam`. An unnamed lambda uses `compile.formula`. Labels include
@@ -178,7 +178,7 @@ result dtype.
 
 ### Optional Mojo SDK for generic maps
 
-The unreleased 0.5.1 checkout can run the same multi-output formulas with
+Ember 0.5.1 can run the same multi-output formulas with
 either the generated Mojo functions or one generic implementation that infers
 the number of inputs and outputs. The default installation still uses
 `mojo==1.2.0` and `max==26.7.0`. Installing the optional SDK leaves that default

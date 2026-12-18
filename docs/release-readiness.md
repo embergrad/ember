@@ -73,7 +73,7 @@ at K = 100,000 exceeded the 1e-6 tolerance. With `-D EMBER_KC=128` all
 seven checks passed. The block width changes the FP32 summation order.
 The published 0.5.0 artifacts retain this sensitivity.
 
-### Post-release CPU regression check
+### CPU regression check in 0.5.1
 
 The CPU kernel now merges groups of eight FP32 panel sums into FP64
 totals for reductions longer than 32 panels. The original tolerances

@@ -36,7 +36,7 @@ Explore the [benchmark results](performance/results.md) or
   and a tape can compute a step in bfloat16.
 - **Python**: `pip install ember-mojo` provides training on NumPy arrays.
   `ember.compile` turns a Python function into one loop or one GPU kernel.
-  The unreleased 0.5.1 API adds [tuple formulas for parameter updates](getting-started/python.md#update-a-parameter-and-its-state-together).
+  The 0.5.1 API adds [tuple formulas for parameter updates](getting-started/python.md#update-a-parameter-and-its-state-together).
   Python modules keep float32 master weights. Move them before optimizer
   construction and recapture training graphs after restoring a checkpoint.
 

@@ -310,7 +310,7 @@ Both modules are built from the same Mojo sources. The cache key contains a hash
 
 ### Update a parameter and its state together
 
-This section requires the unreleased 0.5.1 Python API.
+This section requires Ember 0.5.1 or later.
 
 Return a tuple of two to four expressions to compute all the results in one
 pass. Each element sees the original values of every input. For example,

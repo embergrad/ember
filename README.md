@@ -89,7 +89,7 @@ for measurements, supported settings and instructions for testing another card.
   update the parameters from their gradients.
 - Python bindings for training on NumPy arrays (`pip install ember-mojo`).
 - `ember.compile` in Python compiles a NumPy formula and derives its gradient
-  for the tape. The unreleased 0.5.1 API also supports [fused parameter
+  for the tape. The 0.5.1 API also supports [fused parameter
   and state updates](docs/getting-started/python.md#update-a-parameter-and-its-state-together).
 
 ```mojo

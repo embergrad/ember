@@ -2,6 +2,25 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.0](https://github.com/nico-byte/ember/releases/tag/v0.5.0) - 2026-12-18
+
+- Plan the optimization toolkit through 0.6.0 and document stable Mojo compatibility ([8493493](https://github.com/nico-byte/ember/commit/849349384c24895e30c3595c1af4b7c1167b7e81))
+- Restore module, optimizer and RNG state across training checkpoints ([e15891f](https://github.com/nico-byte/ember/commit/e15891f7fc11aa6b1730be16ae446f64baa679a0))
+- Accelerate YOLO input preparation and verify parity across loader and staging modes ([bd9906a](https://github.com/nico-byte/ember/commit/bd9906ac3f34c33b9aa9fa0106ce2a6fd57ce0a0))
+- Train progressive OI-20 detectors and compare matched PyTorch runs ([2aa2fe2](https://github.com/nico-byte/ember/commit/2aa2fe21c05c91e309970cd0e5b20157b9aec3b9))
+- Train and evaluate deeper OI-20 detectors with cross-scale targets and scheduled Adam ([95a526b](https://github.com/nico-byte/ember/commit/95a526be28e1775ba42bfae373af5c490fd1ba5b))
+- Add a single-scale OI-20 object detector with paired Ember and PyTorch runs ([399abd7](https://github.com/nico-byte/ember/commit/399abd7a227d0cc1bdf87e75c3793751af41fb91))
+- Generalize BF16 RGB and pooling kernels with measured profiles and optional runtime tuning ([fa6d9f2](https://github.com/nico-byte/ember/commit/fa6d9f2bfeec674abcec55ca7a78df709a82cc7f))
+- Add pinned GPU transfers and a double-buffered batch pipeline for training ([53545a0](https://github.com/nico-byte/ember/commit/53545a0d0f8304a7ddbd6ed5f4e2e1165fd7d9c6))
+- Compare double-buffered OI-20 training and transfer overlap across Ember and PyTorch ([0708f0c](https://github.com/nico-byte/ember/commit/0708f0c62c6a64348e3ce2be6a0224cb936b06f1))
+- Verify OI-20 upload parity and compare training across three seeds ([3fee260](https://github.com/nico-byte/ember/commit/3fee2608897b0677562652693a1ca55db9f71d51))
+- Optimize BF16 RGB convolutions and pooled ReLU gradients and validate OI-20 training ([7fc2778](https://github.com/nico-byte/ember/commit/7fc277806d2783f3503ce6d9e46c516271eecca1))
+- Measure OI-20 bottlenecks across pooling, convolutions, transfers and CUDA graphs ([396ef66](https://github.com/nico-byte/ember/commit/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f))
+- Profile OI-20 GPU steps and compare channels-last PyTorch training ([9d7b04a](https://github.com/nico-byte/ember/commit/9d7b04ace6c0d8946f3c52fc7b198b9b63e3a43f))
+- Compare OI-20 training against PyTorch eager, compiled and CUDA Graph modes ([a6c4a5f](https://github.com/nico-byte/ember/commit/a6c4a5f9c3284336c1a084e3d87b5035aed2fa57))
+- Add the OI-20 RGB training pilot and Spark convolution and pooling traces ([ec967d0](https://github.com/nico-byte/ember/commit/ec967d04c4043e637b0f0ce368a2b33bae8634cb))
+- Add opt-in Spark tracing for Ember operations and GPU graph replay ([48ca627](https://github.com/nico-byte/ember/commit/48ca6273e2cfdbe869fadcfa917cfd8955985f2d))
+
 ## [0.4.6](https://github.com/nico-byte/ember/releases/tag/v0.4.6) - 2026-12-15
 
 - Fix exponential and logarithm accuracy, NaN comparisons and cross-entropy gradients on CPU and GPU ([1b1b9bb](https://github.com/nico-byte/ember/commit/1b1b9bbe2ae3e3d69f7f0d7686124bd72fd07b28))

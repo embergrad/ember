@@ -26,7 +26,9 @@ Explore the [benchmark results](performance/results.md) or
   operation on a tape. `tape.backward(loss)` runs the backward functions in reverse order.
 - **`nn.Linear`, `nn.Conv2d`, `nn.MaxPool2d`, `nn.Sequential`, `nn.Module`**: layers and
   models whose parameters the tape trains.
-- **`optim.SGD`, `optim.Adam`**: optimizers that update the parameters of the layers.
+- **`optim.SGD`, `optim.Adam`** support [parameter groups](guide/training.md#parameter-groups-and-gradient-clipping)
+  from 0.5.2. Change rates between GPU graph replays and clip gradients
+  by global L2 norm or element value before each update.
 - **[Training state](guide/save-load.md)** in the 0.5.0 API includes named
   parameters, persistent buffers, recursive training modes, optimizer history
   and Ember's random stream. Python saves numeric NPZ checkpoints. Mojo uses

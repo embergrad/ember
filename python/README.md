@@ -62,6 +62,30 @@ backward pass frees each intermediate value as soon as it is not needed.
 
 See the [Python guide](https://nico-byte.github.io/ember/getting-started/python/) for the full API.
 
+## Parameter groups and gradient clipping in 0.5.2
+
+Give SGD or Adam an ordered list of groups to use different learning rates.
+Each parameter must appear once. This example sets the bias learning rate
+to twice the weight learning rate.
+
+```python
+layer = ember.nn.Linear(8, 2)
+opt = ember.optim.Adam([
+    {"params": [layer.weight], "lr": 0.001},
+    {"params": [layer.bias], "lr": 0.002},
+])
+```
+
+Set `opt.param_groups[1]["lr"] = 0.0005` between steps or CUDA graph
+replays to change only the bias rate. Assigning to `opt.lr` changes every
+group. Restore checkpoints with the original group order and sizes.
+
+After `tape.backward(loss)` and before `opt.step()`, use
+`ember.nn.utils.clip_grad_norm_(layer.parameters(), 1.0)` to limit the
+global L2 norm or `ember.nn.utils.clip_grad_value_(layer.parameters(), 0.5)`
+to clamp individual gradients. The norm helper returns the original norm
+as a tensor on the same device.
+
 ## Training state in the 0.5.0 API
 
 Use `model.named_parameters()` and `model.named_buffers()` to inspect a model.

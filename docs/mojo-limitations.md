@@ -299,8 +299,37 @@ forwards the parameters selected by the function type matcher.
 With explicit input and output counts, a 12-input, 4-output callback
 produced the expected values in every lane at widths 1, 4 and 8. The
 compiler rejected mismatched arity, dtype, width and output count.
-Inferring both counts from `TypeList.splat` alone still failed with a
-diagnostic. Ember retains its overloads for official Mojo 1.2.0.
+Inferring both counts from `TypeList.splat` alone still failed on dev1.
+
+#### Inferring both callback counts
+
+The local `1.2.0+ember.5.dev2` compiler also infers the input count
+`n` and output count `m` from a fixed-arity callback. This example
+prints `3 2` without any runtime arguments.
+
+```mojo
+comptime F = DType.float32
+comptime Fn[d: DType, n: Int, m: Int] = def[w: Int](
+    *v: *TypeList.splat[Trait=Movable, n, SIMD[d, w]]()
+) thin -> Tuple[*TypeList.splat[Trait=Movable, m, SIMD[d, w]]()]
+
+def op[w: Int](x: SIMD[F, w], y: SIMD[F, w], z: SIMD[F, w]) -> Tuple[SIMD[F, w], SIMD[F, w]]:
+    return x + y, y * z
+
+def invoke[n: Int, m: Int, //, f: Fn[F, n, m]]():
+    print(n, m)
+
+def main():
+    invoke[op]()
+```
+
+In 26 focused checks, 10 inferred cases and 4 explicit controls passed.
+The compiler rejected 12 invalid cases, including conflicting counts,
+heterogeneous SIMD types and an ambiguous count expression. The matcher
+uses the concrete list length for a direct outer count parameter, then
+checks each generated type. A variadic adapter forwarded 12 inputs and
+returned four correct outputs in every lane at widths 1, 4 and 8.
+Ember retains its overloads for official Mojo 1.2.0.
 
 ## Upstream work
 

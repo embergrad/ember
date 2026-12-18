@@ -1,0 +1,145 @@
+from std.builtin._closure import __ownership_keepalive
+from std.builtin.variadics import _create_dynamic_pack
+
+comptime _Multi[d: DType, n: Int, m: Int] = def[w: Int](
+    * v: * TypeList.splat[Trait=Movable, n, SIMD[d, w]]()
+) thin -> Tuple[*TypeList.splat[Trait=Movable, m, SIMD[d, w]]()]
+
+
+@always_inline
+def _pack_outputs[
+    d: DType, n: Int, m: Int, skip: Int, f: _Multi[d, n, m], w: Int
+](input: Array[SIMD[d, w], n + skip]) -> Array[SIMD[d, w], m]:
+    # Only map has unread output slots before the formula arguments.
+    comptime Args = TypeList.splat[Trait=Movable, n, SIMD[d, w]]()
+    var values = input.copy()
+
+    def element[i: Int]() {mut values} -> Pointer[Args[i], MutUnsafeAnyOrigin]:
+        return rebind[Pointer[Args[i], MutUnsafeAnyOrigin]](
+            Pointer(to=values[skip + i]).as_unsafe_any_origin()
+        )
+
+    # The borrowed pointers refer to this local array through the call to f.
+    var args = _create_dynamic_pack[Args](element)
+    var result = f[w](*args)
+    __ownership_keepalive(values)
+    var outputs = Array[SIMD[d, w], m](fill=0)
+
+    def store[i: Int](var x: result.Ts[i]) {mut outputs}:
+        outputs[i] = rebind_var[SIMD[d, w]](x^)
+
+    result^.consume_elements(store)
+    return outputs^
+
+
+@always_inline
+def _new_outputs[
+    n: Int, m: Int, //, d: DType, f: _Multi[d, n, m], w: Int
+](values: Array[SIMD[d, w], n + m]) -> Array[SIMD[d, w], m]:
+    """Adapter for staged Python formulas with caller-owned destinations."""
+    return _pack_outputs[d, n, m, m, f, w](values)
+
+
+def _scalar_mask[d: DType, *Ts: AnyType]() -> Int:
+    var mask = 0
+    comptime for i in range(len(Ts)):
+        mask |= _is_scalar[Ts[i], d] << i
+    return mask
+
+
+def map[
+    d: DType, n: Int, m: Int, //, f: _Multi[d, n, m], *Ts: AnyType
+](a: Tensor[d], *rest: *Ts) raises -> Tuple[
+    *TypeList.splat[Trait=Movable, m, Tensor[d]]()
+]:
+    """Apply a tuple formula and return a new tensor for each result."""
+    comptime assert n == len(Ts) + 1 and n <= 12
+    comptime assert 2 <= m <= 4
+    var addresses = _Inputs[d, MAP_SLOTS](False)
+    var constants = SIMD[d, MAP_SLOTS](0)
+    _add_slot("map", a, m, a, addresses, constants)
+    comptime for i in range(len(Ts)):
+        _add_slot("map", a, m + 1 + i, rest[i], addresses, constants)
+    var x = _new_output(a, 0, addresses)
+    var y = _new_output(a, 1, addresses)
+    comptime mask = ((1 << m) - 1) | (_scalar_mask[d, *Ts]() << (m + 1))
+    comptime pack = _pack_outputs[d, n, m, m, f, ...]
+    comptime R = Tuple[*TypeList.splat[Trait=Movable, m, Tensor[d]]()]
+    comptime if m == 2:
+        _run_outputs[n + m, m, mask, pack](a, addresses, constants)
+        return rebind_var[R]((x^, y^))
+    else:
+        var z = _new_output(a, 2, addresses)
+        comptime if m == 3:
+            _run_outputs[n + m, m, mask, pack](a, addresses, constants)
+            return rebind_var[R]((x^, y^, z^))
+        else:
+            var t = _new_output(a, 3, addresses)
+            _run_outputs[n + m, m, mask, pack](a, addresses, constants)
+            return rebind_var[R]((x^, y^, z^, t^))
+
+
+def _reads[
+    d: DType, //, n: Int, m: Int, *Ts: AnyType
+](
+    a: Tensor[d], mut addresses: _Inputs[d, MAP_SLOTS], *rest: *Ts
+) raises -> SIMD[d, MAP_SLOTS]:
+    comptime assert n == len(Ts) + m and n <= 12
+    var constants = SIMD[d, MAP_SLOTS](0)
+    comptime for i in range(len(Ts)):
+        _add_slot("map_", a, m + i, rest[i], addresses, constants)
+    return constants
+
+
+def map_[
+    d: DType, n: Int, //, f: _Multi[d, n, 2], *Ts: AnyType
+](mut a: Tensor[d], mut b: Tensor[d], *rest: *Ts) raises:
+    """Apply a two-result formula in place."""
+    var addresses = _first_output("map_", a)
+    _add_output("map_", a, 1, b, addresses)
+    var constants = _reads[n, 2](a, addresses, *rest)
+    a._mark_write()
+    b._mark_write()
+    _run_outputs[
+        n, 2, _scalar_mask[d, *Ts]() << 2, _pack_outputs[d, n, 2, 0, f, ...]
+    ](a, addresses, constants)
+
+
+def map_[
+    d: DType, n: Int, //, f: _Multi[d, n, 3], *Ts: AnyType
+](mut a: Tensor[d], mut b: Tensor[d], mut c: Tensor[d], *rest: *Ts) raises:
+    """Apply a three-result formula in place."""
+    var addresses = _first_output("map_", a)
+    _add_output("map_", a, 1, b, addresses)
+    _add_output("map_", a, 2, c, addresses)
+    var constants = _reads[n, 3](a, addresses, *rest)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    _run_outputs[
+        n, 3, _scalar_mask[d, *Ts]() << 3, _pack_outputs[d, n, 3, 0, f, ...]
+    ](a, addresses, constants)
+
+
+def map_[
+    d: DType, n: Int, //, f: _Multi[d, n, 4], *Ts: AnyType
+](
+    mut a: Tensor[d],
+    mut b: Tensor[d],
+    mut c: Tensor[d],
+    mut t: Tensor[d],
+    *rest: *Ts,
+) raises:
+    """Apply a four-result formula in place."""
+    var addresses = _first_output("map_", a)
+    _add_output("map_", a, 1, b, addresses)
+    _add_output("map_", a, 2, c, addresses)
+    _add_output("map_", a, 3, t, addresses)
+    var constants = _reads[n, 4](a, addresses, *rest)
+    a._mark_write()
+    b._mark_write()
+    c._mark_write()
+    t._mark_write()
+    _run_outputs[
+        n, 4, _scalar_mask[d, *Ts]() << 4, _pack_outputs[d, n, 4, 0, f, ...]
+    ](a, addresses, constants)

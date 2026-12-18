@@ -331,6 +331,49 @@ checks each generated type. A variadic adapter forwarded 12 inputs and
 returned four correct outputs in every lane at widths 1, 4 and 8.
 Ember retains its overloads for official Mojo 1.2.0.
 
+### Try the generic map implementation
+
+The checkout and distributed wheel use the generated overloads. For a
+local experiment, activate the `1.2.0+ember.5.dev2` SDK in a shell with
+Ember's Python test dependencies. From the repository root, stage an
+isolated copy of the merged Mojo and Python package layout used by the
+wheel. The script checks the SDK version, checks that the Python driver
+and CLI point to the same executable, and runs an inference probe before
+creating the package. It refuses existing paths and paths in this checkout.
+
+```bash
+# Start with official Mojo 1.2.0 to check stock calls and refusal to stage.
+python test/check_map.py
+
+# In a fresh shell with the Python test environment active
+source "$DEV2_SDK/activate.sh"
+repo=$PWD
+work=$(mktemp -d)
+python test/check_map.py --generic --matrix
+python scripts/stage_generic_map.py --output "$work/pkg"
+cd "$work"
+export PYTHONPATH="$work/pkg"
+export EMBER_COMPILE_CACHE="$work/compiled"
+python -m pytest -q "$repo"/test/python/{test_compile,test_compile_multi,test_grad_tensor}.py
+```
+
+Keep the SDK active for the lifetime of this copy. For a native program,
+put the entry point outside the checkout and use
+`mojo run -I "$work/pkg" example.mojo` from the scratch directory. A
+neighboring `ember/` can take precedence over the import path. The optional
+`--matrix` flag exercises all 66 supported input and output combinations
+on the CPU and also works on the stock path. In Python,
+check `ember.__file__` to confirm that the staged package was imported.
+Return to a fresh shell for work with the official wheel.
+
+The experiment covers positional `map[f](...)` and `map_[f](...)` calls
+with two to four results and up to twelve inputs. The first result slots
+of `map_` must be distinct mutable tensors. The variadic tail does not
+preserve the generated parameter names for keyword calls. Single-result
+overloads are unchanged. The staged Python tuple compiler selects the
+same generic adapter for caller-provided NumPy outputs. This path uses
+private Mojo pack and lifetime helpers and remains specific to this SDK.
+
 ## Upstream work
 
 Accept a local fix only after reproducing the issue on the pinned SDK,

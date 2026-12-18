@@ -27,16 +27,31 @@ and `ember.capture` records a training step to replay (see `ember.capture`).
 from __future__ import annotations
 
 import warnings
+from importlib.machinery import PathFinder as _PathFinder
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path as _Path
 
 import mojo.importer  # noqa: F401  (registers the import hook for .mojo files)
 import numpy as np
+import ember_backend as _backend
 
 with warnings.catch_warnings():
+    _selection = _backend.select()
+    if _selection.driver:
+        # The Mojo importer scans sys.path independently of the Python package.
+        # Put the selected native library first for CPython's normal PathFinder.
+        _library = _backend.extension(_selection)
+        __path__.insert(0, str(_library.parent))
+        _spec = _PathFinder.find_spec(__name__ + "._ext", __path__)
+        if not _spec or not _spec.origin or _Path(_spec.origin) != _library:
+            raise ImportError("Cannot resolve the selected Ember extension")
     # Python 3.12+ warns that the Mojo types (Tape, Parameter, ...) have no
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
     from . import _ext  # compiled from _ext.mojo on the first import
+
+    if _selection.driver and _Path(_ext.__file__) != _library:
+        raise ImportError("Ember loaded an extension built for another SDK")
 from . import autograd, checkpoint, data, gpu, nn, optim
 from ._api import (
     ones,

@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 
 import numpy as np
+from ember_backend import select as _select_backend
 
 __all__ = ["compile"]
 
@@ -688,7 +689,9 @@ def _multi_source(root: tuple, tensors: int, scalars: int) -> str:
     """Use the native map adapters for a tuple, without a backward function."""
     outputs = len(root) - 1
     inputs = tensors + scalars
-    adapter = f"_new{inputs}to{outputs}"
+    adapter = (
+        "_new_outputs" if _select_backend().generic else f"_new{inputs}to{outputs}"
+    )
     xs = [f"x{i}" for i in range(tensors)]
     ss = [f"s{i}" for i in range(scalars)]
     params = xs + ss
@@ -1011,13 +1014,19 @@ def _cache_dir() -> Path:
 def _library() -> tuple[Path, str]:
     """The directory to import `ember` from in Mojo, and a hash of the
     library and the compiler: a formula is rebuilt when either changes."""
-    package = Path(__file__).resolve().parent
+    selected = _select_backend()
+    package = (
+        selected.root / "ember" if selected.driver else Path(__file__).resolve().parent
+    )
     if not (package / "ops" / "map.mojo").is_file():
         raise RuntimeError(
             "ember.compile needs the Mojo library next to the Python package, as"
             " in an installed ember-mojo wheel; this is a source tree"
         )
     hasher = hashlib.sha256()
+    if selected.driver:
+        # The overlay key covers the actual SDK, beyond the official wheel pin.
+        hasher.update(selected.root.name.encode())
     try:
         hasher.update(importlib.metadata.version("mojo").encode())
     except importlib.metadata.PackageNotFoundError:
@@ -1032,6 +1041,7 @@ def _build(source: str):
     """Compile a module of `_source` if the cache lacks it, and load it."""
     from mojo.run import subprocess_run_mojo
 
+    _select_backend().check_driver()
     include, library = _library()
     key = hashlib.sha256((library + source).encode()).hexdigest()[:20]
     name = f"ember_formula_{key}"

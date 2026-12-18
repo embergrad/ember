@@ -23,6 +23,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
+[project.scripts]
+ember-build = "ember_build:main"
+
 [project.urls]
 Documentation = "https://nico-byte.github.io/ember/"
 Source = "https://github.com/nico-byte/ember"
@@ -42,9 +45,12 @@ exclude = ["__mojocache__"]
 # files next to `_ext.mojo`) covers the library too.
 [tool.hatch.build.targets.wheel.force-include]
 "ember" = "ember"
+"python/ember_backend.py" = "ember_backend.py"
+"python/ember_build.py" = "ember_build.py"
+"scripts/map_generic.mojo.in" = "ember/map_generic.mojo.in"
 
 [tool.hatch.build.targets.sdist]
-include = ["/ember", "/python", "/README.md"]
+include = ["/ember", "/python", "/README.md", "/scripts/map_generic.mojo.in"]
 exclude = ["__mojocache__"]
 
 [tool.uv]

@@ -11,13 +11,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
-from benchmark_metadata import source_hash
+from benchmark_metadata import EXTRA_SOURCES, source_hash
 from tuning import profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES = json.loads(Path(__file__).with_name("gpu_releases.json").read_text())
 PROFILE_DIRS = ("experiments/tuning/profiles", "benchmarks/tuning/profiles")
-SOURCES = ("ember", "python/ember", *PROFILE_DIRS, "pyproject.toml")
+SOURCES = ("ember", "python/ember", *EXTRA_SOURCES, *PROFILE_DIRS, "pyproject.toml")
 DATASET_HASH = "fb484540d82a36b032acc54df5095d1dfa03f50b9be965346d22b4f075ad5f13"
 
 
@@ -36,6 +36,23 @@ def digest(path):
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def archive_sources(archive, *, checkout):
+    """Use the installed fingerprint keys for both Git archives and wheels."""
+    files = {}
+    # The template predates the selector. Earlier wheels did not include it.
+    packaged = "python/ember_backend.py" in archive.namelist()
+    for name in archive.namelist():
+        if checkout and packaged and name in EXTRA_SOURCES:
+            files[EXTRA_SOURCES[name]] = archive.read(name)
+        elif not checkout and name in EXTRA_SOURCES.values():
+            files[name] = archive.read(name)
+        else:
+            path = name.removeprefix("python/") if checkout else name
+            if path.startswith("ember/") and path.endswith((".mojo", ".py")):
+                files[path.removeprefix("ember/")] = archive.read(name)
+    return files
 
 
 def release_match(meta):
@@ -76,6 +93,10 @@ def identity(meta):
     sources = (
         git("ls-tree", "--name-only", revision, "--", *SOURCES).decode().splitlines()
     )
+    paths = SOURCES
+    if "python/ember_backend.py" not in sources:
+        paths = tuple(name for name in SOURCES if name not in EXTRA_SOURCES)
+        sources = [name for name in sources if name in paths]
     patch = git(
         "diff",
         "--no-color",
@@ -90,17 +111,12 @@ def identity(meta):
         base["commit"],
         revision,
         "--",
-        *SOURCES,
+        *paths,
     )
     with ZipFile(
         io.BytesIO(git("archive", "--format=zip", revision, *sources))
     ) as archive:
-        files = {
-            name.removeprefix("python/").removeprefix("ember/"): archive.read(name)
-            for name in archive.namelist()
-            if name.startswith(("ember/", "python/ember/"))
-            and name.endswith((".mojo", ".py"))
-        }
+        files = archive_sources(archive, checkout=True)
         items = [
             json.loads(archive.read(name))
             for name in archive.namelist()
@@ -151,11 +167,7 @@ def gpu_test_source(meta):
 def collect(folder, meta):
     wheel = Path(os.environ["EMBER_BENCH_WHEEL"])
     with ZipFile(wheel) as archive:
-        files = {
-            name.removeprefix("ember/"): archive.read(name)
-            for name in archive.namelist()
-            if name.startswith("ember/") and name.endswith((".mojo", ".py"))
-        }
+        files = archive_sources(archive, checkout=False)
     if source_hash(files) != meta["ember_source_sha256"]:
         raise ValueError("Wheel does not match installed Ember sources")
     meta.update(

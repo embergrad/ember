@@ -1,12 +1,74 @@
 """Use the published reference and small local fixtures, without a GPU."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
+import benchmark_metadata
 import gpu_submission as submission
+
+
+class ProvenanceTest(unittest.TestCase):
+    def test_legacy_wheel_with_active_sdk(self):
+        with (
+            patch.dict(os.environ, MODULAR_MOJO_MAX_DRIVER_PATH="/sdk/mojo"),
+            patch("subprocess.check_output", return_value="Mojo 1.2.0+ember.5 (abc)"),
+        ):
+            self.assertEqual(
+                benchmark_metadata.compiler_metadata(SimpleNamespace()),
+                {"mojo": "1.2.0+ember.5"},
+            )
+
+    def test_pre_selector_template_was_not_packaged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sources.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("scripts/map_generic.mojo.in", b"standalone prototype")
+                archive.writestr("python/ember/__init__.py", b"library")
+            with ZipFile(path) as archive:
+                self.assertEqual(
+                    submission.archive_sources(archive, checkout=True),
+                    {"__init__.py": b"library"},
+                )
+
+    def test_selected_compiler(self):
+        chosen = SimpleNamespace(
+            check_driver=lambda: None, version="1.2.0+ember.5", generic=True
+        )
+        self.assertEqual(
+            benchmark_metadata.compiler_metadata(SimpleNamespace(_selection=chosen)),
+            {"mojo": "1.2.0+ember.5", "map_backend": "generic"},
+        )
+
+    def test_wheel_and_checkout_helpers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in (*submission.EXTRA_SOURCES.values(), "ember/__init__.py"):
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_text(name)
+            expected = benchmark_metadata.fingerprint(root / "ember")
+            for checkout in (False, True):
+                with ZipFile(root / "sources.zip", "w") as archive:
+                    for source, target in submission.EXTRA_SOURCES.items():
+                        archive.write(root / target, source if checkout else target)
+                    archive.write(
+                        root / "ember/__init__.py",
+                        "python/ember/__init__.py" if checkout else "ember/__init__.py",
+                    )
+                with ZipFile(root / "sources.zip") as archive:
+                    files = submission.archive_sources(archive, checkout=checkout)
+                self.assertEqual(submission.source_hash(files), expected)
+            for name in submission.EXTRA_SOURCES.values():
+                (root / name).write_text("changed")
+                self.assertNotEqual(
+                    benchmark_metadata.fingerprint(root / "ember"), expected
+                )
+                (root / name).write_text(name)
 
 
 class SubmissionTest(unittest.TestCase):

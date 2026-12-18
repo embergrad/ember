@@ -167,6 +167,39 @@ The functions read the NumPy arrays in place and write the result into a new arr
 the array that `out=` names. There is no copy when the inputs are C-contiguous and have the
 result dtype.
 
+### Optional Mojo SDK for generic maps
+
+The unreleased 0.5.1 checkout can run the same multi-output formulas with
+either the generated Mojo functions or one generic implementation that infers
+the number of inputs and outputs. The default installation still uses
+`mojo==1.2.0` and `max==26.7.0`. Installing the optional SDK leaves that default
+in place.
+
+On Linux x86-64 with glibc 2.35 or later, run these commands from the Ember
+checkout in a fresh environment. The SDK lock below targets Python 3.12.
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python --link-mode copy --no-build --require-hashes \
+  -r 'https://github.com/nico-byte/modular/releases/download/mojo/v1.2.0%2Bember.5/requirements-linux-x86_64-py312.txt'
+uv pip install --python .venv/bin/python --link-mode copy .
+.venv/bin/ember-build include
+.venv/bin/ember-sdk exec ember-build include
+.venv/bin/ember-sdk exec python -c "import ember; print(ember.gpu_count())"
+```
+
+`ember-build include` prints the selected Mojo source directory without
+compiling the Python extension. With `EMBER_MAP_BACKEND=auto` (the default),
+`ember-sdk exec` activates Mojo 1.2.0+ember.5 and selects generic maps.
+Use `EMBER_MAP_BACKEND=generated` with that command to compare the generated
+functions under the same compiler. Setting `EMBER_MAP_BACKEND=generic` requires
+a compatible active SDK and fails if it is missing.
+
+Start a new process to change the selection. SDK runs build a separate copy
+of the native extension under `${XDG_CACHE_HOME:-$HOME/.cache}/ember-mojo/sdk`.
+The first import and first call of each formula may recompile when you switch
+compilers or map implementations.
+
 ## Requirements
 
 - Linux (x86-64 or ARM64, glibc 2.34 or later) or macOS on Apple silicon. These are the

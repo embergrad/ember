@@ -40,7 +40,14 @@ PACKAGE = "ember-mojo"
 BINDINGS = ROOT / "python" / "bindings.toml"
 PY_PACKAGE = "python/ember"
 # Changes here change what `pip install ember-mojo` gives you.
-PACKAGE_PATHS = ["ember", "python/ember", "pyproject.toml"]
+PACKAGE_PATHS = [
+    "ember",
+    "python/ember",
+    "python/ember_backend.py",
+    "python/ember_build.py",
+    "scripts/map_generic.mojo.in",
+    "pyproject.toml",
+]
 STATUSES = ("bound", "planned", "skip")
 # The table of bindings.toml that lists Python names with no Mojo counterpart.
 PYTHON_ONLY = "python_only"

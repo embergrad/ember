@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -10,6 +11,14 @@ from importlib.metadata import version
 from pathlib import Path
 
 from tuning.cases import SUITE_VERSION
+
+# Checkout paths mapped to wheel paths. Preserve the existing package-relative
+# keys for older releases and add only the files actually present.
+EXTRA_SOURCES = {
+    "python/ember_build.py": "ember_build.py",
+    "python/ember_backend.py": "ember_backend.py",
+    "scripts/map_generic.mojo.in": "ember/map_generic.mojo.in",
+}
 
 
 def source_hash(files):
@@ -21,13 +30,38 @@ def source_hash(files):
 
 
 def fingerprint(folder):
-    return source_hash(
-        {
-            p.relative_to(folder).as_posix(): p.read_bytes()
-            for p in folder.rglob("*")
-            if p.suffix in {".mojo", ".py"} and "__mojocache__" not in p.parts
+    files = {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in folder.rglob("*")
+        if p.suffix in {".mojo", ".py"} and "__mojocache__" not in p.parts
+    }
+    for name in EXTRA_SOURCES.values():
+        path = folder.parent / name
+        if path.is_file():
+            files[name] = path.read_bytes()
+    return source_hash(files)
+
+
+def compiler_metadata(ember):
+    """Report the compiler in use even when the stock distribution is installed."""
+    selection = getattr(ember, "_selection", None)
+    if selection is not None:
+        selection.check_driver()
+        return {
+            "mojo": selection.version,
+            "map_backend": "generic" if selection.generic else "generated",
         }
-    )
+    driver = os.environ.get("MODULAR_MOJO_MAX_DRIVER_PATH")
+    if driver:
+        env = os.environ.copy()
+        env.pop("MODULAR_MOJO_MAX_DRIVER_PATH")
+        info = subprocess.check_output(
+            [driver, "--version"], env=env, text=True, timeout=15
+        ).split()
+        if len(info) < 2 or info[0] != "Mojo":
+            raise ValueError("Unrecognized active Mojo driver")
+        return {"mojo": info[1]}
+    return {"mojo": version("mojo")}
 
 
 def metadata():
@@ -51,7 +85,7 @@ def metadata():
         "torch": str(torch.__version__),
         "cuda": torch.version.cuda,
         "cudnn": torch.backends.cudnn.version(),
-        "mojo": version("mojo"),
+        **compiler_metadata(ember),
         "numpy": version("numpy"),
         "python": platform.python_version(),
         "platform": platform.platform(),

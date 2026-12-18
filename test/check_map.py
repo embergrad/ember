@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE = ROOT / "scripts/stage_generic_map.py"
+CLI = ROOT / "python/ember_build.py"
 SUITE = """\
 from test.mojo.map_test import map_test
 
@@ -71,6 +72,14 @@ def main() raises:
 
 def check(root: Path, generic: bool, matrix: bool) -> None:
     destination = root / "pkg"
+    include = Path(
+        subprocess.check_output(
+            [sys.executable, CLI, "include"], cwd=root, text=True
+        ).strip()
+    )
+    selected = (include / "ember/ops/map.mojo").read_bytes()
+    if (b"# --- Ember generic map ---" in selected) != generic:
+        raise AssertionError(f"Unexpected map selection in {include}")
     root.joinpath("sentinel").write_text("protected")
     reject_stage(root, "already exists")
     if (root / "sentinel").read_text() != "protected" or (root / "ember").exists():
@@ -78,19 +87,21 @@ def check(root: Path, generic: bool, matrix: bool) -> None:
     if generic:
         subprocess.run([sys.executable, STAGE, "--output", destination], check=True)
     else:
-        reject_stage(destination, "1.2.0+ember.5.dev2")
+        reject_stage(destination, "1.2.0+ember.5")
         if destination.exists():
             raise AssertionError("Stock compiler created generic sources")
         shutil.copytree(ROOT / "ember", destination / "ember")
+    if (destination / "ember/ops/map.mojo").read_bytes() != selected:
+        raise AssertionError("CLI and staged map implementations differ")
     # Keep both the entry point and imports outside the checkout. A sibling
     # stock ember/ directory can otherwise silently hide the staged package.
     shutil.copytree(
         ROOT / "test", destination / "test", ignore=shutil.ignore_patterns("__*cache__")
     )
-    source = destination / "suite.mojo"
+    source = root / "suite.mojo"
     source.write_text(SUITE, encoding="utf-8")
     subprocess.run(
-        ["mojo", "run", source, "-I", destination], cwd=destination, check=True
+        [sys.executable, CLI, "run", "-I", destination, source], cwd=root, check=True
     )
     check_invalid(destination, "arity", 3, 2, "_ = map[op](a, b)")
     check_invalid(destination, "five_outputs", 2, 5, "_ = map[op](a, b)")
@@ -110,7 +121,7 @@ def check(root: Path, generic: bool, matrix: bool) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--generic", action="store_true", help="use the activated development SDK"
+        "--generic", action="store_true", help="expect the activated generic map SDK"
     )
     parser.add_argument(
         "--matrix", action="store_true", help="check all 66 multi-output arities"

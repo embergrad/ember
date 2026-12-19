@@ -1,4 +1,5 @@
-"""Host snapshots of optimizer state, independent of parameters and graphs."""
+"""Host snapshots of optimizer state, independent of parameters and graphs,
+and the group settings they hold."""
 
 from std.collections import Set
 from std.math import isinf, isnan
@@ -6,12 +7,6 @@ from std.math import isinf, isnan
 from ember.nn.param import ParamRef
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import is_recording
-
-comptime _SGD = 0
-"""The kind of `SGD` state."""
-comptime _ADAM = 1
-"""The kind of `Adam` state. Kinds 2 (AdamW), 3 (RMSprop) and 4 (Adagrad)
-are reserved."""
 
 comptime _LR = 0
 """The column of the learning rate, first in every settings row."""
@@ -22,14 +17,133 @@ comptime _BETA2 = 2
 comptime _EPS = 3
 comptime _WEIGHT_DECAY = 4
 
+comptime _Kinds = OptimizerState[DType.float32]
+"""The kind codes, for functions without a parameter type."""
 
-def _layout(kind: Int) raises -> Tuple[Int, Int]:
-    """The numbers of settings and of flags per group of an optimizer kind."""
-    if kind == _SGD:
-        return (1, 0)
-    if kind == _ADAM:
-        return (5, 1)
+
+struct AdamGroup[dtype: DType](Copyable, Movable):
+    """The settings of one group of `Adam` parameters.
+
+    The defaults are those of `torch.optim.Adam`.
+
+    Parameters:
+        dtype: The element type of the settings: `Adam.state_dtype`.
+    """
+
+    var lr: Scalar[Self.dtype]
+    """The learning rate."""
+    var beta1: Scalar[Self.dtype]
+    """The decay rate of the mean of the gradient."""
+    var beta2: Scalar[Self.dtype]
+    """The decay rate of the mean of the squared gradient."""
+    var eps: Scalar[Self.dtype]
+    """The term added to the denominator."""
+    var weight_decay: Scalar[Self.dtype]
+    """The weight decay factor, 0 for none."""
+    var decoupled_weight_decay: Bool
+    """Whether the decay scales the parameter, as AdamW does, instead of
+    adding `weight_decay * param` to the gradient. It can change until the
+    first step and is fixed after it."""
+
+    def __init__(
+        out self,
+        *,
+        lr: Scalar[Self.dtype] = 1e-3,
+        beta1: Scalar[Self.dtype] = 0.9,
+        beta2: Scalar[Self.dtype] = 0.999,
+        eps: Scalar[Self.dtype] = 1e-8,
+        weight_decay: Scalar[Self.dtype] = 0,
+        decoupled_weight_decay: Bool = False,
+    ):
+        """Create group settings.
+
+        Args:
+            lr: The learning rate.
+            beta1: The decay rate of the mean of the gradient.
+            beta2: The decay rate of the mean of the squared gradient.
+            eps: The term added to the denominator.
+            weight_decay: The weight decay factor.
+            decoupled_weight_decay: Whether to decay the parameter instead
+                of the gradient.
+        """
+        self.lr = lr
+        self.beta1 = beta1
+        self.beta2 = beta2
+        self.eps = eps
+        self.weight_decay = weight_decay
+        self.decoupled_weight_decay = decoupled_weight_decay
+
+    def _row(self) -> List[Scalar[Self.dtype]]:
+        return [self.lr, self.beta1, self.beta2, self.eps, self.weight_decay]
+
+
+def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
+    """The numbers of device settings, flags and host settings per group of
+    an optimizer kind.
+
+    Device settings form the table that the GPU kernels read when they run.
+    Flags select a kernel variant and host settings are only used when
+    buffers are allocated, as Adagrad's `initial_accumulator_value`. Both
+    are structural: they can change until the first step.
+    """
+    if kind == _Kinds.SGD:
+        return (1, 0, 0)
+    if kind == _Kinds.ADAM:
+        return (5, 1, 0)
     raise Error("unsupported optimizer kind ", kind)
+
+
+def _zero_columns(kind: Int) -> List[Int]:
+    """The device settings of a kind for which zero or nonzero is
+    structural, as SGD's and RMSprop's momentum. Adam has none."""
+    return []
+
+
+def _buffer_names(kind: Int) -> List[String]:
+    """The names of the per-parameter buffers of a kind, in state order.
+
+    SGD adds `momentum_buffer` with momentum.
+    """
+    if kind == _Kinds.ADAM:
+        return ["exp_avg", "exp_avg_sq"]
+    return []
+
+
+def _has_buffer[
+    S: DType
+](kind: Int, buffer: Int, row: List[Scalar[S]], flags: List[Bool]) -> Bool:
+    """Whether the parameters of a group with these settings hold buffer
+    `buffer` of `_buffer_names(kind)`.
+
+    Every Adam parameter holds both. Optional buffers, as SGD's
+    `momentum_buffer` only in groups with momentum, are decided here.
+    """
+    return True
+
+
+def _counts_steps[
+    S: DType
+](kind: Int, row: List[Scalar[S]], flags: List[Bool]) -> Bool:
+    """Whether the parameters of a group with these settings count steps.
+
+    Adam counts each parameter's steps with a gradient. SGD counts only in
+    groups with momentum, where step 0 means that the momentum buffer has
+    not started; elsewhere its steps stay 0.
+    """
+    return kind != _Kinds.SGD
+
+
+def _nonnegative(kind: Int, buffer: Int) -> Bool:
+    """Whether buffer `buffer` of a kind holds squares, which cannot be
+    negative."""
+    return kind == _Kinds.ADAM and buffer == 1
+
+
+def _part[T: Copyable](values: List[T], first: Int, count: Int) -> List[T]:
+    var out = List[T]()
+    for i in range(first, first + count):
+        out.append(values[i].copy())
+    return out^
 
 
 def _check_settings[
@@ -39,7 +153,7 @@ def _check_settings[
     var lr = values[first + _LR]
     if not (lr >= 0) or isinf(lr):
         raise Error("invalid learning rate")
-    if kind == _ADAM:
+    if kind == _Kinds.ADAM:
         var beta1 = values[first + _BETA1]
         var beta2 = values[first + _BETA2]
         var eps = values[first + _EPS]
@@ -57,32 +171,46 @@ struct OptimizerState[dtype: DType](Movable):
 
     The settings form a table with one row per group. Column 0 is the
     learning rate; Adam adds beta1, beta2, eps and weight_decay, and one
-    flag per group, decoupled_weight_decay.
+    flag per group, decoupled_weight_decay. Each parameter has a step
+    count and the buffers of its kind that its group needs, by name.
 
     Parameters:
         dtype: The parameter type. Half precision uses float32 state.
     """
 
+    comptime SGD = 0
+    """The kind of `SGD` state."""
+    comptime ADAM = 1
+    """The kind of `Adam` state, with or without decoupled weight decay."""
+    comptime RMSPROP = 2
+    """The kind of RMSprop state, planned for 0.5.3."""
+    comptime ADAGRAD = 3
+    """The kind of Adagrad state, planned for 0.5.3."""
+
     comptime S = DType.float64 if Self.dtype == DType.float64 else DType.float32
-    """Storage type of the settings and accumulators."""
+    """Storage type of the settings and buffers."""
 
     var kind: Int
-    """0 for SGD, 1 for Adam. 2 (AdamW), 3 (RMSprop) and 4 (Adagrad) are
-    reserved."""
+    """One of `SGD`, `ADAM`, `RMSPROP` and `ADAGRAD`."""
     var group_sizes: List[Int]
     """Ordered group sizes, one entry for an optimizer without groups."""
     var settings: List[Scalar[Self.S]]
     """Row-major settings, one row per group, the learning rate first."""
     var flags: List[Bool]
     """Row-major flags per group: Adam's decoupled_weight_decay."""
+    var host: List[Scalar[Self.S]]
+    """Row-major settings per group that only allocation uses. None of the
+    current kinds has any."""
     var shapes: List[List[Int]]
     """Expected parameter shapes in order."""
     var steps: List[Int]
-    """Adam's completed updates of each parameter."""
-    var exp_avg: List[Tensor[Self.S]]
-    """Adam first moments."""
-    var exp_avg_sq: List[Tensor[Self.S]]
-    """Adam second moments."""
+    """The completed steps of each parameter, 0 where its group does not
+    count steps (SGD)."""
+    var names: List[String]
+    """The names of the buffers of the kind, as torch names them."""
+    var buffers: List[List[Optional[Tensor[Self.S]]]]
+    """`buffers[k][i]` is buffer `names[k]` of parameter `i`, or None if
+    the parameter's group does not need it."""
     var master: List[Tensor[Self.S]]
     """Full precision master weights for low precision parameters."""
 
@@ -93,30 +221,137 @@ struct OptimizerState[dtype: DType](Movable):
         kind: Int,
     ) raises:
         """Create a snapshot header with one group, without settings or
-        buffers.
+        buffers, and with every step 0.
 
         Args:
             params: The ordered parameter references.
-            kind: 0 for SGD, 1 for Adam.
+            kind: `SGD` or `ADAM`.
 
         Raises:
-            If called during capture.
+            If called during capture or for an unsupported kind.
         """
         if is_recording():
             raise Error("optimizer state requires a step boundary")
+        _ = _layout(kind)
         self.kind = kind
         self.group_sizes = [len(params)]
         self.settings = List[Scalar[Self.S]]()
         self.flags = List[Bool]()
+        self.host = List[Scalar[Self.S]]()
         self.shapes = List[List[Int]]()
         for p in params:
             self.shapes.append(p.shape())
-        self.steps = List[Int]()
-        self.exp_avg = List[Tensor[Self.S]]()
-        self.exp_avg_sq = List[Tensor[Self.S]]()
+        self.steps = List[Int](length=len(params), fill=0)
+        self.names = _buffer_names(kind)
+        self.buffers = List[List[Optional[Tensor[Self.S]]]]()
+        for _ in range(len(self.names)):
+            var column = List[Optional[Tensor[Self.S]]]()
+            for _ in range(len(params)):
+                column.append(None)
+            self.buffers.append(column^)
         self.master = List[Tensor[Self.S]]()
 
+    def groups(self) -> Int:
+        """The number of groups.
+
+        Returns:
+            The length of `group_sizes`.
+        """
+        return len(self.group_sizes)
+
+    def adam_group(self, index: Int) raises -> AdamGroup[Self.S]:
+        """The settings of one group of Adam state.
+
+        Args:
+            index: Zero-based group index.
+
+        Returns:
+            A copy of the group's settings.
+
+        Raises:
+            For other kinds, an invalid index or a short settings table.
+        """
+        comptime columns = 5
+        if (
+            self.kind != Self.ADAM
+            or index < 0
+            or index >= self.groups()
+            or len(self.settings) < (index + 1) * columns
+            or len(self.flags) <= index
+        ):
+            raise Error("optimizer state: not an Adam group")
+        var first = index * columns
+        return AdamGroup[Self.S](
+            lr=self.settings[first + _LR],
+            beta1=self.settings[first + _BETA1],
+            beta2=self.settings[first + _BETA2],
+            eps=self.settings[first + _EPS],
+            weight_decay=self.settings[first + _WEIGHT_DECAY],
+            decoupled_weight_decay=self.flags[index],
+        )
+
+    def _buffer_index(self, name: String) raises -> Int:
+        for k in range(len(self.names)):
+            if self.names[k] == name:
+                return k
+        raise Error("optimizer state: no buffer ", name)
+
+    def has_buffer(self, name: String, index: Int) raises -> Bool:
+        """Whether a parameter holds a buffer.
+
+        Args:
+            name: The buffer, for example "exp_avg".
+            index: The parameter.
+
+        Returns:
+            True if the buffer is present.
+
+        Raises:
+            For a name that the kind does not have or an invalid index.
+        """
+        var k = self._buffer_index(name)
+        if index < 0 or index >= len(self.buffers[k]):
+            raise Error("optimizer state: invalid parameter index")
+        return Bool(self.buffers[k][index])
+
+    def buffer(self, name: String, index: Int) raises -> Tensor[Self.S]:
+        """A buffer of a parameter.
+
+        Args:
+            name: The buffer, for example "exp_avg".
+            index: The parameter.
+
+        Returns:
+            A view that shares the memory of the buffer in the state.
+
+        Raises:
+            For an unknown name, an invalid index or an absent buffer.
+        """
+        if not self.has_buffer(name, index):
+            raise Error("optimizer state: ", name, " is absent")
+        return self.buffers[self._buffer_index(name)][index].value().view()
+
+    def set_buffer(
+        mut self, name: String, index: Int, var tensor: Tensor[Self.S]
+    ) raises:
+        """Store a buffer of a parameter.
+
+        Args:
+            name: The buffer, for example "exp_avg".
+            index: The parameter.
+            tensor: The values, owned by the state from now on.
+
+        Raises:
+            For an unknown name or an invalid index.
+        """
+        var k = self._buffer_index(name)
+        if index < 0 or index >= len(self.buffers[k]):
+            raise Error("optimizer state: invalid parameter index")
+        self.buffers[k][index] = tensor^
+
     def _check(self, params: List[ParamRef[Self.dtype]], *, kind: Int) raises:
+        """Raise unless the state is complete and valid for `params` of
+        `kind`. Nothing is changed."""
         var n = len(params)
         if is_recording():
             raise Error("optimizer state requires a step boundary")
@@ -128,6 +363,7 @@ struct OptimizerState[dtype: DType](Movable):
             groups == 0
             or len(self.settings) != groups * layout[0]
             or len(self.flags) != groups * layout[1]
+            or len(self.host) != groups * layout[2]
         ):
             raise Error("optimizer state: invalid group layout")
         var total = 0
@@ -145,39 +381,53 @@ struct OptimizerState[dtype: DType](Movable):
         for i in range(n):
             if self.shapes[i] != params[i].shape():
                 raise Error("optimizer state: parameter shape mismatch")
-        var adam = kind == _ADAM
-        if len(self.steps) != (n if adam else 0):
+        if len(self.steps) != n:
             raise Error("optimizer state: wrong step count")
-        for s in self.steps:
-            if s < 0 or s >= 1 << 53:
-                raise Error("optimizer state: invalid step count")
-        self._validate(self.exp_avg, n if adam else 0)
-        self._validate(self.exp_avg_sq, n if adam else 0, variance=True)
-        self._validate(self.master, n if Self.dtype != Self.S else 0)
+        if self.names != _buffer_names(kind) or len(self.buffers) != len(
+            self.names
+        ):
+            raise Error("optimizer state: wrong buffers")
+        for column in self.buffers:
+            if len(column) != n:
+                raise Error("optimizer state: wrong buffer count")
+        var i = 0
+        for g in range(groups):
+            var row = _part(self.settings, g * layout[0], layout[0])
+            var flags = _part(self.flags, g * layout[1], layout[1])
+            var counts = _counts_steps(kind, row, flags)
+            for _ in range(self.group_sizes[g]):
+                var s = self.steps[i]
+                if s < 0 or s >= 1 << 53 or (s != 0 and not counts):
+                    raise Error("optimizer state: invalid step count")
+                for k in range(len(self.names)):
+                    ref buf = self.buffers[k][i]
+                    if Bool(buf) != _has_buffer(kind, k, row, flags):
+                        raise Error("optimizer state: wrong buffers")
+                    if buf:
+                        self._validate(
+                            buf.value(), i, nonnegative=_nonnegative(kind, k)
+                        )
+                i += 1
+        if len(self.master) != (n if Self.dtype != Self.S else 0):
+            raise Error("optimizer state: wrong buffer count")
+        for j in range(len(self.master)):
+            self._validate(self.master[j], j)
 
     def _validate(
-        self,
-        buffers: List[Tensor[Self.S]],
-        count: Int,
-        *,
-        variance: Bool = False,
+        self, buf: Tensor[Self.S], index: Int, *, nonnegative: Bool = False
     ) raises:
-        if len(buffers) != count:
-            raise Error("optimizer state: wrong buffer count")
-        for i in range(count):
-            ref buf = buffers[i]
-            if (
-                buf.shape() != self.shapes[i]
-                or not buf.device().is_cpu()
-                or not buf.is_contiguous()
-            ):
-                raise Error(
-                    "optimizer state: invalid buffer shape, device or layout"
-                )
-            for j in range(buf.size):
-                var x = buf.unsafe_ptr().unsafe_load(j)
-                if isnan(x) or isinf(x) or (variance and x < 0):
-                    raise Error("optimizer state: invalid buffer value")
+        if (
+            buf.shape() != self.shapes[index]
+            or not buf.device().is_cpu()
+            or not buf.is_contiguous()
+        ):
+            raise Error(
+                "optimizer state: invalid buffer shape, device or layout"
+            )
+        for j in range(buf.size):
+            var x = buf.unsafe_ptr().unsafe_load(j)
+            if isnan(x) or isinf(x) or (nonnegative and x < 0):
+                raise Error("optimizer state: invalid buffer value")
 
 
 def _independent[
@@ -191,12 +441,18 @@ def _independent[
 struct _Groups[dtype: DType](Movable):
     """A fixed partition of the parameters into groups and their settings.
 
-    Each group has a row of `columns` values, the learning rate first, and
-    host flags. Each participating GPU holds the values as a [groups,
-    columns] tensor that the kernels read when they run, so a change
-    applies on the next eager step and the next replay of a captured graph.
-    With `device_slots`, each GPU also holds the group index of every
-    parameter as int32.
+    Each group has a row of `columns` device values, the learning rate
+    first, host flags and host values. Each participating GPU holds the
+    device values as a [groups, columns] tensor that the kernels read when
+    they run, so a change applies on the next eager step and the next
+    replay of a captured graph. With `device_slots`, each GPU also holds
+    the group index of every parameter as int32.
+
+    The flags, the host values and whether the `_zero_columns` of the kind
+    are zero are structural: they decide the kernel variant and which
+    buffers exist. They can change until the first step (a step, a capture
+    or a loaded state) and are fixed after it. `update` reports a
+    structural change so that the optimizer can reallocate its buffers.
     """
 
     comptime S = OptimizerState[Self.dtype].S
@@ -205,6 +461,7 @@ struct _Groups[dtype: DType](Movable):
     var sizes: List[Int]
     var values: List[Scalar[Self.S]]
     var flags: List[Bool]
+    var host: List[Scalar[Self.S]]
     var slots: List[Int]
     var buffers: List[Tensor[Self.S]]
     var slot_buffers: List[Tensor[DType.int32]]
@@ -218,6 +475,7 @@ struct _Groups[dtype: DType](Movable):
         sizes: List[Int],
         values: List[Scalar[Self.S]],
         flags: List[Bool],
+        host: List[Scalar[Self.S]],
         *,
         device_slots: Bool = False,
     ) raises:
@@ -229,6 +487,7 @@ struct _Groups[dtype: DType](Movable):
             groups == 0
             or len(values) != groups * layout[0]
             or len(flags) != groups * layout[1]
+            or len(host) != groups * layout[2]
         ):
             raise Error("expected one row of settings per group")
         self.kind = kind
@@ -236,6 +495,7 @@ struct _Groups[dtype: DType](Movable):
         self.sizes = sizes.copy()
         self.values = values.copy()
         self.flags = flags.copy()
+        self.host = host.copy()
         self.slots = List[Int]()
         self.buffers = List[Tensor[Self.S]]()
         self.slot_buffers = List[Tensor[DType.int32]]()
@@ -272,10 +532,10 @@ struct _Groups[dtype: DType](Movable):
                 table.store(j, values[j])
             self.buffers.append(table.to(p.device()))
             if device_slots:
-                var host = Tensor[DType.int32]([len(params)])
+                var slots = Tensor[DType.int32]([len(params)])
                 for j in range(len(params)):
-                    host.store(j, Int32(self.slots[j]))
-                self.slot_buffers.append(host.to(p.device()))
+                    slots.store(j, Int32(self.slots[j]))
+                self.slot_buffers.append(slots.to(p.device()))
 
     @always_inline
     def slot(self, i: Int) -> Int:
@@ -297,37 +557,61 @@ struct _Groups[dtype: DType](Movable):
     def row(self, index: Int) raises -> List[Scalar[Self.S]]:
         if index < 0 or index >= self.groups():
             raise Error("invalid optimizer group index")
-        var row = List[Scalar[Self.S]]()
-        for c in range(self.columns):
-            row.append(self.value(index, c))
-        return row^
+        return _part(self.values, index * self.columns, self.columns)
 
     def flags_of(self, index: Int) -> List[Bool]:
         var count = len(self.flags) // self.groups()
-        var out = List[Bool]()
-        for c in range(count):
-            out.append(self.flags[index * count + c])
-        return out^
+        return _part(self.flags, index * count, count)
+
+    def host_of(self, index: Int) -> List[Scalar[Self.S]]:
+        var count = len(self.host) // self.groups()
+        return _part(self.host, index * count, count)
+
+    def counts_steps(self, group: Int) -> Bool:
+        """Whether the parameters of a group count their steps."""
+        return _counts_steps(
+            self.kind,
+            _part(self.values, group * self.columns, self.columns),
+            self.flags_of(group),
+        )
 
     def update(
-        mut self, index: Int, row: List[Scalar[Self.S]], flags: List[Bool]
-    ) raises:
-        """Validate a group's settings and flags, then write the changes.
+        mut self,
+        index: Int,
+        row: List[Scalar[Self.S]],
+        flags: List[Bool],
+        host: List[Scalar[Self.S]],
+    ) raises -> Bool:
+        """Validate a group's settings, then write the changes.
 
-        Flags reach the kernels by value, so they are fixed after the
-        first step.
+        Returns:
+            Whether a structural setting changed. Only possible before the
+            first step; the caller then reallocates its buffers.
         """
         if is_recording():
             raise Error("change optimizer settings outside graph capture")
         if index < 0 or index >= self.groups():
             raise Error("invalid optimizer group index")
         var count = len(self.flags) // self.groups()
-        if len(row) != self.columns or len(flags) != count:
+        var host_count = len(self.host) // self.groups()
+        if (
+            len(row) != self.columns
+            or len(flags) != count
+            or len(host) != host_count
+        ):
             raise Error("invalid optimizer group settings")
         _check_settings(self.kind, row, 0)
+        var structural = False
         for c in range(count):
-            if self.started and self.flags[index * count + c] != flags[c]:
-                raise Error("optimizer flags are fixed after the first step")
+            structural |= self.flags[index * count + c] != flags[c]
+        for c in range(host_count):
+            structural |= self.host[index * host_count + c] != host[c]
+        for c in _zero_columns(self.kind):
+            structural |= (self.value(index, c) == 0) != (row[c] == 0)
+        if structural and self.started:
+            raise Error(
+                "structural optimizer settings are fixed after the first step"
+            )
         for c in range(self.columns):
             var k = index * self.columns + c
             if self.values[k] == row[c]:
@@ -338,24 +622,29 @@ struct _Groups[dtype: DType](Movable):
             self.values[k] = row[c]
         for c in range(count):
             self.flags[index * count + c] = flags[c]
+        for c in range(host_count):
+            self.host[index * host_count + c] = host[c]
+        return structural
 
     def change(mut self, index: Int, lr: Scalar[Self.S]) raises:
         if not (lr >= 0) or isinf(lr):
             raise Error("invalid learning rate")
         var row = self.row(index)
         row[_LR] = lr
-        self.update(index, row, self.flags_of(index))
+        _ = self.update(index, row, self.flags_of(index), self.host_of(index))
 
     def save(self, mut state: OptimizerState[Self.dtype]):
         state.group_sizes = self.sizes.copy()
         state.settings = self.values.copy()
         state.flags = self.flags.copy()
+        state.host = self.host.copy()
 
     def restored(
         self,
         params: List[ParamRef[Self.dtype]],
         state: OptimizerState[Self.dtype],
     ) raises -> Self:
+        """The groups of a loaded state, which counts as the first step."""
         if self.sizes != state.group_sizes:
             raise Error("optimizer state: group layout mismatch")
         var groups = Self(
@@ -364,6 +653,7 @@ struct _Groups[dtype: DType](Movable):
             state.group_sizes,
             state.settings,
             state.flags,
+            state.host,
             device_slots=self.device_slots,
         )
         groups.started = True

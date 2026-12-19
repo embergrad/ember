@@ -1,5 +1,6 @@
 """Resume the next update, including new random inputs, on the same device."""
 
+import json
 import subprocess
 import sys
 import zipfile
@@ -106,6 +107,32 @@ np.save(sys.argv[2], ember.rand((3,3)).numpy())
     same(model.state_dict(named=True), new.state_dict(named=True))
     same(opt.state_dict(), resumed.state_dict())
     np.testing.assert_array_equal(ember.randn((3,)).numpy(), expected_next)
+
+
+def test_schema_names_the_kind(tmp_path):
+    # Checkpoints name the optimizer kind, not the class: an AdamW class
+    # and Adam with decoupled weight decay read each other's files.
+    class AdamW(ember.optim.Adam):
+        def __init__(self, params, lr=1e-3, weight_decay=1e-2):
+            super().__init__(
+                params, lr, weight_decay=weight_decay, decoupled_weight_decay=True
+            )
+
+    path = tmp_path / "run.npz"
+    model, _ = build()
+    opt = AdamW(model.parameters(), lr=0.01)
+    update(model, opt, "cpu")
+    ember.checkpoint.save(path, model, opt, step=1)
+    with np.load(path, allow_pickle=False) as archive:
+        assert json.loads(archive["schema"].tobytes())["optimizer"] == "Adam"
+    new, _ = build()
+    resumed = ember.optim.Adam(
+        new.parameters(), weight_decay=0.5, decoupled_weight_decay=True
+    )
+    assert ember.checkpoint.load(path, new, resumed) == 1
+    same(opt.state_dict(), resumed.state_dict())
+    with pytest.raises(ValueError):
+        ember.checkpoint.load(path, *build(ember.optim.SGD))
 
 
 def test_invalid_checkpoint_preserves_state(tmp_path):

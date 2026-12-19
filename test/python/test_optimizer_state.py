@@ -71,6 +71,36 @@ def test_adam_rejects_malformed_without_writes():
     _same(original, opt.state_dict())
 
 
+def test_sgd_steps_stay_zero():
+    # Version 3 has a step for each parameter of every kind. SGD counts
+    # steps only in groups with momentum, so they stay 0 here.
+    p, q = ember.nn.Parameter([1.0, 2.0]), ember.nn.Parameter([3.0])
+    opt = ember.optim.SGD([{"params": p}, {"params": q, "lr": 0.2}], lr=0.1)
+    _step(p, opt, 3.0)
+    state = opt.state_dict()
+    assert int(state["kind"]) == 0
+    assert set(state) == {
+        "version",
+        "kind",
+        "group_sizes",
+        "lr",
+        "shape.0",
+        "shape.1",
+        "step.0",
+        "step.1",
+    }
+    assert state["step.0"].dtype == np.int64 and int(state["step.0"]) == 0
+    for bad in (
+        {"step.1": np.array(1, np.int64)},
+        {"exp_avg.0": np.zeros(2, np.float32)},
+    ):
+        with pytest.raises(ValueError):
+            opt.load_state_dict({**state, **bad})
+    with pytest.raises(ValueError):
+        opt.load_state_dict({k: v for k, v in state.items() if k != "step.0"})
+    _same(state, opt.state_dict())
+
+
 @pytest.mark.parametrize("kind", [ember.optim.Adam, ember.optim.SGD])
 def test_optimizer_order_and_lr_validation(kind):
     p = ember.nn.Parameter([1.0, 2.0])

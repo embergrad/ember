@@ -14,7 +14,7 @@ from ember.nn import (
     get_rng_state,
     set_rng_state,
 )
-from ember.optim import Adam, AdamGroup, SGD
+from ember.optim import Adam, AdamGroup, OptimizerState, SGD
 from ember.tensor import Device, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
@@ -64,8 +64,8 @@ def _resume(mut results: TensorTestResults) raises:
         )
     assert_equal(resumed.bias.value.load(0), model.bias.value.load(0))
     assert_equal(
-        fresh.state_dict().exp_avg[0].load(0),
-        opt.state_dict().exp_avg[0].load(0),
+        fresh.state_dict().buffer("exp_avg", 0).load(0),
+        opt.state_dict().buffer("exp_avg", 0).load(0),
     )
 
 
@@ -95,9 +95,14 @@ def _check[dtype: DType](mut results: TensorTestResults) raises:
     )
     assert_equal(state.steps[0], 1)
     assert_equal(
-        a.state_dict().exp_avg[0].load(0), b.state_dict().exp_avg[0].load(0)
+        a.state_dict().buffer("exp_avg", 0).load(0),
+        b.state_dict().buffer("exp_avg", 0).load(0),
     )
-    state.exp_avg_sq[0].store(0, -1)
+    assert_equal(state.kind, OptimizerState[dtype].ADAM)
+    assert_true(state.names == ["exp_avg", "exp_avg_sq"])
+    assert_equal(state.adam_group(0).lr, a.group(0).lr)
+    var variance = state.buffer("exp_avg_sq", 0)
+    variance.store(0, -1)
     with assert_raises():
         b.load_state_dict(state)
     assert_equal(b.state_dict().steps[0], 2)
@@ -107,6 +112,16 @@ def _check[dtype: DType](mut results: TensorTestResults) raises:
     var t = SGD[dtype]([ParamRef(p)], lr=1)
     t.load_state_dict(snapshot)
     assert_equal(t.lr, s.lr)
+    # SGD without momentum has no buffers and counts no steps.
+    assert_equal(snapshot.kind, OptimizerState[dtype].SGD)
+    assert_equal(len(snapshot.names), 0)
+    assert_equal(snapshot.steps[0], 0)
+    with assert_raises():
+        _ = snapshot.adam_group(0)
+    snapshot.steps[0] = 1
+    with assert_raises():
+        t.load_state_dict(snapshot)
+    snapshot.steps[0] = 0
     comptime if dtype == DType.bfloat16:
         assert_equal(
             t.state_dict().master[0].load(0), snapshot.master[0].load(0)
@@ -211,6 +226,52 @@ def _groups[dtype: DType](device: Device) raises:
     assert_equal(restored.state_dict().steps[0], 4)
     assert_equal(p.value.cpu().load(0), Scalar[dtype](-0.875))
     assert_equal(q.value.cpu().load(0), Scalar[dtype](-1.625))
+
+
+def _structural[dtype: DType](device: Device) raises:
+    """decoupled_weight_decay takes effect until the first step, a capture
+    or a loaded state, and is fixed after it."""
+    var p = Parameter[dtype](Tensor[dtype].zeros([5], device))
+    var q = Parameter[dtype](Tensor[dtype].zeros([5], device))
+    var r = Parameter[dtype](Tensor[dtype].zeros([5], device))
+    p.value.fill(1.5)
+    q.value.fill(1.5)
+    r.value.fill(1.5)
+    p.grad.fill(0.25)
+    q.grad.fill(0.25)
+    ParamRef(p).set_has_grad(True)
+    ParamRef(q).set_has_grad(True)
+    var changed = Adam[dtype]([ParamRef(p)], lr=0.1, weight_decay=0.2)
+    var direct = Adam[dtype](
+        [ParamRef(q)], lr=0.1, weight_decay=0.2, decoupled_weight_decay=True
+    )
+    var group = changed.group(0)
+    for flag in [True, False, True]:
+        group.decoupled_weight_decay = flag
+        changed.set_group(0, group)
+    changed.step()
+    direct.step()
+    for i in range(5):
+        assert_equal(p.value.cpu().load(i), q.value.cpu().load(i))
+    group.decoupled_weight_decay = False
+    with assert_raises():
+        changed.set_group(0, group)
+    var loaded = Adam[dtype]([ParamRef(r)])
+    loaded.load_state_dict(direct.state_dict())
+    assert_true(loaded.group(0).decoupled_weight_decay)
+    with assert_raises():
+        loaded.set_group(0, group)
+    if device.is_gpu():
+        var captured = Adam[dtype]([ParamRef(r)])
+
+        def update() raises {mut captured}:
+            captured.step()
+
+        _ = capture(device, update)
+        group = captured.group(0)
+        group.decoupled_weight_decay = True
+        with assert_raises():
+            captured.set_group(0, group)
 
 
 def _ref_step(
@@ -364,7 +425,7 @@ def _adam_settings[
             actual = Float64(p.value.cpu().load(i))
         results.assert_close(actual, xp[0], "Adam p " + tag, atol=tol)
         results.assert_close(
-            Float64(state.exp_avg_sq[0].load(i)),
+            Float64(state.buffer("exp_avg_sq", 0).load(i)),
             xp[2],
             "Adam v " + tag,
             atol=tol,
@@ -377,7 +438,7 @@ def _adam_settings[
             actual = Float64(q.value.cpu().load(i))
         results.assert_close(actual, xq[0], "Adam q " + tag, atol=tol)
         results.assert_close(
-            Float64(state.exp_avg[1].load(i)),
+            Float64(state.buffer("exp_avg", 1).load(i)),
             xq[1],
             "Adam m " + tag,
             atol=tol,
@@ -454,6 +515,8 @@ def optimizer_state_test() raises:
             continue
         _groups[F32](device)
         _groups[DType.bfloat16](device)
+        _structural[F32](device)
+        _structural[DType.bfloat16](device)
     var cpu = Device.cpu()
     _adam_settings[F32](results, cpu, cpu)
     _adam_settings[DType.bfloat16](results, cpu, cpu)

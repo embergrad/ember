@@ -1719,32 +1719,68 @@ def _adam_settings(lr, betas, eps, weight_decay, decoupled_weight_decay):
     }
 
 
-def _state_layout(params, sizes, kind, version):
+_KIND_NAMES = ("SGD", "Adam", "RMSprop", "Adagrad")
+"""The optimizer name of each kind code in states and checkpoints. Adam
+covers AdamW, which is Adam with decoupled_weight_decay=True."""
+
+
+def _group_layout(kind, groups):
+    """The (dtype, shape) of each per-group setting of version 3."""
+    f64 = np.dtype(np.float64)
+    layout = {"lr": (f64, (groups,))}
+    if kind == 1:
+        layout["betas"] = (f64, (groups, 2))
+        layout["eps"] = (f64, (groups,))
+        layout["weight_decay"] = (f64, (groups,))
+        layout["decoupled_weight_decay"] = (np.dtype(np.bool_), (groups,))
+    return layout
+
+
+def _buffer_names(kind, settings):
+    """The buffers of each parameter of a group with these settings, named
+    as in torch. SGD will hold momentum_buffer only with momentum."""
+    return ("exp_avg", "exp_avg_sq") if kind == 1 else ()
+
+
+def _counts_steps(kind, settings):
+    """Whether the parameters of a group count their steps. SGD will count
+    only with momentum; its steps are 0 otherwise."""
+    return kind != 0
+
+
+_NONNEGATIVE = ("exp_avg_sq",)
+"""Buffers of squares."""
+
+
+def _slots(sizes):
+    return [g for g, size in enumerate(sizes) for _ in range(size)]
+
+
+def _state_layout(params, sizes, kind, version, settings=None):
     """The (dtype, shape) of each entry of an optimizer state version.
 
-    Version 3 has per-group settings and per-parameter steps. Versions 1
-    (one group) and 2 (several) are the 0.5.2 layouts, with shared Adam
+    Version 3 has per-group settings, a step count for each parameter and
+    the buffers that the settings of its group need. Versions 1 (one
+    group) and 2 (several) are the 0.5.2 layouts, with shared Adam
     settings and step count.
     """
     groups, i64, f64 = len(sizes), np.dtype(np.int64), np.dtype(np.float64)
+    f32 = np.dtype(np.float32)
     layout = {"version": (i64, ()), "kind": (i64, ())}
     if version == 3 or version == 2:
         layout["group_sizes"] = (i64, (groups,))
+    if version == 3:
+        layout.update(_group_layout(kind, groups))
+        for i, (p, slot) in enumerate(zip(params, _slots(sizes))):
+            layout[f"shape.{i}"] = (i64, (len(p.shape),))
+            layout[f"step.{i}"] = (i64, ())
+            for name in _buffer_names(kind, settings[slot]):
+                layout[f"{name}.{i}"] = (f32, tuple(p.shape))
+        return layout
     layout["lr"] = (f64, () if version == 1 else (groups,))
     for i, p in enumerate(params):
         layout[f"shape.{i}"] = (i64, (len(p.shape),))
     if kind == 0:
-        return layout
-    f32 = np.dtype(np.float32)
-    if version == 3:
-        layout["betas"] = (f64, (groups, 2))
-        for key in ("eps", "weight_decay"):
-            layout[key] = (f64, (groups,))
-        layout["decoupled_weight_decay"] = (np.dtype(np.bool_), (groups,))
-        for i, p in enumerate(params):
-            layout[f"step.{i}"] = (i64, ())
-            layout[f"exp_avg.{i}"] = (f32, tuple(p.shape))
-            layout[f"exp_avg_sq.{i}"] = (f32, tuple(p.shape))
         return layout
     for key in ("beta1", "beta2", "eps"):
         layout[key] = (f64, ())
@@ -1755,10 +1791,43 @@ def _state_layout(params, sizes, kind, version):
     return layout
 
 
-def _checked_optimizer_state(params, state, sizes, kind):
+def _array(state, key, dtype, shape):
+    x = state[key]
+    if not isinstance(x, np.ndarray) or x.dtype != dtype or x.shape != shape:
+        raise ValueError(f"invalid optimizer array {key}")
+    return x
+
+
+def _group_settings(kind, state, groups):
+    """The settings of each group of a version 3 state, validated."""
+    layout = _group_layout(kind, groups)
+    if not set(layout) <= set(state):
+        raise ValueError("optimizer state has missing or unexpected entries")
+    x = {k: _array(state, k, *layout[k]) for k in layout}
+    rates = [_rate(r) for r in x["lr"]]
+    if kind == 0:
+        return [{"lr": r} for r in rates]
+    try:
+        return [
+            _adam_settings(
+                rates[g],
+                x["betas"][g],
+                x["eps"][g],
+                x["weight_decay"][g],
+                bool(x["decoupled_weight_decay"][g]),
+            )
+            for g in range(groups)
+        ]
+    except ValueError:
+        raise ValueError("invalid Adam settings") from None
+
+
+def _checked_optimizer_state(params, state, sizes, kind, current):
     """Validate a state of version 3, 1 or 2 completely, before any change.
 
-    Returns the group settings, the Adam steps and the Adam moments.
+    Returns the group settings, the step of each parameter and the buffers
+    of each parameter by name. Versions 1 and 2 say nothing about weight
+    decay, so the groups keep their current decay settings.
     """
     version = state.get("version")
     if (
@@ -1770,16 +1839,14 @@ def _checked_optimizer_state(params, state, sizes, kind):
     version = int(version)
     if version not in (3, 2 if len(sizes) > 1 else 1):
         raise ValueError(f"unsupported optimizer state version {version}")
-    layout = _state_layout(params, sizes, kind, version)
+    groups, n = len(sizes), len(params)
+    settings = _group_settings(kind, state, groups) if version == 3 else None
+    layout = _state_layout(params, sizes, kind, version, settings)
     if set(state) != set(layout):
         raise ValueError("optimizer state has missing or unexpected entries")
 
     def array(key):
-        x = state[key]
-        dtype, shape = layout[key]
-        if not isinstance(x, np.ndarray) or x.dtype != dtype or x.shape != shape:
-            raise ValueError(f"invalid optimizer array {key}")
-        return x
+        return _array(state, key, *layout[key])
 
     expected = {"kind": kind, **{f"shape.{i}": p.shape for i, p in enumerate(params)}}
     if "group_sizes" in layout:
@@ -1787,40 +1854,44 @@ def _checked_optimizer_state(params, state, sizes, kind):
     for key, value in expected.items():
         if not np.array_equal(array(key), value):
             raise ValueError(f"incompatible optimizer state {key}")
-    groups, n = len(sizes), len(params)
-    rates = [_rate(x) for x in array("lr").reshape(groups)]
-    if kind == 0:
-        return [{"lr": r} for r in rates], [], []
+    slots = _slots(sizes)
     if version == 3:
-        betas, eps = array("betas"), array("eps")
-        decay, decoupled = array("weight_decay"), array("decoupled_weight_decay")
         steps = [int(array(f"step.{i}")) for i in range(n)]
-        names = ("exp_avg", "exp_avg_sq")
+        names = {}
     else:
-        b1, b2, e = (float(array(k)) for k in ("beta1", "beta2", "eps"))
-        betas, eps = [(b1, b2)] * groups, [e] * groups
-        decay, decoupled = [0.0] * groups, [False] * groups
-        steps = [int(array("steps"))] * n
-        names = ("m", "v")
-    try:
-        settings = [
-            _adam_settings(rates[g], betas[g], eps[g], decay[g], bool(decoupled[g]))
-            for g in range(groups)
-        ]
-    except ValueError:
-        raise ValueError("invalid Adam settings") from None
-    if not all(0 <= step < 2**53 for step in steps):
-        raise ValueError("invalid Adam step count")
-    moments = []
-    for i in range(n):
-        for key in names:
-            x = array(f"{key}.{i}")
-            if not np.isfinite(x).all() or (
-                key in ("v", "exp_avg_sq") and (x < 0).any()
-            ):
-                raise ValueError("invalid Adam moment")
-            moments.append(np.require(x, requirements=["C", "A"]))
-    return settings, steps, moments
+        rates = [_rate(x) for x in array("lr").reshape(groups)]
+        if kind == 0:
+            settings, steps = [{"lr": r} for r in rates], [0] * n
+        else:
+            b1, b2, e = (float(array(k)) for k in ("beta1", "beta2", "eps"))
+            try:
+                settings = [
+                    _adam_settings(
+                        rates[g],
+                        (b1, b2),
+                        e,
+                        current[g]["weight_decay"],
+                        current[g]["decoupled_weight_decay"],
+                    )
+                    for g in range(groups)
+                ]
+            except ValueError:
+                raise ValueError("invalid Adam settings") from None
+            steps = [int(array("steps"))] * n
+        names = {"exp_avg": "m", "exp_avg_sq": "v"}
+    for step, slot in zip(steps, slots):
+        if not 0 <= step < 2**53 or (step and not _counts_steps(kind, settings[slot])):
+            raise ValueError("invalid optimizer step count")
+    buffers = []
+    for i, slot in enumerate(slots):
+        held = {}
+        for name in _buffer_names(kind, settings[slot]):
+            x = array(f"{names.get(name, name)}.{i}")
+            if not np.isfinite(x).all() or (name in _NONNEGATIVE and (x < 0).any()):
+                raise ValueError(f"invalid optimizer buffer {name}.{i}")
+            held[name] = np.require(x, requirements=["C", "A"])
+        buffers.append(held)
+    return settings, steps, buffers
 
 
 class _Group(Mapping):
@@ -1850,6 +1921,9 @@ class _Group(Mapping):
 class _Optimizer:
     _kind = 0
     _keys = ("lr",)
+    _started = False
+    """Whether the optimizer stepped, was captured or loaded a state. The
+    structural settings are fixed from then on."""
 
     def _init(self, params, defaults):
         params = tuple(params)
@@ -1886,8 +1960,14 @@ class _Optimizer:
         for p in self._params:
             p._optimizers.add(self)
 
+    @staticmethod
+    def _structure(settings):
+        """The settings that decide kernels and buffers, fixed after the
+        first step."""
+        return ()
+
     def _set(self, index, key, value):
-        if key not in self._keys or key == "decoupled_weight_decay":
+        if key not in self._keys:
             raise KeyError(f"cannot change {key!r} of a parameter group")
         if key == "lr":
             rate = _rate(value)
@@ -1895,6 +1975,10 @@ class _Optimizer:
             self._settings[index]["lr"] = rate
             return
         settings = self._check({**self._settings[index], key: value})
+        if self._started and self._structure(settings) != self._structure(
+            self._settings[index]
+        ):
+            raise ValueError(f"{key} is fixed after the first step")
         self._opt.set_group(index, self._row(settings))
         self._settings[index] = settings
 
@@ -1902,7 +1986,8 @@ class _Optimizer:
     def param_groups(self) -> tuple:
         """Ordered group views. Assign a setting such as group["lr"] between
         steps to change it for both eager execution and existing captures.
-        Membership is fixed.
+        Membership is fixed. Structural settings, such as Adam's
+        decoupled_weight_decay, can change until the first step only.
         """
         return tuple(_Group(self, i) for i in range(len(self._groups)))
 
@@ -1920,58 +2005,68 @@ class _Optimizer:
         for settings in self._settings:
             settings["lr"] = rate
 
-    def _state_template(self, version):
-        layout = _state_layout(self._params, self._sizes, self._kind, version)
+    def _group_template(self):
+        """Zeroed arrays of the per-group settings of version 3."""
+        layout = _group_layout(self._kind, len(self._sizes))
+        return {k: np.zeros(shape, dtype) for k, (dtype, shape) in layout.items()}
+
+    def _group_settings(self, state):
+        """The validated group settings of a version 3 state."""
+        return _group_settings(self._kind, state, len(self._sizes))
+
+    def _state_template(self, version, settings=None):
+        """Zeroed arrays of a state version. Version 3 has the buffers that
+        `settings`, by default the current ones, need."""
+        layout = _state_layout(
+            self._params, self._sizes, self._kind, version, settings or self._settings
+        )
         return {k: np.zeros(shape, dtype) for k, (dtype, shape) in layout.items()}
 
     def state_dict(self) -> dict[str, np.ndarray]:
         """Copy settings, parameter shapes and any optimizer buffers to CPU arrays.
 
-        The layout is version 3: per-group settings, and for Adam the step,
-        exp_avg and exp_avg_sq of each parameter.
+        The layout is version 3: per-group settings, and the step and the
+        buffers (for Adam exp_avg and exp_avg_sq) of each parameter.
         """
         groups = self._settings
         state = {
             "version": np.array(3, dtype=np.int64),
             "kind": np.array(self._kind, dtype=np.int64),
             "group_sizes": np.array(self._sizes, dtype=np.int64),
-            "lr": np.array([h["lr"] for h in groups], dtype=np.float64),
-            **{
-                f"shape.{i}": np.asarray(p.shape, dtype=np.int64)
-                for i, p in enumerate(self._params)
-            },
         }
-        if self._kind == 1:
-            state["betas"] = np.array([h["betas"] for h in groups], dtype=np.float64)
-            for key in ("eps", "weight_decay"):
-                state[key] = np.array([h[key] for h in groups], dtype=np.float64)
-            state["decoupled_weight_decay"] = np.array(
-                [h["decoupled_weight_decay"] for h in groups], dtype=np.bool_
-            )
-            steps, *moments = self._opt.snapshot()
-            for i in range(len(self._params)):
-                state[f"step.{i}"] = np.array(steps[i], dtype=np.int64)
-                state[f"exp_avg.{i}"] = moments[2 * i]
-                state[f"exp_avg_sq.{i}"] = moments[2 * i + 1]
+        for key, (dtype, shape) in _group_layout(self._kind, len(groups)).items():
+            state[key] = np.array([h[key] for h in groups], dtype=dtype).reshape(shape)
+        steps, *buffers = self._opt.snapshot()
+        buffers = iter(buffers)
+        for i, (p, slot) in enumerate(zip(self._params, _slots(self._sizes))):
+            state[f"shape.{i}"] = np.asarray(p.shape, dtype=np.int64)
+            state[f"step.{i}"] = np.array(steps[i], dtype=np.int64)
+            for name in _buffer_names(self._kind, groups[slot]):
+                state[f"{name}.{i}"] = next(buffers)
         return state
 
     def _validate_state_dict(self, state):
-        return _checked_optimizer_state(self._params, state, self._sizes, self._kind)
+        return _checked_optimizer_state(
+            self._params, state, self._sizes, self._kind, self._settings
+        )
 
     def load_state_dict(self, state) -> None:
         """Restore after model weights, with the original group and parameter order.
 
         Accepts this version's layout and the layouts of Ember 0.5.2, whose
-        Adam settings and step count apply to every group and parameter.
+        Adam betas, epsilon and step count apply to every group and
+        parameter. They have no weight decay, so the groups keep theirs.
         Recapture training graphs after restoring a checkpoint. Changing
         group settings alone does not require recapture.
         """
-        settings, steps, moments = self._validate_state_dict(state)
-        self._restore(settings, steps, moments)
+        settings, steps, buffers = self._validate_state_dict(state)
+        self._restore(settings, steps, buffers)
         self._settings = settings
+        self._started = True
 
     def step(self) -> None:
         """Update each parameter that has a gradient."""
+        self._started = True
         self._opt.step()
 
     def zero_grad(self) -> None:
@@ -2001,8 +2096,8 @@ class SGD(_Optimizer):
     def _create(native, settings):
         return _ext.sgd(native, settings["lr"])
 
-    def _restore(self, settings, steps, moments):
-        self._opt.restore(self._sizes, [h["lr"] for h in settings])
+    def _restore(self, settings, steps, buffers):
+        self._opt.restore(self._sizes, [h["lr"] for h in settings], steps)
 
 
 class Adam(_Optimizer):
@@ -2013,7 +2108,8 @@ class Adam(_Optimizer):
     parameter counts the steps in which it had a gradient, as in torch.
     weight_decay adds weight_decay * p to the gradient; with
     decoupled_weight_decay=True it scales p by 1 - lr * weight_decay
-    instead, as torch.optim.AdamW. The decay mode is fixed per group.
+    instead, as torch.optim.AdamW. A group's decoupled_weight_decay can
+    change until the first step and is fixed after it.
     """
 
     _kind = 1
@@ -2055,11 +2151,16 @@ class Adam(_Optimizer):
         )
 
     @staticmethod
+    def _structure(settings):
+        return (settings["decoupled_weight_decay"],)
+
+    @staticmethod
     def _create(native, settings):
         return _ext.adam(native, Adam._row(settings))
 
-    def _restore(self, settings, steps, moments):
+    def _restore(self, settings, steps, buffers):
         rows = [self._row(h) for h in settings]
+        moments = [b[name] for b in buffers for name in ("exp_avg", "exp_avg_sq")]
         self._opt.restore(self._sizes, rows, steps, moments)
 
 

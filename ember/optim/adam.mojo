@@ -10,8 +10,8 @@ import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
 from ember.optim.state import (
+    AdamGroup,
     OptimizerState,
-    _ADAM,
     _BETA1,
     _BETA2,
     _EPS,
@@ -22,62 +22,6 @@ from ember.optim.state import (
 )
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
-
-
-struct AdamGroup[dtype: DType](Copyable, Movable):
-    """The settings of one group of `Adam` parameters.
-
-    The defaults are those of `torch.optim.Adam`.
-
-    Parameters:
-        dtype: The element type of the settings: `Adam.state_dtype`.
-    """
-
-    var lr: Scalar[Self.dtype]
-    """The learning rate."""
-    var beta1: Scalar[Self.dtype]
-    """The decay rate of the mean of the gradient."""
-    var beta2: Scalar[Self.dtype]
-    """The decay rate of the mean of the squared gradient."""
-    var eps: Scalar[Self.dtype]
-    """The term added to the denominator."""
-    var weight_decay: Scalar[Self.dtype]
-    """The weight decay factor, 0 for none."""
-    var decoupled_weight_decay: Bool
-    """Whether the decay scales the parameter, as AdamW does, instead of
-    adding `weight_decay * param` to the gradient. Fixed after the first
-    step."""
-
-    def __init__(
-        out self,
-        *,
-        lr: Scalar[Self.dtype] = 1e-3,
-        beta1: Scalar[Self.dtype] = 0.9,
-        beta2: Scalar[Self.dtype] = 0.999,
-        eps: Scalar[Self.dtype] = 1e-8,
-        weight_decay: Scalar[Self.dtype] = 0,
-        decoupled_weight_decay: Bool = False,
-    ):
-        """Create group settings.
-
-        Args:
-            lr: The learning rate.
-            beta1: The decay rate of the mean of the gradient.
-            beta2: The decay rate of the mean of the squared gradient.
-            eps: The term added to the denominator.
-            weight_decay: The weight decay factor.
-            decoupled_weight_decay: Whether to decay the parameter instead
-                of the gradient.
-        """
-        self.lr = lr
-        self.beta1 = beta1
-        self.beta2 = beta2
-        self.eps = eps
-        self.weight_decay = weight_decay
-        self.decoupled_weight_decay = decoupled_weight_decay
-
-    def _row(self) -> List[Scalar[Self.dtype]]:
-        return [self.lr, self.beta1, self.beta2, self.eps, self.weight_decay]
 
 
 struct Adam[dtype_: DType](Optimizer):
@@ -135,9 +79,10 @@ struct Adam[dtype_: DType](Optimizer):
     var _steps: List[Int]
     """The step count of each parameter on the CPU."""
     var _counts: List[Tensor[DType.float64]]
-    """On the GPU used, [parameters, 3] Float64 values: the step count and
-    the bias corrections of each parameter. A captured step must not take
-    them from the host."""
+    """On the GPU used, [parameters, 4] Float64 values per parameter: the
+    step count, the step size, the square root of the second bias
+    correction and the decoupled decay factor, written by `adam_count`. A
+    captured step must not take them from the host."""
 
     def __init__(
         out self,
@@ -188,10 +133,11 @@ struct Adam[dtype_: DType](Optimizer):
         )
         self._groups = _Groups[Self.dtype](
             params,
-            _ADAM,
+            OptimizerState[Self.dtype].ADAM,
             [len(params)],
             defaults._row(),
             [decoupled_weight_decay],
+            [],
             device_slots=True,
         )
         comptime S = Self.state_dtype
@@ -208,7 +154,9 @@ struct Adam[dtype_: DType](Optimizer):
                 self._master.append(p.tensor().cast[S]())
         if gpu.is_gpu():
             self._counts.append(
-                Tensor[DType.float64].zeros([len(params), 3], gpu)
+                Tensor[DType.float64].zeros(
+                    [len(params), gpu_train.ADAM_COUNT_COLUMNS], gpu
+                )
             )
         self.params = params^
         self.lr = lr
@@ -263,7 +211,13 @@ struct Adam[dtype_: DType](Optimizer):
             values.extend(g._row())
             flags.append(g.decoupled_weight_decay)
         var table = _Groups[Self.dtype](
-            self.params, _ADAM, sizes, values, flags, device_slots=True
+            self.params,
+            OptimizerState[Self.dtype].ADAM,
+            sizes,
+            values,
+            flags,
+            [],
+            device_slots=True,
         )
         self._groups = table^
         self.lr = groups[0].lr
@@ -307,7 +261,11 @@ struct Adam[dtype_: DType](Optimizer):
             For invalid settings, during capture, for a changed decay mode
             after the first step or if a device update fails.
         """
-        self._groups.update(index, group._row(), [group.decoupled_weight_decay])
+        # Adam's only structural setting, decoupled_weight_decay, selects
+        # the kernel at each step and needs no reallocation.
+        _ = self._groups.update(
+            index, group._row(), [group.decoupled_weight_decay], []
+        )
         if index == 0:
             self.lr = group.lr
 
@@ -362,7 +320,9 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             During capture or if a transfer fails.
         """
-        var state = OptimizerState[Self.dtype](self.params, kind=_ADAM)
+        var state = OptimizerState[Self.dtype](
+            self.params, kind=OptimizerState[Self.dtype].ADAM
+        )
         self._groups.save(state)
         state.settings[_LR] = self.lr
         state.steps = self._steps.copy()
@@ -370,10 +330,16 @@ struct Adam[dtype_: DType](Optimizer):
             var counts = self._counts[0].cpu()
             for i in range(len(self.params)):
                 if self.params[i].device().is_gpu():
-                    state.steps[i] = Int(counts.load(3 * i))
+                    state.steps[i] = Int(
+                        counts.load(gpu_train.ADAM_COUNT_COLUMNS * i)
+                    )
         for i in range(len(self.params)):
-            state.exp_avg.append(_independent(self._m[i], Device.cpu()))
-            state.exp_avg_sq.append(_independent(self._v[i], Device.cpu()))
+            state.set_buffer(
+                "exp_avg", i, _independent(self._m[i], Device.cpu())
+            )
+            state.set_buffer(
+                "exp_avg_sq", i, _independent(self._v[i], Device.cpu())
+            )
         for ref master in self._master:
             state.master.append(_independent(master, Device.cpu()))
         return state^
@@ -387,7 +353,7 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             For invalid state, capture or failed transfer before replacement.
         """
-        state._check(self.params, kind=_ADAM)
+        state._check(self.params, kind=OptimizerState[Self.dtype].ADAM)
         var restored = self._groups.restored(self.params, state)
         var masters = List[Tensor[Self.state_dtype]]()
         for i in range(len(state.master)):
@@ -398,15 +364,18 @@ struct Adam[dtype_: DType](Optimizer):
         var variances = List[Tensor[Self.state_dtype]]()
         for i in range(len(self.params)):
             var device = self.params[i].device()
-            moments.append(_independent(state.exp_avg[i], device))
-            variances.append(_independent(state.exp_avg_sq[i], device))
+            moments.append(_independent(state.buffer("exp_avg", i), device))
+            variances.append(
+                _independent(state.buffer("exp_avg_sq", i), device)
+            )
         var counts = List[Tensor[DType.float64]]()
         if len(self._counts):
+            comptime columns = gpu_train.ADAM_COUNT_COLUMNS
             var counter = Tensor[DType.float64].zeros(
-                [len(self.params), 3], Device.cpu()
+                [len(self.params), columns], Device.cpu()
             )
             for i in range(len(self.params)):
-                counter.store(3 * i, Float64(state.steps[i]))
+                counter.store(columns * i, Float64(state.steps[i]))
             counts.append(counter.to(self._counts[0].device()))
         self._counts = counts^
         self._m = moments^
@@ -494,12 +463,27 @@ struct Adam[dtype_: DType](Optimizer):
             while first < n:
                 var size = min(chunk, n - first)
                 var mask = SIMD[DType.uint64, chunk // 64](0)
+                # The group of the first parameter and where each later
+                # group starts, so the kernel does not load the groups.
+                comptime B = gpu_train.ADAM_COUNT_BOUNDS
+                var first_slot = self._groups.slot(first)
+                var bounds = SIMD[DType.int32, B](Int32(chunk))
+                var starts = 0
                 for j in range(size):
                     ref p = self.params[first + j]
                     if p.has_grad() and p.device().is_gpu():
                         mask[j // 64] = mask[j // 64] | (
                             UInt64(1) << UInt64(j % 64)
                         )
+                    if j and first_slot >= 0:
+                        var slot = self._groups.slot(first + j)
+                        var previous = self._groups.slot(first + j - 1)
+                        if slot != previous:
+                            if slot != previous + 1 or starts == B:
+                                first_slot = -1
+                            else:
+                                bounds[starts] = Int32(j)
+                                starts += 1
                 if mask.reduce_or() != 0:
                     gpu_train.adam_count(
                         ctx,
@@ -510,6 +494,8 @@ struct Adam[dtype_: DType](Optimizer):
                         first,
                         size,
                         mask,
+                        first_slot,
+                        bounds,
                     )
                 first += chunk
             for i in range(n):
@@ -538,7 +524,7 @@ struct Adam[dtype_: DType](Optimizer):
                         self._v[i]._gpu_ptr(),
                         p.size(),
                         row,
-                        counts.unsafe_offset(3 * i),
+                        counts.unsafe_offset(gpu_train.ADAM_COUNT_COLUMNS * i),
                     )
                 else:
                     gpu_train.adam_update(
@@ -550,7 +536,7 @@ struct Adam[dtype_: DType](Optimizer):
                         self._v[i]._gpu_ptr(),
                         p.size(),
                         row,
-                        counts.unsafe_offset(3 * i),
+                        counts.unsafe_offset(gpu_train.ADAM_COUNT_COLUMNS * i),
                     )
 
     def zero_grad(mut self):

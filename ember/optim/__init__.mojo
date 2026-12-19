@@ -3,5 +3,5 @@
 
 from .optimizer import Optimizer
 from .sgd import SGD
-from .adam import Adam, AdamGroup
-from .state import OptimizerState
+from .adam import Adam
+from .state import AdamGroup, OptimizerState

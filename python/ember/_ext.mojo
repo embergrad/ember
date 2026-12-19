@@ -187,9 +187,7 @@ def PyInit__ext() abi("C") -> PythonObject:
 
 def _gemm[
     dtype: DType
-](
-    result: PythonObject, a: PythonObject, b: PythonObject, mode: Int
-) raises:
+](result: PythonObject, a: PythonObject, b: PythonObject, mode: Int) raises:
     # Views without copies; the Python side made the arrays C-contiguous.
     var c = numpy_view[dtype](result)
     if mode == 2:
@@ -2296,6 +2294,20 @@ def _adam_groups(rows: PythonObject) raises -> List[AdamGroup[F32]]:
     return out^
 
 
+def _snapshot(state: OptimizerState[F32]) raises -> PythonObject:
+    """[steps], then for each parameter its present buffers in the order
+    of `state.names`."""
+    var steps = Python.list()
+    for step in state.steps:
+        steps.append(step)
+    var out = Python.list(steps)
+    for i in range(len(state.shapes)):
+        for ref name in state.names:
+            if state.has_buffer(name, i):
+                out.append(_to_numpy(state.buffer(name, i)))
+    return out
+
+
 struct PySGD(Movable, Writable):
     var opt: SGD[F32]
 
@@ -2304,17 +2316,23 @@ struct PySGD(Movable, Writable):
 
     @staticmethod
     def snapshot(py_self: PythonObject) raises -> PythonObject:
-        var s = py_self.downcast_value_ptr[Self]()[].opt.state_dict()
-        return PythonObject(Float64(s.settings[0]))
+        """[steps], then the buffers that are present, in parameter order."""
+        return _snapshot(py_self.downcast_value_ptr[Self]()[].opt.state_dict())
 
     @staticmethod
     def restore(
-        py_self: PythonObject, sizes: PythonObject, rates: PythonObject
+        py_self: PythonObject,
+        sizes: PythonObject,
+        rates: PythonObject,
+        steps: PythonObject,
     ) raises -> PythonObject:
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        var state = OptimizerState[F32](opt.params, kind=0)
+        var state = OptimizerState[F32](
+            opt.params, kind=OptimizerState[F32].SGD
+        )
         state.group_sizes = _ints(sizes)
         state.settings = _rates(rates)
+        state.steps = _ints(steps)
         opt.load_state_dict(state)
         return PythonObject(None)
 
@@ -2371,15 +2389,7 @@ struct PyAdam(Movable, Writable):
     @staticmethod
     def snapshot(py_self: PythonObject) raises -> PythonObject:
         """[steps, exp_avg.0, exp_avg_sq.0, exp_avg.1, ...]."""
-        var s = py_self.downcast_value_ptr[Self]()[].opt.state_dict()
-        var steps = Python.list()
-        for step in s.steps:
-            steps.append(step)
-        var out = Python.list(steps)
-        for i in range(len(s.exp_avg)):
-            out.append(_to_numpy(s.exp_avg[i]))
-            out.append(_to_numpy(s.exp_avg_sq[i]))
-        return out
+        return _snapshot(py_self.downcast_value_ptr[Self]()[].opt.state_dict())
 
     @staticmethod
     def restore(
@@ -2391,7 +2401,9 @@ struct PyAdam(Movable, Writable):
     ) raises -> PythonObject:
         """Rows as in `set_groups`; moments as `snapshot` returns them."""
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        var state = OptimizerState[F32](opt.params, kind=1)
+        var state = OptimizerState[F32](
+            opt.params, kind=OptimizerState[F32].ADAM
+        )
         state.group_sizes = _ints(sizes)
         for row in rows:
             var group = _adam_group(row)
@@ -2399,8 +2411,10 @@ struct PyAdam(Movable, Writable):
             state.flags.append(group.decoupled_weight_decay)
         state.steps = _ints(steps)
         for i in range(len(opt.params)):
-            state.exp_avg.append(from_numpy[F32](moments[2 * i]))
-            state.exp_avg_sq.append(from_numpy[F32](moments[2 * i + 1]))
+            state.set_buffer("exp_avg", i, from_numpy[F32](moments[2 * i]))
+            state.set_buffer(
+                "exp_avg_sq", i, from_numpy[F32](moments[2 * i + 1])
+            )
         opt.load_state_dict(state)
         return PythonObject(None)
 

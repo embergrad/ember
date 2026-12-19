@@ -349,10 +349,16 @@ def sgd_master[
 
 comptime ADAM_COUNT_CHUNK = 1024
 """Parameters per launch of `adam_count`: the bits of its mask."""
+comptime ADAM_COUNT_BOUNDS = 16
+"""Group starts within one chunk that `adam_count` takes by value."""
+comptime ADAM_COUNT_COLUMNS = 4
+"""Float64 values per parameter in the output of `adam_count`: the step
+count, the step size, the square root of the second bias correction and
+the decoupled decay factor."""
 
 
 def _adam_count_kernel[
-    sdtype: DType
+    sdtype: DType, from_slots: Bool
 ](
     counts: GpuPointer[DType.float64],
     slots: GpuPointer[DType.int32],
@@ -361,22 +367,43 @@ def _adam_count_kernel[
     first: Int64,
     size: Int64,
     mask: SIMD[DType.uint64, ADAM_COUNT_CHUNK // 64],
+    first_slot: Int32,
+    bounds: SIMD[DType.int32, ADAM_COUNT_BOUNDS],
 ):
     var j = Int(global_idx.x)
     if j >= Int(size):
         return
-    if (mask[j // 64] >> UInt64(j % 64)) & 1 == 0:
+    # Select the mask word and the group in registers. A dynamic index into
+    # a by-value vector, or a load of the group, would delay the loads of
+    # the count and the settings that the powers wait for.
+    var word = UInt64(0)
+    comptime for k in range(ADAM_COUNT_CHUNK // 64):
+        if j // 64 == k:
+            word = mask[k]
+    if (word >> UInt64(j % 64)) & 1 == 0:
         return
     var i = Int(first) + j
-    var row = Int(slots.unsafe_load(i)) * Int(columns)
-    var t = counts.unsafe_load(3 * i) + 1
+    var slot: Int
+    comptime if from_slots:
+        slot = Int(slots.unsafe_load(i))
+    else:
+        slot = Int(first_slot) + Int(
+            bounds.le(SIMD[DType.int32, ADAM_COUNT_BOUNDS](Int32(j)))
+            .cast[DType.int32]()
+            .reduce_add()
+        )
+    var row = slot * Int(columns)
+    var out = ADAM_COUNT_COLUMNS * i
+    # Issue the loads of the settings before the step count needs one.
+    var lr = Float64(settings.unsafe_load(row))
     var beta1 = Float64(settings.unsafe_load(row + 1))
     var beta2 = Float64(settings.unsafe_load(row + 2))
-    counts.unsafe_store(3 * i, t)
-    counts.unsafe_store(
-        3 * i + 1, Float64(settings.unsafe_load(row)) / (1 - beta1**t)
-    )
-    counts.unsafe_store(3 * i + 2, sqrt(1 - beta2**t))
+    var decay = Float64(settings.unsafe_load(row + 4))
+    var t = counts.unsafe_load(out) + 1
+    counts.unsafe_store(out, t)
+    counts.unsafe_store(out + 1, lr / (1 - beta1**t))
+    counts.unsafe_store(out + 2, sqrt(1 - beta2**t))
+    counts.unsafe_store(out + 3, 1 - lr * decay)
 
 
 def adam_count[
@@ -390,6 +417,8 @@ def adam_count[
     first: Int,
     size: Int,
     mask: SIMD[DType.uint64, ADAM_COUNT_CHUNK // 64],
+    first_slot: Int,
+    bounds: SIMD[DType.int32, ADAM_COUNT_BOUNDS],
 ) raises:
     """Queue one step of Adam's counts for up to `ADAM_COUNT_CHUNK`
     parameters from `first`, one thread each.
@@ -397,27 +426,51 @@ def adam_count[
     Parameter `first + j` counts if bit `j` of `mask` is set: its step
     `t = counts[i, 0]` grows by one, and its bias corrections become
     `counts[i, 1] = lr / (1 - beta1**t)` and
-    `counts[i, 2] = sqrt(1 - beta2**t)`, in Float64, with the settings of
-    its group. The mask is a kernel argument, so a captured step counts the
-    parameters that had a gradient when it was recorded.
+    `counts[i, 2] = sqrt(1 - beta2**t)`, and its decoupled decay factor
+    `counts[i, 3] = 1 - lr * weight_decay`, in Float64, with the settings
+    of its group when the kernel runs. The mask is a kernel argument, so a
+    captured step counts the parameters that had a gradient when it was
+    recorded.
 
     Parameters:
         sdtype: The element type of the settings.
 
     Args:
         ctx: The context of the GPU that holds the memory.
-        counts: [parameters, 3] Float64 values.
+        counts: [parameters, `ADAM_COUNT_COLUMNS`] Float64 values.
         slots: The group of each parameter.
-        settings: [groups, columns] settings: lr, beta1, beta2, ...
+        settings: [groups, columns] settings: lr, beta1, beta2, eps,
+            weight_decay.
         columns: The settings per group.
         first: The first parameter of the chunk.
         size: The parameters in the chunk, at most `ADAM_COUNT_CHUNK`.
         mask: The parameters that count, one bit each.
+        first_slot: The group of parameter `first`, or -1 to read every
+            group from `slots` in a second variant of the kernel.
+        bounds: The chunk index at which each later group starts, in
+            order, with unused entries at least `size`. Groups cover
+            consecutive parameters, so parameter `first + j` is in group
+            `first_slot` plus the number of bounds at most `j`.
 
     Raises:
         An error if the launch fails.
     """
-    ctx.enqueue_function[_adam_count_kernel[sdtype]](
+    if first_slot < 0:
+        ctx.enqueue_function[_adam_count_kernel[sdtype, True]](
+            counts,
+            slots,
+            settings,
+            Int64(columns),
+            Int64(first),
+            Int64(size),
+            mask,
+            Int32(first_slot),
+            bounds,
+            grid_dim=_blocks(size),
+            block_dim=_BLOCK,
+        )
+        return
+    ctx.enqueue_function[_adam_count_kernel[sdtype, False]](
         counts,
         slots,
         settings,
@@ -425,6 +478,8 @@ def adam_count[
         Int64(first),
         Int64(size),
         mask,
+        Int32(first_slot),
+        bounds,
         grid_dim=_blocks(size),
         block_dim=_BLOCK,
     )
@@ -455,9 +510,7 @@ def _adam_kernel[
     var w = master.unsafe_load(i)
     if decay != 0:
         comptime if decoupled:
-            w = w * Scalar[sdtype](
-                1 - Float64(settings.unsafe_load(0)) * Float64(decay)
-            )
+            w = w * Scalar[sdtype](state.unsafe_load(3))
         else:
             g = w.fma(decay, g)
     var m_old = m.unsafe_load(i)
@@ -490,9 +543,10 @@ def adam_update[
     `adam_count` left in `state`.
 
     The kernel reads the group's settings when it runs: beta1, beta2, eps
-    and weight_decay at offsets 1 to 4 of `settings`, and for decoupled
-    decay the learning rate at offset 0. A weight decay of 0 skips the
-    decay, as in torch.
+    and weight_decay at offsets 1 to 4 of `settings`. Decoupled decay
+    scales the parameter by the factor `1 - lr * weight_decay` that
+    `adam_count` computed in Float64. A weight decay of 0 skips the decay,
+    as in torch.
 
     The moments and the update are in `sdtype`. If it differs from
     `dtype` (a 16-bit parameter), `master` is the parameter's wider copy:

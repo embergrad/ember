@@ -9,12 +9,7 @@ from ember.kernels.cpu.optim import sgd_master
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
-from ember.optim.state import (
-    OptimizerState,
-    _Groups,
-    _independent,
-    _SGD,
-)
+from ember.optim.state import OptimizerState, _Groups, _independent
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
@@ -81,7 +76,7 @@ struct SGD[dtype_: DType](Optimizer):
             for p in params:
                 self._master.append(p.tensor().cast[Self.state_dtype]())
         self._groups = _Groups[Self.dtype](
-            params, _SGD, [len(params)], [lr], []
+            params, OptimizerState[Self.dtype].SGD, [len(params)], [lr], [], []
         )
         self.params = params^
         self.lr = lr
@@ -102,7 +97,9 @@ struct SGD[dtype_: DType](Optimizer):
             raise Error("configure nonempty groups before the first step")
         if len(sizes) != len(rates):
             raise Error("expected one learning rate per group")
-        var groups = _Groups[Self.dtype](self.params, _SGD, sizes, rates, [])
+        var groups = _Groups[Self.dtype](
+            self.params, OptimizerState[Self.dtype].SGD, sizes, rates, [], []
+        )
         self._groups = groups^
         self.lr = rates[0]
 
@@ -157,7 +154,10 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             During capture or if a transfer fails.
         """
-        var state = OptimizerState[Self.dtype](self.params, kind=_SGD)
+        # Every step is 0: SGD counts steps only in groups with momentum.
+        var state = OptimizerState[Self.dtype](
+            self.params, kind=OptimizerState[Self.dtype].SGD
+        )
         for ref master in self._master:
             state.master.append(_independent(master, Device.cpu()))
         self._groups.save(state)
@@ -173,7 +173,7 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             For invalid state, capture or failed transfer before replacement.
         """
-        state._check(self.params, kind=_SGD)
+        state._check(self.params, kind=OptimizerState[Self.dtype].SGD)
         var restored = self._groups.restored(self.params, state)
         var masters = List[Tensor[Self.state_dtype]]()
         for i in range(len(state.master)):
@@ -201,6 +201,9 @@ struct SGD[dtype_: DType](Optimizer):
 
     @always_inline
     def _step(mut self) raises:
+        # Groups with momentum will count their steps on the device, where
+        # step 0 marks a momentum buffer that has not started. Plain SGD
+        # has no counts and no count kernel.
         comptime if Self.dtype != Self.state_dtype:
             self._step_master()
         else:

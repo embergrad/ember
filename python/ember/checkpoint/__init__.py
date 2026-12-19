@@ -8,14 +8,21 @@ from pathlib import Path
 
 import numpy as np
 
-from .._api import Adam, Module, SGD, _validate_rng_state, get_rng_state, set_rng_state
+from .._api import (
+    _KIND_NAMES,
+    Module,
+    _Optimizer,
+    _validate_rng_state,
+    get_rng_state,
+    set_rng_state,
+)
 
 __all__ = ["save", "load"]
 
 
 def _schema(model, optimizer):
-    if not isinstance(model, Module) or type(optimizer) not in (Adam, SGD):
-        raise TypeError("expected an Ember Module and an Adam or SGD optimizer")
+    if not isinstance(model, Module) or not isinstance(optimizer, _Optimizer):
+        raise TypeError("expected an Ember Module and an Ember optimizer")
     names = {id(p): name for name, p in model.named_parameters()}
     try:
         order = [names[id(p)] for p in optimizer._params]
@@ -24,7 +31,10 @@ def _schema(model, optimizer):
     description = {
         "format": "ember.training.v1",
         "rng": "mojo-1.2.0-philox4x32-10-v1",
-        "optimizer": type(optimizer).__name__,
+        # The name of the kind, so that Adam with decoupled weight decay
+        # and AdamW read each other's files. 0.5.2 wrote the class name,
+        # which is the same for SGD and Adam.
+        "optimizer": _KIND_NAMES[optimizer._kind],
         "slots": order,
         "modules": [
             (path, type(m).__module__, type(m).__qualname__)
@@ -120,31 +130,50 @@ def _read(path, expected):
     return expected
 
 
+def _small(archive, key, nbytes):
+    """The array of an uncompressed entry of about `nbytes`, or None."""
+    try:
+        entry = archive.getinfo(key + ".npy")
+    except KeyError:
+        return None
+    if entry.file_size > nbytes + 1024 or entry.compress_type != zipfile.ZIP_STORED:
+        return None
+    with archive.open(entry) as stream:
+        try:
+            return np.load(stream, allow_pickle=False)
+        except Exception:
+            return None
+
+
 def _expected(path, model, optimizer):
-    # A 0.5.2 checkpoint has the version 1 or 2 optimizer layout. Read only
-    # the small version entry; _read checks everything else.
+    # The optimizer entries depend on the format version: a 0.5.2
+    # checkpoint has the version 1 or 2 layout. In version 3 the group
+    # settings decide which buffers each parameter has. Read only these
+    # small entries; _read checks everything else.
     expected = _snapshot(model, optimizer, 0)
     with zipfile.ZipFile(path) as archive:
-        try:
-            entry = archive.getinfo("optimizer.version.npy")
-        except KeyError:
+        version = _small(archive, "optimizer.version", 0)
+        if not (
+            isinstance(version, np.ndarray)
+            and version.dtype == np.int64
+            and version.shape == ()
+            and int(version) in (1, 2, 3)
+        ):
             return expected
-        if entry.file_size > 1024 or entry.compress_type != zipfile.ZIP_STORED:
-            return expected
-        with archive.open(entry) as stream:
+        settings = None
+        if int(version) == 3:
+            groups = {}
+            for key, x in optimizer._group_template().items():
+                groups[key] = _small(archive, "optimizer." + key, x.nbytes)
+                if groups[key] is None:
+                    return expected
             try:
-                version = np.load(stream, allow_pickle=False)
-            except Exception:
+                settings = optimizer._group_settings(groups)
+            except ValueError:
                 return expected
-    if (
-        isinstance(version, np.ndarray)
-        and version.dtype == np.int64
-        and version.shape == ()
-        and int(version) in (1, 2)
-    ):
-        expected = {k: v for k, v in expected.items() if not k.startswith("optimizer.")}
-        template = optimizer._state_template(int(version))
-        expected.update(("optimizer." + k, x) for k, x in template.items())
+    expected = {k: v for k, v in expected.items() if not k.startswith("optimizer.")}
+    template = optimizer._state_template(int(version), settings)
+    expected.update(("optimizer." + k, x) for k, x in template.items())
     return expected
 
 

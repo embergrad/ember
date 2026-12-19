@@ -237,6 +237,47 @@ def test_adam_counts_beyond_one_chunk(device):
     assert {int(state[f"step.{i}"]) for i in range(1300)} == {2}
 
 
+@pytest.mark.parametrize("count", [17, 18])
+@pytest.mark.parametrize("device", DEVICES)
+def test_adam_counts_with_many_groups(device, count):
+    # The GPU passes up to 16 group starts per launch by value and reads
+    # the groups from memory beyond that.
+    groups = [
+        (1, {"lr": 0.001 * (k + 1), "betas": (0.5 + 0.02 * k, 0.9 + 0.005 * k)})
+        for k in range(count)
+    ]
+    pair = Pair(ADAM, device, groups, shapes=[(3,)] * count)
+    for step in range(4):
+        pair.step([i for i in range(count) if (i + step) % 4])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_decoupled_weight_decay_until_the_first_step(device):
+    # torch reads the flag at every step. Ember selects the kernel with it,
+    # so it can change until the first step and is fixed after it.
+    groups = [(2, {"weight_decay": 0.1}), (1, {})]
+    pair = Pair(ADAM, device, groups, lr=0.02, weight_decay=0.05)
+    pair.set(0, "decoupled_weight_decay", True)
+    pair.set(1, "decoupled_weight_decay", True)
+    pair.set(1, "decoupled_weight_decay", False)
+    for _ in range(3):
+        pair.step()
+    with pytest.raises(ValueError):
+        pair.opt.param_groups[0]["decoupled_weight_decay"] = False
+    pair.set(1, "weight_decay", 0.2)
+    pair.step()
+    # A loaded state and a capture count as the first step too.
+    pair.resume()
+    with pytest.raises(ValueError):
+        pair.opt.param_groups[1]["decoupled_weight_decay"] = True
+    pair.step()
+    if device == "gpu":
+        fresh = Pair(ADAM, device, groups, weight_decay=0.05)
+        fresh.capture()
+        with pytest.raises(ValueError):
+            fresh.opt.param_groups[0]["decoupled_weight_decay"] = True
+
+
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 @pytest.mark.parametrize("kind", [ADAM, ADAMW, SGD], ids=["adam", "adamw", "sgd"])
 def test_replay_with_changed_settings(kind):
@@ -379,9 +420,11 @@ def test_group_settings_validation(kind):
                 first[key] = bad
             with pytest.raises(ValueError):
                 kind([{"params": p, key: bad}])
-        for key in ("params", "decoupled_weight_decay", "momentum"):
+        for key in ("params", "momentum"):
             with pytest.raises(KeyError):
                 first[key] = 0
+        with pytest.raises(ValueError):
+            first["decoupled_weight_decay"] = 0
         for key, value in before.items():
             np.testing.assert_array_equal(opt.state_dict()[key], value)
         with pytest.raises(ValueError):

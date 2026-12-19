@@ -136,6 +136,16 @@ def run_sgd[dtype: DType](index: Int, n: Int, plan: Plan) raises:
     verify(p, n, steps, index, mode, 0)
 
 
+def first_count(steps: Int) -> Int:
+    """The Adam step count of Ember 0.5.2 and earlier."""
+    return steps
+
+
+def first_count(steps: List[Int]) -> Int:
+    """The first parameter's Adam step count, from Ember 0.5.3 on."""
+    return steps[0]
+
+
 def run_adam(index: Int, n: Int, plan: Plan) raises:
     comptime F = DType.float32
     var gpu = Device.gpu()
@@ -149,7 +159,7 @@ def run_adam(index: Int, n: Int, plan: Plan) raises:
     steps += time_mode(opt, graph, gpu, index, mode, plan)
     # A constant gradient gives the same update at every step, so only
     # the counter shows whether graph replays advance the bias correction.
-    if opt.state_dict().steps != steps:
+    if first_count(opt.state_dict().steps) != steps:
         raise Error("bad step counter ", index)
     verify(p, n, steps, index, mode, 1e-5)
 

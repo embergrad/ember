@@ -45,6 +45,22 @@ PRESETS = {
         repeat=True,
         cases=FP32 + [("sgd", 65536), ("sgd_bf16", 1048576), ("sgd_bf16", 65539)],
     ),
+    "step1": dict(
+        warmup=1024,
+        updates=512,
+        rounds=17,
+        repeat=True,
+        cases=[(o, n) for o in ("sgd", "sgd_bf16", "adam") for n in (65539, 1048576)],
+    ),
+    # Needs decoupled weight decay, so Ember 0.5.3 or later on both sides.
+    "decay": dict(
+        warmup=1024,
+        updates=512,
+        rounds=17,
+        repeat=True,
+        cases=[("adamw", 65539), ("adamw", 1048576)],
+        source="bench_decay.mojo",
+    ),
     "tail": dict(
         warmup=1024, updates=1024, rounds=33, repeat=True, cases=[("sgd_bf16", 65539)]
     ),
@@ -53,7 +69,7 @@ TRACE_PLAN = (64, 64, 1)  # warm-up, updates, repetitions of the traced build
 MODES = ("eager", "graph")
 LR = 2.0**-8
 TELEMETRY_S = 0.1
-PRECISION = {"sgd": "fp32", "adam": "fp32", "sgd_bf16": "bf16"}
+PRECISION = {"sgd": "fp32", "adam": "fp32", "adamw": "fp32", "sgd_bf16": "bf16"}
 
 
 def case_name(optimizer, n):
@@ -83,7 +99,9 @@ def checkout(source, dest):
     path = Path(source).expanduser()
     if (path / "ember" / "__init__.mojo").is_file():
         shutil.copytree(
-            path / "ember", dest / "ember", ignore=shutil.ignore_patterns("__mojocache__")
+            path / "ember",
+            dest / "ember",
+            ignore=shutil.ignore_patterns("__mojocache__"),
         )
         repo = path.resolve()
         state = spark_run.repo_state(repo)
@@ -104,13 +122,20 @@ def checkout(source, dest):
     )
 
 
-def build(driver, env, tree, spark):
-    bench = HERE / "bench.mojo"
+def build(driver, env, tree, spark, source):
+    bench = HERE / source
     timing, trace = tree / "bench", tree / "bench-trace"
     common = [driver, "build", "-I", str(tree)]
     subprocess.run([*common, str(bench), "-o", str(timing)], check=True, env=env)
-    collector = ["-D", "EMBER_SPARK=1", "-Xlinker", str(spark / "native" / "libspark.so")]
-    subprocess.run([*common, *collector, str(bench), "-o", str(trace)], check=True, env=env)
+    collector = [
+        "-D",
+        "EMBER_SPARK=1",
+        "-Xlinker",
+        str(spark / "native" / "libspark.so"),
+    ]
+    subprocess.run(
+        [*common, *collector, str(bench), "-o", str(trace)], check=True, env=env
+    )
     return timing, trace
 
 
@@ -180,7 +205,9 @@ def _check_point(run, lines, index, optimizer, n, words, ctx):
 def record_trace(run, outcome, cases, ctx, verified):
     """Log the summed kernel time per update of each case's traced window."""
     states = checks(outcome.lines, cases, verified, ("trace", ctx["mode"]))
-    kernels = [json.loads(line) for line in run.path("trace.jsonl").read_text().splitlines()]
+    kernels = [
+        json.loads(line) for line in run.path("trace.jsonl").read_text().splitlines()
+    ]
     summary = kernels.pop()
     if summary["kernels"] != len(kernels) or summary["failed"] or summary["dropped"]:
         raise RuntimeError(f"incomplete Spark trace {summary}")
@@ -189,7 +216,9 @@ def record_trace(run, outcome, cases, ctx, verified):
     for index, (optimizer, n) in enumerate(cases):
         blocks = [k for k in kernels if k["step_id"] == 2 * index + mode + 1]
         if not blocks or len(blocks) % updates:
-            raise RuntimeError(f"case {index} has {len(blocks)} kernels for {updates} updates")
+            raise RuntimeError(
+                f"case {index} has {len(blocks)} kernels for {updates} updates"
+            )
         at = next(t for t, line in outcome.lines if line.startswith(f"run {index} "))
         run.log(
             "point",
@@ -218,13 +247,19 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
     plan = shared["plan"]
     base = dict(
         repos=arm["repos"],
-        framework={"name": "ember", "version": arm["revision"]["version"], "mode": mode},
+        framework={
+            "name": "ember",
+            "version": arm["revision"]["version"],
+            "mode": mode,
+        },
         compiler=shared["compiler"],
         hardware=shared["hardware"],
         dataset=None,
         seed=None,
     )
-    config = dict(shared["config"], arm=ctx["arm"], pair=ctx["trial"], position=ctx["position"])
+    config = dict(
+        shared["config"], arm=ctx["arm"], pair=ctx["trial"], position=ctx["position"]
+    )
     target = Run(
         root,
         group,
@@ -252,11 +287,18 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
         try:
             with target:
                 if timing.status != "completed":
-                    target.end("failed", reason="The untraced control failed, so the traced window did not run")
+                    target.end(
+                        "failed",
+                        reason="The untraced control failed, so the traced window did not run",
+                    )
                 else:
                     env = dict(os.environ, SPARK_TRACE=str(target.path("trace.jsonl")))
-                    with telemetry(target.path("gpu.jsonl"), shared["spark"], TELEMETRY_S):
-                        traced = execute(command(arm["trace"], TRACE_PLAN, mode, cases), env)
+                    with telemetry(
+                        target.path("gpu.jsonl"), shared["spark"], TELEMETRY_S
+                    ):
+                        traced = execute(
+                            command(arm["trace"], TRACE_PLAN, mode, cases), env
+                        )
                     target.path("trace.log").write_bytes(traced.stdout)
                     if traced.status == "completed":
                         record_trace(target, traced, cases, ctx, verified)
@@ -284,7 +326,11 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
             )
     for run in (target, control):
         problem = spark_run.check_dashboard(run.id, run.folder, dashboard)
-        print(run.id, "written" + (f" ({problem})" if problem else ", visible in Spark"), flush=True)
+        print(
+            run.id,
+            "written" + (f" ({problem})" if problem else ", visible in Spark"),
+            flush=True,
+        )
     for outcome in (timing, traced):
         if outcome and outcome.status == "interrupted":
             raise KeyboardInterrupt
@@ -304,7 +350,9 @@ def load_group(group_dir):
         if len(ends) == 1 and ends[0]["status"] == "completed":
             runs[events[0]["run_id"]] = events
     targets = {i: e for i, e in runs.items() if e[0]["role"] != "control"}
-    controls = {e[0]["control_for"]: e for e in runs.values() if e[0]["role"] == "control"}
+    controls = {
+        e[0]["control_for"]: e for e in runs.values() if e[0]["role"] == "control"
+    }
     return targets, controls
 
 
@@ -320,7 +368,9 @@ def summarize(group_dir):
             continue
         for case in {e["case"] for e in events if e["kind"] == "point"}:
             device = next(
-                e for e in events if e["kind"] == "point" and e["case"] == case and e["phase"] == "steady"
+                e
+                for e in events
+                if e["kind"] == "point" and e["case"] == case and e["phase"] == "steady"
             )
             reps = [
                 e["elapsed_ns"] / e["iterations"] / 1000
@@ -328,18 +378,20 @@ def summarize(group_dir):
                 if e["kind"] == "point" and e["case"] == case and e["phase"] == "steady"
             ]
             key = (case, head["framework"]["mode"])
-            table.setdefault(key, {}).setdefault(head["config"]["arm"], {})[head["config"]["pair"]] = (
+            table.setdefault(key, {}).setdefault(head["config"]["arm"], {})[
+                head["config"]["pair"]
+            ] = (
                 statistics.median(reps),
                 device["device_sum_ns"] / device["iterations"] / 1000,
             )
     print(f"{group_dir}: times in µs per update, wall from untraced controls")
-    print(f"{'case':<24}{'mode':<7}{'build':<11}{'wall':>8}{'device':>8}  wall ratio (min..max)    device ratio")
+    print(
+        f"{'case':<24}{'mode':<7}{'build':<11}{'wall':>8}{'device':>8}  wall ratio (min..max)    device ratio"
+    )
     for (case, mode), arms in sorted(table.items()):
         base = arms.get("baseline", {})
         label = f"{case:<24}{mode:<7}"
-        for arm in ("baseline", "candidate", "repeat"):
-            if arm not in arms:
-                continue
+        for arm in sorted(arms, key=lambda a: (a != "baseline", a == "repeat", a)):
             rows = arms[arm]
             wall = statistics.median(r[0] for r in rows.values())
             device = statistics.median(r[1] for r in rows.values())
@@ -356,22 +408,41 @@ def summarize(group_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("baseline", nargs="?", help="Git revision or Ember checkout")
-    parser.add_argument("candidate", nargs="?", help="Git revision or Ember checkout")
-    parser.add_argument("--group", required=True, help="Spark group, such as optim-053-pairs")
+    parser.add_argument(
+        "sources",
+        nargs="*",
+        help="Git revisions or Ember checkouts: the baseline, then one or more candidates",
+    )
+    parser.add_argument(
+        "--group", required=True, help="Spark group, such as optim-053-pairs"
+    )
     parser.add_argument("--preset", choices=PRESETS, default="bfmix")
-    parser.add_argument("--trials", type=int, default=6, help="Runs per build and mode, default 6")
-    parser.add_argument("--runs", type=Path, default=Path.home() / "dev/data/openimages/runs")
-    parser.add_argument("--spark", type=Path, default=Path(os.environ.get("SPARK_ROOT", Path.home() / "dev/spark")))
-    parser.add_argument("--cuda-home", type=Path, default=Path(os.environ.get("CUDA_HOME", "/usr/local/cuda")))
+    parser.add_argument(
+        "--trials", type=int, default=6, help="Runs per build and mode, default 6"
+    )
+    parser.add_argument(
+        "--runs", type=Path, default=Path.home() / "dev/data/openimages/runs"
+    )
+    parser.add_argument(
+        "--spark",
+        type=Path,
+        default=Path(os.environ.get("SPARK_ROOT", Path.home() / "dev/spark")),
+    )
+    parser.add_argument(
+        "--cuda-home",
+        type=Path,
+        default=Path(os.environ.get("CUDA_HOME", "/usr/local/cuda")),
+    )
     parser.add_argument("--dashboard", default="http://127.0.0.1:8765")
-    parser.add_argument("--summary", action="store_true", help="Only summarize an existing group")
+    parser.add_argument(
+        "--summary", action="store_true", help="Only summarize an existing group"
+    )
     args = parser.parse_args()
     group_dir = args.runs / args.group
     if args.summary:
         return summarize(group_dir)
-    if not (args.baseline and args.candidate):
-        parser.error("Give a baseline and a candidate")
+    if len(args.sources) < 2:
+        parser.error("Give a baseline and at least one candidate")
     if group_dir.exists():
         parser.error(f"{group_dir} exists; use a fresh group")
     if args.trials < 1:
@@ -387,12 +458,20 @@ def main():
     spark_repo = {spark_run.repo_name(args.spark): spark_run.repo_state(args.spark)}
     builds = ROOT / "build" / "optim" / args.group
     arms = {}
-    for name, source in (("baseline", args.baseline), ("candidate", args.candidate)):
+    candidates = args.sources[1:]
+    labels = (
+        ["candidate"]
+        if len(candidates) == 1
+        else [f"candidate{i + 1}" for i in range(len(candidates))]
+    )
+    for name, source in zip(["baseline", *labels], args.sources):
         tree = builds / name
         revision = checkout(source, tree)
-        timing, trace = build(driver, mojo_env, tree, args.spark)
+        timing, trace = build(
+            driver, mojo_env, tree, args.spark, preset.get("source", "bench.mojo")
+        )
         arms[name] = dict(
-            role=name,
+            role="baseline" if name == "baseline" else "candidate",
             revision=revision,
             repos={revision["name"]: revision["state"], **spark_repo},
             timing=timing,
@@ -402,13 +481,14 @@ def main():
         )
     if sha256(driver) != compiler["binary_sha256"]:
         raise RuntimeError("The Mojo compiler changed during the builds")
-    names = ["baseline", "candidate"]
+    names = ["baseline", *labels]
     if preset["repeat"]:
         arms["repeat"] = arms["baseline"]
         names.append("repeat")
     hardware = spark_run.hardware(args.cuda_home)
     power = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=power.limit", "--format=csv,noheader,nounits"], text=True
+        ["nvidia-smi", "--query-gpu=power.limit", "--format=csv,noheader,nounits"],
+        text=True,
     ).split()
     harness = spark_run.repo_state(ROOT)
     shared = dict(
@@ -421,7 +501,12 @@ def main():
             workload="optimizer-step",
             preset=args.preset,
             cases=[
-                dict(case=case_name(o, n), optimizer=o.removesuffix("_bf16"), precision=PRECISION[o], n=n)
+                dict(
+                    case=case_name(o, n),
+                    optimizer=o.removesuffix("_bf16"),
+                    precision=PRECISION[o],
+                    n=n,
+                )
                 for o, n in preset["cases"]
             ],
             lr=LR,
@@ -431,20 +516,41 @@ def main():
             power_limit_w=[float(p) for p in power],
             cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
             workload_source=dict(
-                repo=spark_run.repo_name(ROOT), path="benchmarks/optim", **harness,
+                repo=spark_run.repo_name(ROOT),
+                path="benchmarks/optim",
+                **harness,
                 bench_sha256=sha256(HERE / "bench.mojo"),
             ),
-            revisions={n: {k: arms[n]["revision"][k] for k in ("source", "describe", "ember_source_sha256")} for n in arms},
+            revisions={
+                n: {
+                    k: arms[n]["revision"][k]
+                    for k in ("source", "describe", "ember_source_sha256")
+                }
+                for n in arms
+            },
         ),
     )
     verified = {}
-    orders = itertools.cycle(itertools.permutations(names))
+    # Rotations of the arms and of their reverse: with three arms these are all
+    # six orders, and with more every arm takes every position equally often.
+    orders = itertools.cycle(
+        [names[i:] + names[:i] for i in range(len(names))]
+        + [names[::-1][i:] + names[::-1][:i] for i in range(len(names))]
+    )
     for trial in range(1, args.trials + 1):
         order = next(orders)
         for position, name in enumerate(order):
             for mode in MODES:
                 ctx = dict(arm=name, trial=trial, position=position, mode=mode)
-                measure(args.runs, args.group, arms[name], ctx, shared, verified, args.dashboard)
+                measure(
+                    args.runs,
+                    args.group,
+                    arms[name],
+                    ctx,
+                    shared,
+                    verified,
+                    args.dashboard,
+                )
     summarize(group_dir)
 
 

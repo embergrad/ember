@@ -34,7 +34,11 @@ INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def timestamp():
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
+    )
 
 
 def sha256(path):
@@ -85,7 +89,11 @@ def mojo_compiler(launcher):
         interpreter = head[2:].decode().split()
         env = json.loads(
             subprocess.check_output(
-                [*interpreter, "-c", "import json\nfrom mojo.run import _mojo_env\nprint(json.dumps(_mojo_env()))"],
+                [
+                    *interpreter,
+                    "-c",
+                    "import json\nfrom mojo.run import _mojo_env\nprint(json.dumps(_mojo_env()))",
+                ],
                 text=True,
             )
         )
@@ -93,7 +101,9 @@ def mojo_compiler(launcher):
         env = dict(os.environ)
     driver = Path(env.get("MODULAR_MOJO_MAX_DRIVER_PATH") or launcher).resolve()
     probe = {k: v for k, v in env.items() if k != "MODULAR_MOJO_MAX_DRIVER_PATH"}
-    output = subprocess.check_output([str(driver), "--version"], env=probe, text=True).strip()
+    output = subprocess.check_output(
+        [str(driver), "--version"], env=probe, text=True
+    ).strip()
     digest = sha256(driver)
     words = output.split()
     banner = words[1] if len(words) > 1 and words[0] == "Mojo" else None
@@ -101,7 +111,11 @@ def mojo_compiler(launcher):
     if banner and "+" in banner:
         version, verified, evidence = banner, True, "version banner names the build"
     elif banner and wheel and wheel["version"] == banner:
-        version, verified, evidence = banner, True, "matches the digest in " + wheel["record"]
+        version, verified, evidence = (
+            banner,
+            True,
+            "matches the digest in " + wheel["record"],
+        )
     else:
         version, verified, evidence = None, False, None
     compiler = {
@@ -118,7 +132,10 @@ def mojo_compiler(launcher):
 
 def _wheel_record(driver, digest):
     """The installed wheel that lists this binary with this digest, if any."""
-    expected = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(digest)).rstrip(b"=").decode()
+    expected = (
+        "sha256="
+        + base64.urlsafe_b64encode(bytes.fromhex(digest)).rstrip(b"=").decode()
+    )
     for site in driver.parents:
         for record in site.glob("*.dist-info/RECORD"):
             relative = driver.relative_to(site).as_posix()
@@ -127,7 +144,9 @@ def _wheel_record(driver, digest):
                 if path == relative:
                     if rest.split(",")[0] != expected:
                         return None
-                    name, version = record.parent.name[: -len(".dist-info")].rsplit("-", 1)
+                    name, version = record.parent.name[: -len(".dist-info")].rsplit(
+                        "-", 1
+                    )
                     return {"record": f"{name} {version}", "version": version}
     return None
 
@@ -144,8 +163,17 @@ def hardware(cuda_home):
     ).splitlines()
     gpus, drivers = [], set()
     for row in rows:
-        index, gpu_uuid, name, memory, driver = (field.strip() for field in row.split(","))
-        gpus.append({"index": int(index), "uuid": gpu_uuid, "name": name, "vram_mib": int(memory)})
+        index, gpu_uuid, name, memory, driver = (
+            field.strip() for field in row.split(",")
+        )
+        gpus.append(
+            {
+                "index": int(index),
+                "uuid": gpu_uuid,
+                "name": name,
+                "vram_mib": int(memory),
+            }
+        )
         drivers.add(driver)
     toolkit = Path(cuda_home) / "version.json"
     release = platform.release()
@@ -158,7 +186,9 @@ def hardware(cuda_home):
         "driver": drivers.pop() if len(drivers) == 1 else None,
         # Mojo programs call the CUDA driver API and load no CUDA runtime.
         "cuda_runtime": None,
-        "cuda_toolkit": json.loads(toolkit.read_text())["cuda"]["version"] if toolkit.is_file() else None,
+        "cuda_toolkit": json.loads(toolkit.read_text())["cuda"]["version"]
+        if toolkit.is_file()
+        else None,
         "gpus": gpus,
         "cpu": _cpu_model(),
     }
@@ -207,7 +237,15 @@ class Run:
     def __init__(self, root, group, label, header, started=None):
         if header["role"] not in ROLES:
             raise ValueError(f"Unknown role {header['role']}")
-        missing = {"repos", "framework", "compiler", "hardware", "config", "dataset", "seed"} - header.keys()
+        missing = {
+            "repos",
+            "framework",
+            "compiler",
+            "hardware",
+            "config",
+            "dataset",
+            "seed",
+        } - header.keys()
         if missing:
             raise ValueError(f"Missing run fields {sorted(missing)}")
         self.id = f"{group}/{label}-{uuid.uuid4()}"
@@ -253,7 +291,11 @@ class Run:
             "elapsed_s": (ended - self.started).total_seconds(),
             **self.progress,
         }
-        for key, value in (("exit_code", exit_code), ("signal", signal_name), ("reason", reason)):
+        for key, value in (
+            ("exit_code", exit_code),
+            ("signal", signal_name),
+            ("reason", reason),
+        ):
             if value is not None:
                 event[key] = value
         self._write(event)
@@ -271,7 +313,11 @@ class Run:
             if kind is None:
                 self.end("completed")
             elif issubclass(kind, KeyboardInterrupt):
-                self.end("interrupted", signal_name="SIGINT", reason="Interrupted by the user")
+                self.end(
+                    "interrupted",
+                    signal_name="SIGINT",
+                    reason="Interrupted by the user",
+                )
             else:
                 self.end("failed", reason=f"{kind.__name__}: {error}")
         return False
@@ -286,7 +332,14 @@ def telemetry(path, spark, interval):
     """Sample the GPU into `path` while the body runs."""
     with Path(path).open("w") as f:
         sampler = subprocess.Popen(
-            [sys.executable, str(Path(spark) / "telemetry" / "sample.py"), "--count", "0", "--interval", str(interval)],
+            [
+                sys.executable,
+                str(Path(spark) / "telemetry" / "sample.py"),
+                "--count",
+                "0",
+                "--interval",
+                str(interval),
+            ],
             stdout=f,
         )
         try:
@@ -311,7 +364,10 @@ class Outcome:
 
     def end_fields(self):
         return dict(
-            ended=self.ended, exit_code=self.exit_code, signal_name=self.signal, reason=self.reason
+            ended=self.ended,
+            exit_code=self.exit_code,
+            signal_name=self.signal,
+            reason=self.reason,
         )
 
 
@@ -374,7 +430,12 @@ def import_control(root, group, label, target, header, outcome, files, record):
     try:
         record(run)
     except Exception as error:
-        run.end("failed", ended=outcome.ended, reason=f"{type(error).__name__}: {error}", exit_code=outcome.exit_code)
+        run.end(
+            "failed",
+            ended=outcome.ended,
+            reason=f"{type(error).__name__}: {error}",
+            exit_code=outcome.exit_code,
+        )
         raise
     run.end(outcome.status, **outcome.end_fields())
     return run
@@ -383,7 +444,9 @@ def import_control(root, group, label, target, header, outcome, files, record):
 def read_events(folder):
     """Complete JSON lines of a run's metrics, ignoring a partial last line."""
     events = []
-    for line in (Path(folder) / "metrics.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in (
+        (Path(folder) / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    ):
         try:
             events.append(json.loads(line))
         except json.JSONDecodeError:

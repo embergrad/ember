@@ -13,7 +13,9 @@ processes and separate runs.
 Use Linux or WSL with an idle GPU, a Spark checkout with
 `native/libspark.so` built, and the Spark dashboard watching the runs root.
 Run from the repository root. Each side is a Git revision or the path of an
-Ember checkout, including uncommitted changes.
+Ember checkout, including uncommitted changes. Give the baseline first, then
+one or more candidates, which are named `candidate1`, `candidate2` and so on
+when there are several.
 
 ```bash
 uv run python benchmarks/optim/pairs.py v0.5.2 HEAD --group optim-053-bfmix
@@ -40,11 +42,19 @@ eager steps (`opt.step()`) or CUDA graph replays of one captured step.
 | `warm` | as `pairs` | 1,024 | 512 × 17 | yes |
 | `vector` | `warm` plus SGD 65,536 and bf16 SGD 1,048,576 | 1,024 | 512 × 17 | yes |
 | `bfmix` (default) | `vector` plus bf16 SGD 65,539 | 1,024 | 512 × 17 | yes |
+| `step1` | SGD, bf16 SGD and Adam at 65,539 and 1,048,576 values | 1,024 | 512 × 17 | yes |
+| `decay` | AdamW (decoupled weight decay 2⁻⁴) at 65,539 and 1,048,576 values | 1,024 | 512 × 17 | yes |
 | `tail` | bf16 SGD 65,539 | 1,024 | 1,024 × 33 | yes |
 
 Each trial runs every build once in rotating order, eager then graph. With
-a same-build repeat, trials cycle through all six orders of baseline,
-candidate and repeat, which runs the baseline binaries again. For each
+a same-build repeat, which runs the baseline binaries again, trials cycle
+through the rotations of the builds and of their reverse. For a baseline,
+one candidate and the repeat these are all six orders.
+
+The `decay` preset builds `bench_decay.mojo`, which needs decoupled weight
+decay, so both sides must be Ember 0.5.3 or later. Its values follow
+p ← p·(1 − lr·wd) − lr, so the check requires every value to be equal and
+within 10⁻² of that recurrence computed in float64. For each
 build, trial and mode the script first runs the untraced binary, then the
 traced one, and writes two runs:
 

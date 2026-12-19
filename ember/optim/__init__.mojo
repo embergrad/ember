@@ -5,4 +5,11 @@ from .optimizer import Optimizer
 from .sgd import SGD
 from .adam import Adam
 from .rmsprop import RMSprop
-from .state import AdamGroup, OptimizerState, RMSpropGroup, SGDGroup
+from .adagrad import Adagrad
+from .state import (
+    AdagradGroup,
+    AdamGroup,
+    OptimizerState,
+    RMSpropGroup,
+    SGDGroup,
+)

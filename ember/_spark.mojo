@@ -20,6 +20,7 @@ comptime CLIP_GRAD_NORM = 12
 comptime CLIP_GRAD_VALUE = 13
 comptime ADAM_STEP = 14
 comptime RMSPROP_STEP = 15
+comptime ADAGRAD_STEP = 16
 
 
 @always_inline

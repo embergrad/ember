@@ -49,6 +49,7 @@ from ember.ops import (
     sigmoid as sigmoid_eager,
     tanh as tanh_eager,
 )
+from ember.optim import Adagrad, AdagradGroup
 import ember.nn.utils as nn_utils
 from ember.optim import (
     Adam,
@@ -124,6 +125,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[sgd]("sgd")
         m.def_function[adam]("adam")
         m.def_function[rmsprop]("rmsprop")
+        m.def_function[adagrad]("adagrad")
         m.def_function[_clip_norm]("clip_grad_norm_")
         m.def_function[_clip_value]("clip_grad_value_")
 
@@ -192,6 +194,16 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyRMSprop.set_group]("set_group")
             .def_method[PyRMSprop.step]("step")
             .def_method[PyRMSprop.zero_grad]("zero_grad")
+        )
+        _ = (
+            m.add_type[PyAdagrad]("Adagrad")
+            .def_method[PyAdagrad.snapshot]("snapshot")
+            .def_method[PyAdagrad.restore]("restore")
+            .def_method[PyAdagrad.set_lr]("set_lr")
+            .def_method[PyAdagrad.set_group_lr]("set_group_lr")
+            .def_method[PyAdagrad.set_group]("set_group")
+            .def_method[PyAdagrad.step]("step")
+            .def_method[PyAdagrad.zero_grad]("zero_grad")
         )
         return m.finalize()
     except e:
@@ -2652,6 +2664,131 @@ def rmsprop(
         alloc=PyRMSprop(
             RMSprop[F32]._from_rows(
                 _param_list(params), _ints(sizes), values, flags
+            )
+        )
+    )
+
+
+def _adagrad_rows(
+    rows: PythonObject,
+    mut values: List[Float32],
+    mut host: List[Float32],
+    mut exact: List[Float64],
+) raises:
+    """Append the settings of (lr, lr_decay, weight_decay, eps,
+    initial_accumulator_value) rows: each rounded once, and lr and lr_decay
+    also as the Python floats, from which each step computes its learning
+    rate as torch does."""
+    for row in rows:
+        var lr = Float64(py=row[0])
+        var lr_decay = Float64(py=row[1])
+        var group = AdagradGroup[F32](
+            lr=Float32(lr),
+            lr_decay=Float32(lr_decay),
+            weight_decay=Float32(Float64(py=row[2])),
+            eps=Float32(Float64(py=row[3])),
+            initial_accumulator_value=Float32(Float64(py=row[4])),
+        )
+        values.extend(group._row())
+        host.extend(group._host())
+        exact.append(lr)
+        exact.append(lr_decay)
+
+
+struct PyAdagrad(Movable, Writable):
+    var opt: Adagrad[F32]
+
+    def __init__(out self, var opt: Adagrad[F32]):
+        self.opt = opt^
+
+    @staticmethod
+    def snapshot(py_self: PythonObject) raises -> PythonObject:
+        """[steps, sum.0, sum.1, ...]."""
+        return _snapshot(py_self.downcast_value_ptr[Self]()[].opt.state_dict())
+
+    @staticmethod
+    def restore(
+        py_self: PythonObject,
+        sizes: PythonObject,
+        rows: PythonObject,
+        steps: PythonObject,
+        sums: PythonObject,
+    ) raises -> PythonObject:
+        """Rows as in `adagrad`; a sum for each parameter."""
+        ref opt = py_self.downcast_value_ptr[Self]()[].opt
+        var state = OptimizerState[F32](
+            opt.params, kind=OptimizerState[F32].ADAGRAD
+        )
+        state.group_sizes = _ints(sizes)
+        _adagrad_rows(rows, state.settings, state.host, state.exact)
+        state.steps = _ints(steps)
+        for i in range(len(opt.params)):
+            state.set_buffer("sum", i, from_numpy[F32](sums[i]))
+        opt.load_state_dict(state)
+        return PythonObject(None)
+
+    @staticmethod
+    def set_lr(
+        py_self: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[].opt
+        for i in range(opt._groups.groups()):
+            opt._set_group_lr_exact(i, Float64(py=rate))
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group(
+        py_self: PythonObject, index: PythonObject, row: PythonObject
+    ) raises -> PythonObject:
+        var values = List[Float32]()
+        var host = List[Float32]()
+        var exact = List[Float64]()
+        _adagrad_rows(Python.list(row), values, host, exact)
+        py_self.downcast_value_ptr[Self]()[].opt._set_row(
+            Int(py=index), values, host, exact
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group_lr(
+        py_self: PythonObject, index: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt._set_group_lr_exact(
+            Int(py=index), Float64(py=rate)
+        )
+        return PythonObject(None)
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Adagrad")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        writer.write("Adagrad")
+
+    @staticmethod
+    def step(py_self: PythonObject) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.step()
+        return PythonObject(None)
+
+    @staticmethod
+    def zero_grad(py_self: PythonObject) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.zero_grad()
+        return PythonObject(None)
+
+
+def adagrad(
+    params: PythonObject, sizes: PythonObject, rows: PythonObject
+) raises -> PythonObject:
+    """Adagrad over a list of Parameter objects in consecutive groups of
+    `sizes`, with rows of (lr, lr_decay, weight_decay, eps,
+    initial_accumulator_value)."""
+    var values = List[Float32]()
+    var host = List[Float32]()
+    var exact = List[Float64]()
+    _adagrad_rows(rows, values, host, exact)
+    return PythonObject(
+        alloc=PyAdagrad(
+            Adagrad[F32]._from_rows(
+                _param_list(params), _ints(sizes), values, host, exact
             )
         )
     )

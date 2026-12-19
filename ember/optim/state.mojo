@@ -49,6 +49,16 @@ comptime _RMS_KEEP = 5
 """The RMSprop column of 1 - alpha, the coefficient of the squared
 gradient in the mean square and of the gradient in its mean, computed on
 the host and rounded once, as `_SGD_KEEP`."""
+comptime _LR_DECAY = 1
+"""Adagrad columns: the learning rate decay, the weight decay and epsilon,
+after the learning rate, in torch's order. Adagrad has no flags and one
+host setting per group, initial_accumulator_value."""
+comptime _ADAGRAD_WEIGHT_DECAY = 2
+comptime _ADAGRAD_EPS = 3
+comptime _ADAGRAD_EXACT = 2
+"""Adagrad's Float64 settings per group: lr and lr_decay, from which each
+step computes `lr / (1 + (step - 1) * lr_decay)` in Float64, as torch does
+in Python."""
 
 comptime _Kinds = OptimizerState[DType.float32]
 """The kind codes, for functions without a parameter type."""
@@ -250,6 +260,61 @@ struct RMSpropGroup[dtype: DType](Copyable, Movable):
         ]
 
 
+struct AdagradGroup[dtype: DType](Copyable, Movable):
+    """The settings of one group of `Adagrad` parameters.
+
+    The defaults are those of `torch.optim.Adagrad`.
+
+    Parameters:
+        dtype: The element type of the settings: `Adagrad.state_dtype`.
+    """
+
+    var lr: Scalar[Self.dtype]
+    """The learning rate."""
+    var lr_decay: Scalar[Self.dtype]
+    """The learning rate decay: step t uses `lr / (1 + (t - 1) * lr_decay)`."""
+    var weight_decay: Scalar[Self.dtype]
+    """The weight decay factor, 0 for none."""
+    var eps: Scalar[Self.dtype]
+    """The term added to the denominator."""
+    var initial_accumulator_value: Scalar[Self.dtype]
+    """The starting value of each element of `sum`. It can change until the
+    first step and is fixed after it."""
+
+    def __init__(
+        out self,
+        *,
+        lr: Scalar[Self.dtype] = 1e-2,
+        lr_decay: Scalar[Self.dtype] = 0,
+        weight_decay: Scalar[Self.dtype] = 0,
+        eps: Scalar[Self.dtype] = 1e-10,
+        initial_accumulator_value: Scalar[Self.dtype] = 0,
+    ):
+        """Create group settings.
+
+        Args:
+            lr: The learning rate.
+            lr_decay: The learning rate decay.
+            weight_decay: The weight decay factor.
+            eps: The term added to the denominator.
+            initial_accumulator_value: The starting value of `sum`.
+        """
+        self.lr = lr
+        self.lr_decay = lr_decay
+        self.weight_decay = weight_decay
+        self.eps = eps
+        self.initial_accumulator_value = initial_accumulator_value
+
+    def _row(self) -> List[Scalar[Self.dtype]]:
+        return [self.lr, self.lr_decay, self.weight_decay, self.eps]
+
+    def _host(self) -> List[Scalar[Self.dtype]]:
+        return [self.initial_accumulator_value]
+
+    def _exact(self) -> List[Float64]:
+        return [Float64(self.lr), Float64(self.lr_decay)]
+
+
 def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
     """The numbers of device settings, flags and host settings per group of
     an optimizer kind.
@@ -265,13 +330,19 @@ def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
         return (7, 1, 0)
     if kind == _Kinds.RMSPROP:
         return (6, 1, 0)
+    if kind == _Kinds.ADAGRAD:
+        return (4, 0, 1)
     raise Error("unsupported optimizer kind ", kind)
 
 
 def _exact_columns(kind: Int) -> Int:
     """The Float64 settings per group of a kind: `_ADAM_EXACT` for Adam,
-    none for the others."""
-    return _ADAM_EXACT if kind == _Kinds.ADAM else 0
+    `_ADAGRAD_EXACT` for Adagrad, none for the others."""
+    if kind == _Kinds.ADAM:
+        return _ADAM_EXACT
+    if kind == _Kinds.ADAGRAD:
+        return _ADAGRAD_EXACT
+    return 0
 
 
 def _zero_columns(kind: Int) -> List[Int]:
@@ -288,7 +359,8 @@ def _buffer_names(kind: Int) -> List[String]:
     """The names of the per-parameter buffers of a kind, in state order.
 
     SGD adds `momentum_buffer` with momentum. RMSprop has `square_avg`,
-    `momentum_buffer` with momentum and `grad_avg` when centered.
+    `momentum_buffer` with momentum and `grad_avg` when centered. Adagrad
+    has `sum`.
     """
     if kind == _Kinds.ADAM:
         return ["exp_avg", "exp_avg_sq"]
@@ -296,6 +368,8 @@ def _buffer_names(kind: Int) -> List[String]:
         return ["momentum_buffer"]
     if kind == _Kinds.RMSPROP:
         return ["square_avg", "momentum_buffer", "grad_avg"]
+    if kind == _Kinds.ADAGRAD:
+        return ["sum"]
     return []
 
 
@@ -334,9 +408,12 @@ def _counts_steps[
 
 def _nonnegative(kind: Int, buffer: Int) -> Bool:
     """Whether buffer `buffer` of a kind holds squares, which cannot be
-    negative: Adam's `exp_avg_sq` and RMSprop's `square_avg`."""
-    return (kind == _Kinds.ADAM and buffer == 1) or (
-        kind == _Kinds.RMSPROP and buffer == 0
+    negative: Adam's `exp_avg_sq`, RMSprop's `square_avg` and Adagrad's
+    `sum`."""
+    return (
+        (kind == _Kinds.ADAM and buffer == 1)
+        or (kind == _Kinds.RMSPROP and buffer == 0)
+        or kind == _Kinds.ADAGRAD
     )
 
 
@@ -389,6 +466,26 @@ def _check_settings[
                 )
         if not _keep_matches(values[first + _ALPHA], values[first + _RMS_KEEP]):
             raise Error("RMSprop: expected the coefficient 1 - alpha")
+    if kind == _Kinds.ADAGRAD:
+        for c in [_LR_DECAY, _ADAGRAD_WEIGHT_DECAY, _ADAGRAD_EPS]:
+            var x = values[first + c]
+            if not (x >= 0) or isinf(x):
+                raise Error(
+                    "Adagrad: expected a finite nonnegative lr_decay, weight"
+                    " decay and epsilon"
+                )
+
+
+def _check_host[S: DType](kind: Int, host: List[Scalar[S]], at: Int) raises:
+    """Raise unless the host settings of one group, at `at`, are valid:
+    Adagrad's initial_accumulator_value is finite and nonnegative."""
+    if kind == _Kinds.ADAGRAD:
+        var x = host[at]
+        if not (x >= 0) or isinf(x):
+            raise Error(
+                "Adagrad: expected a finite nonnegative"
+                " initial_accumulator_value"
+            )
 
 
 def _check_exact[
@@ -413,7 +510,24 @@ def _check_exact[
     `flag_at`), so must `1 - lr * weight_decay` be. The checks above
     bound the others: 1 - beta lies in [2**-53, 1] and the square root of
     `1 - beta2**t` in [2**-27, 1].
+
+    Adagrad's lr and lr_decay must be finite and nonnegative and round to
+    their columns. Its step rate `lr / (1 + (t - 1) * lr_decay)` is at
+    most lr, so it needs no further bound.
     """
+    if kind == _Kinds.ADAGRAD:
+        var lr = exact[at + _LR]
+        var lr_decay = exact[at + _LR_DECAY]
+        if not (lr >= 0) or isinf(lr):
+            raise Error("invalid learning rate")
+        if not (lr_decay >= 0) or isinf(lr_decay):
+            raise Error("Adagrad: expected a finite nonnegative lr_decay")
+        for c in range(_ADAGRAD_EXACT):
+            if values[first + c] != Scalar[S](exact[at + c]):
+                raise Error(
+                    "Adagrad: settings that differ from their Float64 values"
+                )
+        return
     if kind != _Kinds.ADAM:
         return
     var lr = exact[at + _LR]
@@ -585,8 +699,11 @@ struct OptimizerState[dtype: DType](Movable):
     Float64. SGD adds momentum, dampening,
     weight_decay and 1 - dampening, which the kernels use, and one flag per
     group, nesterov. RMSprop adds alpha, eps, weight_decay, momentum and
-    1 - alpha, and one flag per group, centered. Each parameter has a step
-    count and the buffers of its kind that its group needs, by name.
+    1 - alpha, and one flag per group, centered. Adagrad adds lr_decay,
+    weight_decay and eps, one host setting per group,
+    initial_accumulator_value, and holds lr and lr_decay in Float64 in
+    `exact`. Each parameter has a step count and the buffers of its kind
+    that its group needs, by name.
 
     Parameters:
         dtype: The parameter type. Half precision uses float32 state.
@@ -599,7 +716,7 @@ struct OptimizerState[dtype: DType](Movable):
     comptime RMSPROP = 2
     """The kind of `RMSprop` state."""
     comptime ADAGRAD = 3
-    """The kind of Adagrad state, planned for 0.5.3."""
+    """The kind of `Adagrad` state."""
 
     comptime S = DType.float64 if Self.dtype == DType.float64 else DType.float32
     """Storage type of the settings and buffers."""
@@ -612,14 +729,15 @@ struct OptimizerState[dtype: DType](Movable):
     """Row-major settings, one row per group, the learning rate first."""
     var flags: List[Bool]
     """Row-major flags per group: Adam's decoupled_weight_decay, SGD's
-    nesterov or RMSprop's centered."""
+    nesterov or RMSprop's centered. Adagrad has none."""
     var host: List[Scalar[Self.S]]
-    """Row-major settings per group that only allocation uses. None of the
-    current kinds has any."""
+    """Row-major settings per group that only allocation uses: Adagrad's
+    initial_accumulator_value. The other kinds have none."""
     var exact: List[Float64]
     """Row-major Float64 settings per group, as the caller gave them, from
     which Adam computes its scalars as torch does in Python: lr, beta1,
-    beta2, eps and weight_decay. Each must round to its column of
+    beta2, eps and weight_decay. Adagrad computes its step's learning rate
+    from lr and lr_decay the same way. Each must round to its column of
     `settings`. Empty for the other kinds."""
     var shapes: List[List[Int]]
     """Expected parameter shapes in order."""
@@ -646,7 +764,7 @@ struct OptimizerState[dtype: DType](Movable):
 
         Args:
             params: The ordered parameter references.
-            kind: `SGD`, `ADAM` or `RMSPROP`.
+            kind: `SGD`, `ADAM`, `RMSPROP` or `ADAGRAD`.
 
         Raises:
             If called during capture or for an unsupported kind.
@@ -773,6 +891,37 @@ struct OptimizerState[dtype: DType](Movable):
             centered=self.flags[index],
         )
 
+    def adagrad_group(self, index: Int) raises -> AdagradGroup[Self.S]:
+        """The settings of one group of Adagrad state.
+
+        Args:
+            index: Zero-based group index.
+
+        Returns:
+            A copy of the group's settings, rounded to `S`. `exact` holds
+            lr and lr_decay in Float64.
+
+        Raises:
+            For other kinds, an invalid index or a short settings table.
+        """
+        comptime columns = 4
+        if (
+            self.kind != Self.ADAGRAD
+            or index < 0
+            or index >= self.groups()
+            or len(self.settings) < (index + 1) * columns
+            or len(self.host) <= index
+        ):
+            raise Error("optimizer state: not an Adagrad group")
+        var first = index * columns
+        return AdagradGroup[Self.S](
+            lr=self.settings[first + _LR],
+            lr_decay=self.settings[first + _LR_DECAY],
+            weight_decay=self.settings[first + _ADAGRAD_WEIGHT_DECAY],
+            eps=self.settings[first + _ADAGRAD_EPS],
+            initial_accumulator_value=self.host[index],
+        )
+
     def _buffer_index(self, name: String) raises -> Int:
         for k in range(len(self.names)):
             if self.names[k] == name:
@@ -876,6 +1025,7 @@ struct OptimizerState[dtype: DType](Movable):
                     self.flags,
                     g * layout[1],
                 )
+                _check_host(kind, self.host, g * layout[2])
             except e:
                 raise Error("optimizer state: ", e)
         for i in range(n):
@@ -957,8 +1107,8 @@ struct _Groups[dtype: DType](Movable):
     they run, so a change applies on the next eager step and the next
     replay of a captured graph. With `device_slots`, each GPU also holds
     the group index of every parameter as int32. Kinds with Float64
-    settings (`_exact_columns`, Adam's) keep them on the host and, as a
-    [groups, exact_columns] tensor, on each GPU.
+    settings (`_exact_columns`, Adam's and Adagrad's) keep them on the
+    host and, as a [groups, exact_columns] tensor, on each GPU.
 
     The flags, the host values and whether the `_zero_columns` of the kind
     are zero are structural: they decide the kernel variant and which
@@ -1038,6 +1188,7 @@ struct _Groups[dtype: DType](Movable):
                 flags,
                 i * layout[1],
             )
+            _check_host(kind, host, i * layout[2])
             for _ in range(sizes[i]):
                 self.slots.append(i)
         if remaining:
@@ -1152,6 +1303,7 @@ struct _Groups[dtype: DType](Movable):
         _check_settings(self.kind, row, 0)
         _check_flags(self.kind, row, 0, flags, 0)
         _check_exact(self.kind, row, 0, exact, 0, flags, 0)
+        _check_host(self.kind, host, 0)
         var structural = False
         for c in range(count):
             structural |= self.flags[index * count + c] != flags[c]
@@ -1218,7 +1370,7 @@ struct _Groups[dtype: DType](Movable):
 
     def change_exact(mut self, index: Int, lr: Float64) raises:
         """Change a group's learning rate to a Float64 one, which Adam's
-        step size uses as it is."""
+        step size and Adagrad's step rate use as it is."""
         if not (lr >= 0) or isinf(lr):
             raise Error("invalid learning rate")
         var row = self.row(index)

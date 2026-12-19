@@ -1790,6 +1790,33 @@ def _rmsprop_settings(lr, alpha, eps, weight_decay, momentum, centered):
     }
 
 
+def _adagrad_settings(lr, lr_decay, weight_decay, eps, initial_accumulator_value):
+    lr = _rate(lr)
+    lr_decay, weight_decay = float(lr_decay), float(weight_decay)
+    eps, initial = float(eps), float(initial_accumulator_value)
+    if not 0 <= lr_decay <= _F32_MAX:
+        raise ValueError("Adagrad lr_decay must be finite and nonnegative")
+    # Whether the decay is 0 decides whether it applies, also in float32.
+    if not (
+        0 <= weight_decay <= _F32_MAX
+        and (weight_decay == 0) == (np.float32(weight_decay) == 0)
+    ):
+        raise ValueError("Adagrad weight decay must be finite and nonnegative")
+    if not 0 <= eps <= _F32_MAX:
+        raise ValueError("Adagrad epsilon must be finite and nonnegative")
+    if not 0 <= initial <= _F32_MAX:
+        raise ValueError(
+            "Adagrad initial_accumulator_value must be finite and nonnegative"
+        )
+    return {
+        "lr": lr,
+        "lr_decay": lr_decay,
+        "weight_decay": weight_decay,
+        "eps": eps,
+        "initial_accumulator_value": initial,
+    }
+
+
 _KIND_NAMES = ("SGD", "Adam", "RMSprop", "Adagrad")
 """The optimizer name of each kind code in states and checkpoints. Adam
 covers AdamW, which is Adam with decoupled_weight_decay=True."""
@@ -1812,6 +1839,9 @@ def _group_layout(kind, groups):
         for key in ("alpha", "eps", "weight_decay", "momentum"):
             layout[key] = (f64, (groups,))
         layout["centered"] = (np.dtype(np.bool_), (groups,))
+    if kind == 3:
+        for key in ("lr_decay", "weight_decay", "eps", "initial_accumulator_value"):
+            layout[key] = (f64, (groups,))
     return layout
 
 
@@ -1819,7 +1849,8 @@ def _buffer_names(kind, settings):
     """The buffers of each parameter of a group with these settings, named
     as in torch and in the order of the native state. SGD holds
     momentum_buffer only with momentum. RMSprop holds square_avg, and
-    momentum_buffer with momentum and grad_avg when centered."""
+    momentum_buffer with momentum and grad_avg when centered. Adagrad
+    holds sum."""
     if kind == 0:
         return ("momentum_buffer",) if settings["momentum"] != 0 else ()
     if kind == 2:
@@ -1828,6 +1859,8 @@ def _buffer_names(kind, settings):
             *(("momentum_buffer",) if settings["momentum"] != 0 else ()),
             *(("grad_avg",) if settings["centered"] else ()),
         )
+    if kind == 3:
+        return ("sum",)
     return ("exp_avg", "exp_avg_sq") if kind == 1 else ()
 
 
@@ -1837,7 +1870,7 @@ def _counts_steps(kind, settings):
     return kind != 0 or settings["momentum"] != 0
 
 
-_NONNEGATIVE = ("exp_avg_sq", "square_avg")
+_NONNEGATIVE = ("exp_avg_sq", "square_avg", "sum")
 """Buffers of squares."""
 
 
@@ -1923,6 +1956,20 @@ def _group_settings(kind, state, groups):
             ]
         except ValueError:
             raise ValueError("invalid RMSprop settings") from None
+    if kind == 3:
+        try:
+            return [
+                _adagrad_settings(
+                    rates[g],
+                    x["lr_decay"][g],
+                    x["weight_decay"][g],
+                    x["eps"][g],
+                    x["initial_accumulator_value"][g],
+                )
+                for g in range(groups)
+            ]
+        except ValueError:
+            raise ValueError("invalid Adagrad settings") from None
     try:
         return [
             _adam_settings(
@@ -2166,7 +2213,7 @@ class _Optimizer:
         The layout is version 3: per-group settings, and the step and the
         buffers (for Adam exp_avg and exp_avg_sq, for SGD with momentum
         momentum_buffer, for RMSprop square_avg and as the settings need
-        momentum_buffer and grad_avg) of each parameter.
+        momentum_buffer and grad_avg, for Adagrad sum) of each parameter.
         """
         groups = self._settings
         state = {
@@ -2414,6 +2461,69 @@ class RMSprop(_Optimizer):
         names = ("square_avg", "momentum_buffer", "grad_avg")
         held = [tuple(b.get(name) for name in names) for b in buffers]
         self._opt.restore(self._sizes, rows, steps, held)
+
+
+class Adagrad(_Optimizer):
+    """Adagrad, with the defaults and the update of torch.optim.Adagrad.
+
+    Pass parameters or groups with "params" and optional "lr", "lr_decay",
+    "weight_decay", "eps" and "initial_accumulator_value" overrides. Each
+    parameter keeps sum, the sum of its squared gradients, which starts at
+    initial_accumulator_value, and counts the steps in which it had a
+    gradient, as in torch. Step t of a parameter uses the learning rate
+    lr / (1 + (t - 1) * lr_decay), computed in double from these floats as
+    torch computes it. On every device the update rounds as torch's does
+    on the CPU, except that Ember's float32 square root is correctly
+    rounded. A group's initial_accumulator_value applies to its own
+    parameters (torch gives every parameter the optimizer's) and can
+    change until the first step, which refills their sums; it is fixed
+    after it.
+    """
+
+    _kind = 3
+    _keys = ("lr", "lr_decay", "weight_decay", "eps", "initial_accumulator_value")
+
+    def __init__(
+        self,
+        params: Iterable[Parameter] | Iterable[dict],
+        lr: float = 1e-2,
+        lr_decay: float = 0,
+        weight_decay: float = 0,
+        initial_accumulator_value: float = 0,
+        eps: float = 1e-10,
+    ) -> None:
+        self._init(
+            params,
+            {
+                "lr": lr,
+                "lr_decay": lr_decay,
+                "weight_decay": weight_decay,
+                "eps": eps,
+                "initial_accumulator_value": initial_accumulator_value,
+            },
+        )
+
+    @staticmethod
+    def _check(settings):
+        return _adagrad_settings(**settings)
+
+    @staticmethod
+    def _row(settings):
+        return tuple(settings[k] for k in Adagrad._keys)
+
+    @staticmethod
+    def _structure(settings):
+        return (settings["initial_accumulator_value"],)
+
+    @staticmethod
+    def _create(native, sizes, rows):
+        # The Python floats go to the native optimizer, which computes each
+        # step's learning rate from them.
+        return _ext.adagrad(native, sizes, rows)
+
+    def _restore(self, settings, steps, buffers):
+        rows = [self._row(h) for h in settings]
+        self._opt.restore(self._sizes, rows, steps, [b["sum"] for b in buffers])
 
 
 def _dtype(dtype):

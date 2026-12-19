@@ -27,6 +27,17 @@ comptime _SGD_KEEP = 4
 momentum buffer. It is computed on the host from the most precise
 dampening available and rounded once, as torch rounds `1 - dampening`
 from a Python float, so the kernels need no subtraction."""
+comptime _ALPHA = 1
+"""RMSprop columns: the decay rate of the mean square, epsilon, the weight
+decay, the momentum and 1 - alpha, after the learning rate. RMSprop has
+one flag per group, centered."""
+comptime _RMS_EPS = 2
+comptime _RMS_WEIGHT_DECAY = 3
+comptime _RMS_MOMENTUM = 4
+comptime _RMS_KEEP = 5
+"""The RMSprop column of 1 - alpha, the coefficient of the squared
+gradient in the mean square and of the gradient in its mean, computed on
+the host and rounded once, as `_SGD_KEEP`."""
 
 comptime _Kinds = OptimizerState[DType.float32]
 """The kind codes, for functions without a parameter type."""
@@ -144,6 +155,69 @@ struct SGDGroup[dtype: DType](Copyable, Movable):
         ]
 
 
+struct RMSpropGroup[dtype: DType](Copyable, Movable):
+    """The settings of one group of `RMSprop` parameters.
+
+    The defaults are those of `torch.optim.RMSprop`.
+
+    Parameters:
+        dtype: The element type of the settings: `RMSprop.state_dtype`.
+    """
+
+    var lr: Scalar[Self.dtype]
+    """The learning rate."""
+    var alpha: Scalar[Self.dtype]
+    """The decay rate of the mean of the squared gradient."""
+    var eps: Scalar[Self.dtype]
+    """The term added to the denominator."""
+    var weight_decay: Scalar[Self.dtype]
+    """The weight decay factor, 0 for none."""
+    var momentum: Scalar[Self.dtype]
+    """The momentum factor, 0 for none. Whether it is 0 can change until
+    the first step and is fixed after it."""
+    var centered: Bool
+    """Whether to divide by the variance of the gradient, estimated with
+    its running mean, instead of its mean square. It can change until the
+    first step and is fixed after it."""
+
+    def __init__(
+        out self,
+        *,
+        lr: Scalar[Self.dtype] = 1e-2,
+        alpha: Scalar[Self.dtype] = 0.99,
+        eps: Scalar[Self.dtype] = 1e-8,
+        weight_decay: Scalar[Self.dtype] = 0,
+        momentum: Scalar[Self.dtype] = 0,
+        centered: Bool = False,
+    ):
+        """Create group settings.
+
+        Args:
+            lr: The learning rate.
+            alpha: The decay rate of the mean of the squared gradient.
+            eps: The term added to the denominator.
+            weight_decay: The weight decay factor.
+            momentum: The momentum factor.
+            centered: Whether to use the centered variance.
+        """
+        self.lr = lr
+        self.alpha = alpha
+        self.eps = eps
+        self.weight_decay = weight_decay
+        self.momentum = momentum
+        self.centered = centered
+
+    def _row(self) -> List[Scalar[Self.dtype]]:
+        return [
+            self.lr,
+            self.alpha,
+            self.eps,
+            self.weight_decay,
+            self.momentum,
+            Scalar[Self.dtype](1 - Float64(self.alpha)),
+        ]
+
+
 def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
     """The numbers of device settings, flags and host settings per group of
     an optimizer kind.
@@ -157,6 +231,8 @@ def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
         return (5, 1, 0)
     if kind == _Kinds.ADAM:
         return (5, 1, 0)
+    if kind == _Kinds.RMSPROP:
+        return (6, 1, 0)
     raise Error("unsupported optimizer kind ", kind)
 
 
@@ -165,18 +241,23 @@ def _zero_columns(kind: Int) -> List[Int]:
     structural, as SGD's and RMSprop's momentum. Adam has none."""
     if kind == _Kinds.SGD:
         return [_MOMENTUM]
+    if kind == _Kinds.RMSPROP:
+        return [_RMS_MOMENTUM]
     return []
 
 
 def _buffer_names(kind: Int) -> List[String]:
     """The names of the per-parameter buffers of a kind, in state order.
 
-    SGD adds `momentum_buffer` with momentum.
+    SGD adds `momentum_buffer` with momentum. RMSprop has `square_avg`,
+    `momentum_buffer` with momentum and `grad_avg` when centered.
     """
     if kind == _Kinds.ADAM:
         return ["exp_avg", "exp_avg_sq"]
     if kind == _Kinds.SGD:
         return ["momentum_buffer"]
+    if kind == _Kinds.RMSPROP:
+        return ["square_avg", "momentum_buffer", "grad_avg"]
     return []
 
 
@@ -191,6 +272,11 @@ def _has_buffer[
     """
     if kind == _Kinds.SGD:
         return row[_MOMENTUM] != 0
+    if kind == _Kinds.RMSPROP:
+        if buffer == 1:
+            return row[_RMS_MOMENTUM] != 0
+        if buffer == 2:
+            return flags[0]
     return True
 
 
@@ -210,8 +296,10 @@ def _counts_steps[
 
 def _nonnegative(kind: Int, buffer: Int) -> Bool:
     """Whether buffer `buffer` of a kind holds squares, which cannot be
-    negative."""
-    return kind == _Kinds.ADAM and buffer == 1
+    negative: Adam's `exp_avg_sq` and RMSprop's `square_avg`."""
+    return (kind == _Kinds.ADAM and buffer == 1) or (
+        kind == _Kinds.RMSPROP and buffer == 0
+    )
 
 
 def _part[T: Copyable](values: List[T], first: Int, count: Int) -> List[T]:
@@ -251,6 +339,16 @@ def _check_settings[
             raise Error("SGD: expected a finite nonnegative weight decay")
         if not _keep_matches(dampening, values[first + _SGD_KEEP]):
             raise Error("SGD: expected the coefficient 1 - dampening")
+    if kind == _Kinds.RMSPROP:
+        for c in [_ALPHA, _RMS_EPS, _RMS_WEIGHT_DECAY, _RMS_MOMENTUM]:
+            var x = values[first + c]
+            if not (x >= 0) or isinf(x):
+                raise Error(
+                    "RMSprop: expected a finite nonnegative alpha, epsilon,"
+                    " weight decay and momentum"
+                )
+        if not _keep_matches(values[first + _ALPHA], values[first + _RMS_KEEP]):
+            raise Error("RMSprop: expected the coefficient 1 - alpha")
 
 
 def _next_up32(x: Float32) -> Float32:
@@ -320,7 +418,8 @@ def _from_key(key: Int) -> Float64:
 
 
 def _keep_matches[S: DType](dampening: Scalar[S], keep: Scalar[S]) -> Bool:
-    """Whether `keep` is 1 - dampening as the optimizers compute it.
+    """Whether `keep` is 1 - dampening as the optimizers compute it, or
+    1 - x for another setting x stored the same way, as RMSprop's alpha.
 
     The settings hold dampening and 1 - dampening in `S`. 1 - dampening is
     computed in float64 from the most precise dampening available and
@@ -385,8 +484,9 @@ struct OptimizerState[dtype: DType](Movable):
     learning rate. Adam adds beta1, beta2, eps and weight_decay, and one
     flag per group, decoupled_weight_decay. SGD adds momentum, dampening,
     weight_decay and 1 - dampening, which the kernels use, and one flag per
-    group, nesterov. Each parameter has a step count and the buffers of its
-    kind that its group needs, by name.
+    group, nesterov. RMSprop adds alpha, eps, weight_decay, momentum and
+    1 - alpha, and one flag per group, centered. Each parameter has a step
+    count and the buffers of its kind that its group needs, by name.
 
     Parameters:
         dtype: The parameter type. Half precision uses float32 state.
@@ -397,7 +497,7 @@ struct OptimizerState[dtype: DType](Movable):
     comptime ADAM = 1
     """The kind of `Adam` state, with or without decoupled weight decay."""
     comptime RMSPROP = 2
-    """The kind of RMSprop state, planned for 0.5.3."""
+    """The kind of `RMSprop` state."""
     comptime ADAGRAD = 3
     """The kind of Adagrad state, planned for 0.5.3."""
 
@@ -411,8 +511,8 @@ struct OptimizerState[dtype: DType](Movable):
     var settings: List[Scalar[Self.S]]
     """Row-major settings, one row per group, the learning rate first."""
     var flags: List[Bool]
-    """Row-major flags per group: Adam's decoupled_weight_decay or SGD's
-    nesterov."""
+    """Row-major flags per group: Adam's decoupled_weight_decay, SGD's
+    nesterov or RMSprop's centered."""
     var host: List[Scalar[Self.S]]
     """Row-major settings per group that only allocation uses. None of the
     current kinds has any."""
@@ -441,7 +541,7 @@ struct OptimizerState[dtype: DType](Movable):
 
         Args:
             params: The ordered parameter references.
-            kind: `SGD` or `ADAM`.
+            kind: `SGD`, `ADAM` or `RMSPROP`.
 
         Raises:
             If called during capture or for an unsupported kind.
@@ -534,6 +634,37 @@ struct OptimizerState[dtype: DType](Movable):
             dampening=self.settings[first + _DAMPENING],
             weight_decay=self.settings[first + _SGD_WEIGHT_DECAY],
             nesterov=self.flags[index],
+        )
+
+    def rmsprop_group(self, index: Int) raises -> RMSpropGroup[Self.S]:
+        """The settings of one group of RMSprop state.
+
+        Args:
+            index: Zero-based group index.
+
+        Returns:
+            A copy of the group's settings.
+
+        Raises:
+            For other kinds, an invalid index or a short settings table.
+        """
+        comptime columns = 6
+        if (
+            self.kind != Self.RMSPROP
+            or index < 0
+            or index >= self.groups()
+            or len(self.settings) < (index + 1) * columns
+            or len(self.flags) <= index
+        ):
+            raise Error("optimizer state: not an RMSprop group")
+        var first = index * columns
+        return RMSpropGroup[Self.S](
+            lr=self.settings[first + _LR],
+            alpha=self.settings[first + _ALPHA],
+            eps=self.settings[first + _RMS_EPS],
+            weight_decay=self.settings[first + _RMS_WEIGHT_DECAY],
+            momentum=self.settings[first + _RMS_MOMENTUM],
+            centered=self.flags[index],
         )
 
     def _buffer_index(self, name: String) raises -> Int:

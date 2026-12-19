@@ -41,6 +41,14 @@ class Kind:
     """Whether a group with these torch settings has the buffers and counts
     steps; None for always. Torch creates buffers at the first step,
     Ember has zeros there."""
+    buffers: tuple = ()
+    """(buffer, predicate) pairs for buffers that a group has only when
+    the predicate of its torch settings holds."""
+    sums: tuple = ()
+    """Buffers whose elements sum terms as large as the element has been.
+    Where the terms cancel, an element keeps their rounding, about one
+    float32 step of that magnitude, so its absolute tolerance scales with
+    the largest magnitude it has had."""
 
 
 SGD = Kind(
@@ -64,6 +72,17 @@ ADAMW = Kind(
     ADAM_SETTINGS,
     (("decoupled_weight_decay", True),),
 )
+RMSPROP = Kind(
+    ember.optim.RMSprop,
+    torch.optim.RMSprop,
+    ("step", "square_avg", "momentum_buffer", "grad_avg"),
+    ("lr", "alpha", "eps", "weight_decay", "momentum", "centered"),
+    buffers=(
+        ("momentum_buffer", lambda group: group["momentum"] != 0),
+        ("grad_avg", lambda group: group["centered"]),
+    ),
+    sums=("momentum_buffer",),
+)
 
 
 class Pair:
@@ -79,6 +98,7 @@ class Pair:
         self.groups = groups
         self.clip = None
         self.steps = [0] * len(shapes)
+        self.peak = {}
         self.rng = np.random.default_rng(seed)
         if values is None:
             values = [self.rng.standard_normal(s).astype(np.float32) for s in shapes]
@@ -126,15 +146,21 @@ class Pair:
         active = range(len(self.params)) if active is None else active
         return ember.capture(lambda: self._ember_step(active))
 
-    def _present(self, i):
-        """Whether parameter `i` has buffers and counts steps."""
-        if self.kind.present is None:
-            return True
+    def _group(self, i):
+        """The torch group of parameter `i`."""
         first = 0
         for group in self.torch_opt.param_groups:
             first += len(group["params"])
             if i < first:
-                return self.kind.present(group)
+                return group
+
+    def _present(self, i, key=None):
+        """Whether parameter `i` has buffers and counts steps, or has the
+        buffer `key`."""
+        group = self._group(i)
+        if self.kind.present is not None and not self.kind.present(group):
+            return False
+        return all(name != key or has(group) for name, has in self.kind.buffers)
 
     def set(self, group, key, value):
         """Change a group setting on both sides."""
@@ -172,7 +198,7 @@ class Pair:
             )
             assert int(state[f"step.{i}"]) == self.steps[i], f"step {i}"
             for key in self.kind.state:
-                if not self._present(i):
+                if not self._present(i, key):
                     assert f"{key}.{i}" not in state, f"{key} {i}"
                     continue
                 actual = state[f"{key}.{i}"]
@@ -181,11 +207,20 @@ class Pair:
                     continue
                 reference = expected.get(key)
                 reference = 0 if reference is None else reference.numpy()
+                reference = np.broadcast_to(reference, actual.shape)
+                if key in self.kind.sums:
+                    peak = np.maximum(self.peak.get((i, key), 1), np.abs(reference))
+                    self.peak[(i, key)] = peak
+                    limit = TOLERANCE["atol"] * peak
+                    limit += TOLERANCE["rtol"] * np.abs(reference)
+                    bad = np.flatnonzero(~(np.abs(actual - reference) <= limit))
+                    assert not bad.size, (
+                        f"{key} {i} at {bad[:5]}: {actual.flat[bad[:5]]} "
+                        f"(actual), {reference.flat[bad[:5]]} (desired)"
+                    )
+                    continue
                 np.testing.assert_allclose(
-                    actual,
-                    np.broadcast_to(reference, actual.shape),
-                    err_msg=f"{key} {i}",
-                    **TOLERANCE,
+                    actual, reference, err_msg=f"{key} {i}", **TOLERANCE
                 )
             if not self.kind.state:
                 assert not any(x is not None for x in self.torch_opt.state[r].values())
@@ -247,7 +282,9 @@ def test_adamw(device):
     assert pair.opt.param_groups[0]["decoupled_weight_decay"] is True
 
 
-@pytest.mark.parametrize("kind", [ADAM, ADAMW, SGD], ids=["adam", "adamw", "sgd"])
+@pytest.mark.parametrize(
+    "kind", [ADAM, ADAMW, SGD, RMSPROP], ids=["adam", "adamw", "sgd", "rmsprop"]
+)
 @pytest.mark.parametrize("device", DEVICES)
 def test_missing_gradients(kind, device):
     # The second parameter gets a gradient on every third step only, the
@@ -315,7 +352,9 @@ def test_decoupled_weight_decay_until_the_first_step(device):
 
 
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
-@pytest.mark.parametrize("kind", [ADAM, ADAMW, SGD], ids=["adam", "adamw", "sgd"])
+@pytest.mark.parametrize(
+    "kind", [ADAM, ADAMW, SGD, RMSPROP], ids=["adam", "adamw", "sgd", "rmsprop"]
+)
 def test_replay_with_changed_settings(kind):
     groups = [(2, {"lr": 0.01}), (1, {"lr": 0.005})]
     options = {} if kind is SGD else {"weight_decay": 0.05}
@@ -351,7 +390,9 @@ def test_replay_without_a_gradient(kind):
         assert not state["exp_avg.1"].any() and not state["exp_avg_sq.1"].any()
 
 
-@pytest.mark.parametrize("kind", [ADAM, ADAMW, SGD], ids=["adam", "adamw", "sgd"])
+@pytest.mark.parametrize(
+    "kind", [ADAM, ADAMW, SGD, RMSPROP], ids=["adam", "adamw", "sgd", "rmsprop"]
+)
 @pytest.mark.parametrize("device", DEVICES)
 def test_resume_matches_uninterrupted(kind, device):
     def pair():
@@ -862,3 +903,453 @@ def test_sgd_validation_leaves_state_unchanged():
         "weight_decay": 0.01,
         "nesterov": True,
     }
+
+
+RMSPROP_GROUPS = [
+    (
+        2,
+        {
+            "lr": 0.01,
+            "alpha": 0.9,
+            "eps": 1e-6,
+            "weight_decay": 0.05,
+            "momentum": 0.9,
+            "centered": True,
+        },
+    ),
+    (1, {"lr": 0.005, "alpha": 0.95, "eps": 1e-4, "momentum": 0.0}),
+]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_groups(device):
+    pair = Pair(RMSPROP, device, RMSPROP_GROUPS, momentum=0.5, weight_decay=0.1)
+    for _ in range(12):
+        pair.step()
+    state = pair.opt.state_dict()
+    assert state["centered"].tolist() == [True, False]
+    assert "momentum_buffer.2" not in state and "grad_avg.2" not in state
+
+
+@pytest.mark.parametrize("decay", [0.0, 0.1])
+@pytest.mark.parametrize("momentum", [0.0, 0.9])
+@pytest.mark.parametrize("centered", [False, True])
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_variants(device, centered, momentum, decay):
+    pair = Pair(
+        RMSPROP,
+        device,
+        [(3, {})],
+        lr=0.01,
+        alpha=0.9,
+        centered=centered,
+        momentum=momentum,
+        weight_decay=decay,
+    )
+    for _ in range(12):
+        pair.step()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_missing_gradients(device):
+    # The second parameter misses the first two steps and every third one
+    # after, the third gets a gradient once: buffers and steps start with
+    # each parameter's first gradient.
+    pair = Pair(RMSPROP, device, RMSPROP_GROUPS)
+    for step in range(12):
+        active = [0] if step < 2 or step % 3 == 0 else [0, 1]
+        pair.step(active + ([2] if step == 5 else []))
+    state = pair.opt.state_dict()
+    assert [int(state[f"step.{i}"]) for i in range(3)] == [12, 7, 1]
+
+
+def _rmsprop_changes(pair, step):
+    """Change one setting at some steps; whether this step changed one."""
+    changes = {
+        1: (0, "lr", 0.03),
+        2: (1, "alpha", 0.8),
+        3: (0, "eps", 1e-3),
+        4: (2, "weight_decay", 0.2),
+        5: (0, "momentum", 0.5),
+        6: (1, "momentum", 0.95),
+        7: (0, "alpha", 0.5),
+        8: (0, "weight_decay", 0.0),
+        9: (2, "alpha", 0.0),
+        10: (1, "eps", 0.1),
+        11: (2, "lr", 0.0),
+    }
+    if step in changes:
+        pair.set(*changes[step])
+    return step in changes
+
+
+RMSPROP_CHANGING = [
+    (2, {"momentum": 0.9, "centered": True, "weight_decay": 0.1}),
+    (1, {"momentum": 0.8}),
+    (1, {"alpha": 0.9}),
+]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def _rmsprop_missing(pair, step, graph=None):
+    """A step in which the third parameter, alone in a group with momentum,
+    gets no gradient: it and its state stay as they are."""
+    before = pair.opt.state_dict()
+    value = pair.params[2].numpy()
+    pair.step([0, 1, 3], graph=graph)
+    np.testing.assert_array_equal(pair.params[2].numpy(), value)
+    after = pair.opt.state_dict()
+    for key in ("step.2", "square_avg.2", "momentum_buffer.2"):
+        np.testing.assert_array_equal(after[key], before[key], strict=True)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_changed_settings(device):
+    # After each change, a step with every parameter applies every group's
+    # settings, also those of the third parameter's group.
+    pair = Pair(RMSPROP, device, RMSPROP_CHANGING, shapes=[*SHAPES, (4,)], lr=0.01)
+    changed = 0
+    for step in range(12):
+        if _rmsprop_changes(pair, step):
+            pair.step()
+            changed += 1
+        _rmsprop_missing(pair, step)
+    state = pair.opt.state_dict()
+    assert state["step.2"] == changed and state["step.3"] == 12 + changed
+
+
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_rmsprop_replay_with_changed_settings():
+    # The third parameter gets no gradient in one capture. A second capture
+    # gives every parameter a gradient and is replayed after each change,
+    # without recapture, so that the changed settings of every group apply.
+    pair = Pair(RMSPROP, "gpu", RMSPROP_CHANGING, shapes=[*SHAPES, (4,)], lr=0.01)
+    partial = pair.capture([0, 1, 3])
+    full = pair.capture()
+    _rmsprop_missing(pair, -1, graph=partial)
+    state = pair.opt.state_dict()
+    assert state["step.2"] == 0 and not state["square_avg.2"].any()
+    changed = 0
+    for step in range(12):
+        if _rmsprop_changes(pair, step):
+            pair.step(graph=full)
+            changed += 1
+        _rmsprop_missing(pair, step, graph=partial)
+    state = pair.opt.state_dict()
+    assert state["step.2"] == changed and state["step.3"] == 13 + changed
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_clipping(device, replay):
+    if replay and device == "cpu":
+        pytest.skip("replays need a GPU")
+    # Without weight decay on the large parameter: clipping scales its
+    # gradients to the size of weight_decay * p, their sum cancels in some
+    # element, and the first step amplifies the rounding of the clipped
+    # gradient, which differs between Ember and torch, about 1000 times.
+    groups = [
+        (1, {"momentum": 0.9, "centered": True, "weight_decay": 0.0}),
+        (2, {"alpha": 0.95, "eps": 1e-4, "momentum": 0.5}),
+    ]
+    pair = Pair(RMSPROP, device, groups, lr=0.01, weight_decay=0.1)
+    pair.clip = 5.0
+    graph = pair.capture() if replay else None
+    for _ in range(12):
+        pair.step(graph=graph)
+
+
+@pytest.mark.parametrize("saved", [0, 6])
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_resume_matches_uninterrupted(device, saved):
+    groups = [
+        (1, {"momentum": 0.9, "centered": True, "alpha": 0.8}),
+        (2, {"momentum": 0.5, "weight_decay": 0.1, "eps": 1e-4}),
+    ]
+
+    def active(step):
+        return [0, 1] if step < 6 else None
+
+    whole, resumed = (Pair(RMSPROP, device, groups, lr=0.01) for _ in range(2))
+    for step in range(saved):
+        whole.step(active(step))
+        resumed.step(active(step))
+    state = resumed.opt.state_dict()
+    assert state["step.2"] == 0 and not state["square_avg.2"].any()
+    # A fresh optimizer without momentum or centering takes the saved
+    # settings and buffers.
+    params = [ember.nn.Parameter(p.numpy(), device=device) for p in resumed.params]
+    plain = ember.optim.RMSprop(
+        [{"params": params[:1]}, {"params": params[1:]}], lr=1.0
+    )
+    with pytest.raises(ValueError):
+        ember.optim.RMSprop(params, lr=1.0).load_state_dict(state)
+    plain.load_state_dict(state)
+    resumed.params, resumed.opt = params, plain
+    resumed.check()
+    with pytest.raises(ValueError):
+        plain.param_groups[0]["centered"] = False
+    with pytest.raises(ValueError):
+        plain.param_groups[1]["momentum"] = 0.0
+    for step in range(saved, 12):
+        whole.step(active(step))
+        resumed.step(active(step))
+        for a, b in zip(whole.params, resumed.params):
+            np.testing.assert_array_equal(a.numpy(), b.numpy())
+        expected = whole.opt.state_dict()
+        actual = resumed.opt.state_dict()
+        assert expected.keys() == actual.keys()
+        for key, value in expected.items():
+            np.testing.assert_array_equal(value, actual[key], strict=True)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_checkpoint(device, tmp_path):
+    def build():
+        ember.seed(5)
+        model = ember.nn.Sequential(ember.nn.Linear(3, 3), ember.nn.Linear(3, 2))
+        model.to(device)
+        model[0].bias.requires_grad_(False)
+        params = list(model.parameters())
+        opt = ember.optim.RMSprop(
+            [
+                {"params": params[:2], "momentum": 0.9, "centered": True},
+                {"params": params[2:], "alpha": 0.9},
+            ],
+            lr=0.01,
+            weight_decay=0.01,
+        )
+        return model, opt
+
+    def update(model, opt):
+        tape = ember.autograd.Tape()
+        x = np.linspace(-1, 1, 9, dtype=np.float32).reshape(3, 3)
+        y = model(tape.input(ember.Tensor(x, device=device)))
+        tape.backward(ember.nn.functional.mse_loss(y, np.ones((3, 2), np.float32)))
+        opt.step()
+        opt.zero_grad()
+        tape.reset()
+
+    model, opt = build()
+    for _ in range(2):
+        update(model, opt)
+    path = tmp_path / "run.npz"
+    ember.checkpoint.save(path, model, opt, step=2)
+    saved = opt.state_dict()
+    assert int(saved["kind"]) == 2
+    assert [int(saved[f"step.{i}"]) for i in range(4)] == [2, 0, 2, 2]
+    new, resumed = build()
+    assert ember.checkpoint.load(path, new, resumed) == 2
+    with pytest.raises((TypeError, ValueError)):
+        ember.checkpoint.load(path, build()[0], ember.optim.Adam(new.parameters()))
+    for _ in range(3):
+        update(model, opt)
+        update(new, resumed)
+    for key, value in model.state_dict(named=True).items():
+        np.testing.assert_array_equal(new.state_dict(named=True)[key], value)
+    for key, value in opt.state_dict().items():
+        np.testing.assert_array_equal(resumed.state_dict()[key], value)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_structure_until_the_first_step(device):
+    # torch reads centered and momentum at every step. Ember sizes its
+    # buffers and selects the kernel with them, so they can change until
+    # the first step and are fixed after it.
+    pair = Pair(RMSPROP, device, [(2, {}), (1, {"momentum": 0.5})], lr=0.01)
+    pair.set(0, "centered", True)
+    pair.set(0, "momentum", 0.9)
+    pair.set(1, "centered", True)
+    pair.set(1, "centered", False)
+    pair.set(1, "momentum", 0.0)
+    state = pair.opt.state_dict()
+    assert "grad_avg.0" in state and "momentum_buffer.1" in state
+    assert "grad_avg.2" not in state and "momentum_buffer.2" not in state
+    for _ in range(3):
+        pair.step()
+    before = pair.opt.state_dict()
+    for group, key, value in [(0, "centered", False), (0, "momentum", 0.0)]:
+        with pytest.raises(ValueError):
+            pair.opt.param_groups[group][key] = value
+    with pytest.raises(ValueError):
+        pair.opt.param_groups[1]["momentum"] = 0.5
+    with pytest.raises(ValueError):
+        pair.opt.param_groups[1]["centered"] = True
+    after = pair.opt.state_dict()
+    assert after.keys() == before.keys()
+    for key, value in before.items():
+        np.testing.assert_array_equal(after[key], value, strict=True)
+    pair.set(0, "momentum", 0.5)
+    pair.step()
+    if device == "gpu":
+        fresh = Pair(RMSPROP, device, [(3, {})])
+        fresh.capture()
+        with pytest.raises(ValueError):
+            fresh.opt.param_groups[0]["centered"] = True
+
+
+def test_rmsprop_validation_leaves_state_unchanged():
+    p, q = ember.nn.Parameter([1.0, 2.0]), ember.nn.Parameter([3.0])
+    for spec in [
+        {"alpha": -0.1},
+        {"alpha": np.nan},
+        {"alpha": np.inf},
+        {"eps": -1e-8},
+        {"eps": np.inf},
+        {"momentum": -0.1},
+        {"momentum": 1e-50},
+        {"weight_decay": -1.0},
+        {"weight_decay": np.nan},
+        {"lr": -1.0},
+        {"centered": 1},
+        {"betas": (0.9, 0.99)},
+        {"nesterov": False},
+    ]:
+        with pytest.raises(ValueError):
+            ember.optim.RMSprop([{"params": p, **spec}], lr=0.1)
+    opt = ember.optim.RMSprop(
+        [{"params": p, "momentum": 0.9, "centered": True}, {"params": q}],
+        lr=0.1,
+        weight_decay=0.01,
+    )
+    tape = ember.autograd.Tape()
+    (tape.param(p) * 2.0 + tape.param(q) * 3.0).sum().backward()
+    opt.step()
+    before = opt.state_dict()
+    values = (p.numpy(), q.numpy())
+    first, second = opt.param_groups
+    for group, key, bad, error in [
+        (first, "momentum", 0.0, ValueError),
+        (second, "momentum", 0.5, ValueError),
+        (first, "centered", False, ValueError),
+        (second, "centered", True, ValueError),
+        (first, "alpha", -1.0, ValueError),
+        (first, "alpha", np.nan, ValueError),
+        (first, "eps", -1.0, ValueError),
+        (first, "weight_decay", np.inf, ValueError),
+        (second, "momentum", np.nan, ValueError),
+        (second, "params", (), KeyError),
+        (second, "betas", (0.9, 0.99), KeyError),
+        (second, "lr", -1.0, ValueError),
+    ]:
+        with pytest.raises(error):
+            group[key] = bad
+    legacy = {k: v for k, v in before.items() if k.startswith("shape.")}
+    for bad in [
+        {"momentum_buffer.1": np.zeros(1, np.float32)},
+        {"grad_avg.1": np.zeros(1, np.float32)},
+        {"square_avg.0": np.array([-1.0, 0], np.float32)},
+        {"square_avg.1": np.array([np.nan], np.float32)},
+        {"grad_avg.0": np.array([np.inf, 0], np.float32)},
+        {"momentum_buffer.0": np.array([0, -np.inf], np.float32)},
+        {"momentum_buffer.0": np.zeros(2, np.float64)},
+        {"square_avg.0": np.zeros(3, np.float32)},
+        {"step.1": np.array(-1, np.int64)},
+        {"alpha": np.array([0.99, -1.0])},
+        {"alpha": np.array([0.99, np.nan])},
+        {"eps": np.array([1e-8, -1.0])},
+        {"momentum": np.array([0.0, 0.0])},
+        {"momentum": np.array([0.9, 0.5])},
+        {"centered": np.array([False, False])},
+        {"centered": np.array([1, 0], np.int64)},
+        {"weight_decay": np.array([0.01, np.inf])},
+        {"lr": np.array([0.1])},
+    ]:
+        with pytest.raises(ValueError):
+            opt.load_state_dict(dict(before, **bad))
+    for name in ("square_avg.1", "grad_avg.0", "momentum_buffer.0"):
+        missing = dict(before)
+        del missing[name]
+        with pytest.raises(ValueError):
+            opt.load_state_dict(missing)
+    # RMSprop states have version 3 only.
+    for version in (1, 2):
+        old = {
+            "version": np.array(version, np.int64),
+            "kind": np.array(2, np.int64),
+            "lr": np.array([0.1, 0.1]) if version == 2 else np.array(0.1),
+            **({"group_sizes": before["group_sizes"]} if version == 2 else {}),
+            **legacy,
+        }
+        with pytest.raises(ValueError):
+            opt.load_state_dict(old)
+    after = opt.state_dict()
+    assert after.keys() == before.keys()
+    for key, value in before.items():
+        np.testing.assert_array_equal(after[key], value, strict=True)
+    for param, value in zip((p, q), values):
+        np.testing.assert_array_equal(param.numpy(), value)
+    assert dict(first, params=None) == {
+        "params": None,
+        "lr": 0.1,
+        "alpha": 0.99,
+        "eps": 1e-8,
+        "weight_decay": 0.01,
+        "momentum": 0.9,
+        "centered": True,
+    }
+    opt.step()
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_alpha_rounds_once(device, replay):
+    # torch rounds 1 - alpha, computed in float64, to float32: 2^-26 here.
+    # Rounding this alpha to float32 first gives 1, a coefficient of 0, a
+    # mean square of 0 and an infinite update.
+    if replay and device == "cpu":
+        pytest.skip("replays need a GPU")
+    zero = np.zeros(1, np.float32)
+    pair = Pair(
+        RMSPROP,
+        device,
+        [(1, {})],
+        shapes=[(1,)],
+        values=[zero],
+        lr=2.0**-13,
+        alpha=1 - 2.0**-26,
+        eps=0.0,
+    )
+    graph = pair.capture() if replay else None
+    big = np.full(1, 2.0**13, np.float32)
+    pair.step(graph=graph, grads=[big])
+    np.testing.assert_array_equal(pair.params[0].numpy(), [-1.0])
+    np.testing.assert_array_equal(pair.opt.state_dict()["square_avg.0"], [1.0])
+    # The state holds alpha in float64, from which loading computes the
+    # coefficient again.
+    if not replay:
+        pair.resume(lr=2.0**-13)
+    pair.step(graph=graph, grads=[big])
+    np.testing.assert_array_equal(pair.opt.state_dict()["square_avg.0"], [2.0])
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("device", DEVICES)
+def test_rmsprop_centered_variance_rounds_as_torch(device, replay):
+    # With a constant gradient the mean square and the squared mean of the
+    # gradient converge to 1, and their difference to 0. torch rounds
+    # square_avg * alpha and buf * momentum on their own; contracting
+    # either into a fused multiply-add made the variance -5.7e-14 at step
+    # 142, and the parameter NaN.
+    if replay and device == "cpu":
+        pytest.skip("replays need a GPU")
+    zero = np.zeros(1, np.float32)
+    pair = Pair(
+        RMSPROP,
+        device,
+        [(1, {})],
+        shapes=[(1,)],
+        values=[zero],
+        lr=0.01,
+        alpha=0.9,
+        eps=1e-8,
+        momentum=0.9,
+        centered=True,
+    )
+    graph = pair.capture() if replay else None
+    one = np.ones(1, np.float32)
+    for _ in range(160):
+        pair.step(graph=graph, grads=[one])
+        state = pair.opt.state_dict()
+        assert np.isfinite(pair.params[0].numpy()).all()
+        assert np.isfinite(state["momentum_buffer.0"]).all()

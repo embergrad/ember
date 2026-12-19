@@ -123,6 +123,10 @@ python = "optim.SGD"
 status = "bound"
 python = "optim.Adam"
 
+["ember.optim.RMSprop"]
+status = "bound"
+python = "optim.RMSprop"
+
 ["ember.optim.SGDGroup"]
 status = "skip"
 note = "Python reads and changes group settings through `optimizer.param_groups`."
@@ -131,9 +135,13 @@ note = "Python reads and changes group settings through `optimizer.param_groups`
 status = "skip"
 note = "Python reads and changes group settings through `optimizer.param_groups`."
 
+["ember.optim.RMSpropGroup"]
+status = "skip"
+note = "Python reads and changes group settings through `optimizer.param_groups`."
+
 ["ember.optim.Optimizer"]
 status = "skip"
-note = "A Mojo trait. The Python optimizers are `ember.optim.SGD` and `ember.optim.Adam`."
+note = "A Mojo trait. The Python optimizers are `ember.optim.SGD`, `ember.optim.Adam` and `ember.optim.RMSprop`."
 
 ["ember.nn.ParamRef"]
 status = "skip"

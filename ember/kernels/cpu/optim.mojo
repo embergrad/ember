@@ -1,8 +1,8 @@
 """Update loops of the optimizers in `ember.optim`.
 
 Plain SGD uses `axpy` from `ember.kernels.cpu.elementwise`; SGD with
-weight decay or momentum and the optimizers with state have a fused loop
-here that reads each element once.
+weight decay or momentum and the optimizers with state (Adam, RMSprop)
+have a fused loop here that reads each element once.
 """
 
 from std.math import sqrt
@@ -347,3 +347,226 @@ def _adam_loop[
             param.unsafe_store(i, p.cast[dtype]())
 
     parallel_vectorize[simd_width_of[sdtype]()](size, body)
+
+
+def rmsprop_update[
+    dtype: DType, sdtype: DType, //
+](
+    param: MutPointer[Scalar[dtype], _],
+    master: MutPointer[Scalar[sdtype], _],
+    grad: Pointer[Scalar[dtype], _],
+    square_avg: MutPointer[Scalar[sdtype], _],
+    grad_avg: MutPointer[Scalar[sdtype], _],
+    buf: MutPointer[Scalar[sdtype], _],
+    size: Int,
+    lr: Scalar[sdtype],
+    alpha: Scalar[sdtype],
+    eps: Scalar[sdtype],
+    weight_decay: Scalar[sdtype],
+    momentum: Scalar[sdtype],
+    keep: Scalar[sdtype],
+    *,
+    centered: Bool,
+    has_momentum: Bool,
+):
+    """One RMSprop step for `size` contiguous elements, in place.
+
+    The order of the operations follows `torch.optim.RMSprop`, with
+    `keep` = 1 - alpha:
+
+    ```text
+    g = fma(weight_decay, p, g)              (if weight_decay != 0)
+    square_avg = fma(keep * g, g, square_avg * alpha)
+    grad_avg = lerp(grad_avg, g, keep)       (centered)
+    avg = sqrt(fma(-grad_avg, grad_avg, square_avg)) + eps   (centered)
+    avg = sqrt(square_avg) + eps             (otherwise)
+    buf = buf * momentum + g / avg           (with momentum)
+    p = fma(buf, -lr, p)                     (with momentum)
+    p = p + (-lr * g) / avg                  (otherwise)
+    ```
+
+    Each line rounds as torch's CPU kernels do: `fma` rounds once, and
+    every other product and sum is rounded on its own (`_mul_rn`), never
+    contracted. `lerp` is torch's: below a weight of 0.5 it is
+    `fma(keep, g - grad_avg, grad_avg)`, otherwise
+    `fma(keep - 1, g - grad_avg, g)`.
+
+    The buffers and the update are in `sdtype`. If it differs from `dtype`
+    (a 16-bit parameter), the update goes to `master` and the parameter
+    becomes it rounded; otherwise `master` is the parameter.
+
+    Parameters:
+        dtype: The element type of the parameter and the gradient.
+        sdtype: The element type of the buffers and the master copy.
+
+    Args:
+        param: The parameter.
+        master: The master copy, updated in place; `param` if the types
+            are the same.
+        grad: The gradient.
+        square_avg: The mean of the squared gradient, updated in place.
+        grad_avg: The mean of the gradient, unused unless centered.
+        buf: The momentum buffer, unused without momentum.
+        size: The number of elements.
+        lr: The learning rate.
+        alpha: The decay rate of the means.
+        eps: The term added to the denominator.
+        weight_decay: The weight decay factor, 0 for none.
+        momentum: The momentum factor.
+        keep: 1 - alpha, computed on the host as torch computes it.
+        centered: Whether to divide by the centered variance.
+        has_momentum: Whether the group has momentum.
+    """
+    if centered:
+        if has_momentum:
+            _rmsprop_loop[True, True](
+                param,
+                master,
+                grad,
+                square_avg,
+                grad_avg,
+                buf,
+                size,
+                lr,
+                alpha,
+                eps,
+                weight_decay,
+                momentum,
+                keep,
+            )
+        else:
+            _rmsprop_loop[True, False](
+                param,
+                master,
+                grad,
+                square_avg,
+                grad_avg,
+                buf,
+                size,
+                lr,
+                alpha,
+                eps,
+                weight_decay,
+                momentum,
+                keep,
+            )
+    elif has_momentum:
+        _rmsprop_loop[False, True](
+            param,
+            master,
+            grad,
+            square_avg,
+            grad_avg,
+            buf,
+            size,
+            lr,
+            alpha,
+            eps,
+            weight_decay,
+            momentum,
+            keep,
+        )
+    else:
+        _rmsprop_loop[False, False](
+            param,
+            master,
+            grad,
+            square_avg,
+            grad_avg,
+            buf,
+            size,
+            lr,
+            alpha,
+            eps,
+            weight_decay,
+            momentum,
+            keep,
+        )
+
+
+@always_inline
+def _rmsprop_loop[
+    dtype: DType, sdtype: DType, //, centered: Bool, has_momentum: Bool
+](
+    param: MutPointer[Scalar[dtype], _],
+    master: MutPointer[Scalar[sdtype], _],
+    grad: Pointer[Scalar[dtype], _],
+    square_avg: MutPointer[Scalar[sdtype], _],
+    grad_avg: MutPointer[Scalar[sdtype], _],
+    buf: MutPointer[Scalar[sdtype], _],
+    size: Int,
+    lr: Scalar[sdtype],
+    alpha: Scalar[sdtype],
+    eps: Scalar[sdtype],
+    weight_decay: Scalar[sdtype],
+    momentum: Scalar[sdtype],
+    keep: Scalar[sdtype],
+):
+    """The loop of `rmsprop_update`."""
+    var neg_lr = -lr
+    # torch's lerp: the weight and the base of the fused multiply-add.
+    var small = abs(keep) < 0.5
+    var weight = keep if small else keep - 1
+
+    def body[
+        w: Int
+    ](i: Int) {
+        imm param,
+        imm master,
+        imm grad,
+        imm square_avg,
+        imm grad_avg,
+        imm buf,
+        imm alpha,
+        imm eps,
+        imm weight_decay,
+        imm momentum,
+        imm keep,
+        imm neg_lr,
+        imm small,
+        imm weight,
+    }:
+        var g = grad.unsafe_load[width=w](i).cast[sdtype]()
+        var p = master.unsafe_load[width=w](i)
+        if weight_decay != 0:
+            g = p.fma(weight_decay, g)
+        var sa = _mul_rn(SIMD[sdtype, w](keep), g).fma(
+            g, _mul_rn(square_avg.unsafe_load[width=w](i), alpha)
+        )
+        square_avg.unsafe_store(i, sa)
+        var avg: SIMD[sdtype, w]
+        comptime if centered:
+            var ga = grad_avg.unsafe_load[width=w](i)
+            ga = (g - ga).fma(weight, ga if small else g)
+            grad_avg.unsafe_store(i, ga)
+            avg = sqrt((-ga).fma(ga, sa))
+        else:
+            avg = sqrt(sa)
+        avg = avg + eps
+        comptime if has_momentum:
+            var b = _mul_rn(buf.unsafe_load[width=w](i), momentum) + g / avg
+            buf.unsafe_store(i, b)
+            p = b.fma(neg_lr, p)
+        else:
+            p = p + neg_lr * g / avg
+        master.unsafe_store(i, p)
+        comptime if dtype != sdtype:
+            param.unsafe_store(i, p.cast[dtype]())
+
+    parallel_vectorize[simd_width_of[sdtype]()](size, body)
+
+
+@always_inline
+def _mul_rn[
+    dtype: DType, width: SIMDLength, //
+](a: SIMD[dtype, width], b: SIMD[dtype, width]) -> SIMD[dtype, width]:
+    """`a * b`, rounded on its own: the compiler never contracts it into a
+    fused multiply-add, as it may contract `*` (`mul.rn` on NVIDIA GPUs).
+
+    RMSprop rounds the products that torch rounds with this.
+    """
+    return SIMD[dtype, width](
+        mlir_value=__mlir_op.`pop.mul`[
+            fastmathFlags=__mlir_attr.`#pop.fmf<none>`
+        ](a._mlir_value, b._mlir_value)
+    )

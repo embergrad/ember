@@ -50,8 +50,16 @@ from ember.ops import (
     tanh as tanh_eager,
 )
 import ember.nn.utils as nn_utils
-from ember.optim import Adam, AdamGroup, OptimizerState, SGD, SGDGroup
-from ember.optim.state import _SGD_KEEP
+from ember.optim import (
+    Adam,
+    AdamGroup,
+    OptimizerState,
+    RMSprop,
+    RMSpropGroup,
+    SGD,
+    SGDGroup,
+)
+from ember.optim.state import _RMS_KEEP, _SGD_KEEP
 
 comptime F32 = DType.float32
 comptime BF16 = DType.bfloat16
@@ -116,6 +124,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[conv2d_parameters]("conv2d_parameters")
         m.def_function[sgd]("sgd")
         m.def_function[adam]("adam")
+        m.def_function[rmsprop]("rmsprop")
         m.def_function[_clip_norm]("clip_grad_norm_")
         m.def_function[_clip_value]("clip_grad_value_")
 
@@ -175,6 +184,16 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.set_group]("set_group")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
+        )
+        _ = (
+            m.add_type[PyRMSprop]("RMSprop")
+            .def_method[PyRMSprop.snapshot]("snapshot")
+            .def_method[PyRMSprop.restore]("restore")
+            .def_method[PyRMSprop.set_lr]("set_lr")
+            .def_method[PyRMSprop.set_group_lr]("set_group_lr")
+            .def_method[PyRMSprop.set_group]("set_group")
+            .def_method[PyRMSprop.step]("step")
+            .def_method[PyRMSprop.zero_grad]("zero_grad")
         )
         return m.finalize()
     except e:
@@ -2302,6 +2321,28 @@ def _sgd_rows(
         flags.append(group.nesterov)
 
 
+def _rmsprop_rows(
+    rows: PythonObject, mut values: List[Float32], mut flags: List[Bool]
+) raises:
+    """Append the settings rows of (lr, alpha, eps, weight_decay, momentum,
+    centered) tuples. 1 - alpha comes from the Python float and is rounded
+    once, as torch does."""
+    for row in rows:
+        var alpha = Float64(py=row[1])
+        var group = RMSpropGroup[F32](
+            lr=Float32(Float64(py=row[0])),
+            alpha=Float32(alpha),
+            eps=Float32(Float64(py=row[2])),
+            weight_decay=Float32(Float64(py=row[3])),
+            momentum=Float32(Float64(py=row[4])),
+            centered=Bool(py=row[5]),
+        )
+        var values_row = group._row()
+        values_row[_RMS_KEEP] = Float32(1 - alpha)
+        values.extend(values_row^)
+        flags.append(group.centered)
+
+
 def _adam_groups(rows: PythonObject) raises -> List[AdamGroup[F32]]:
     var out = List[AdamGroup[F32]]()
     for row in rows:
@@ -2494,6 +2535,90 @@ struct PyAdam(Movable, Writable):
         return PythonObject(None)
 
 
+struct PyRMSprop(Movable, Writable):
+    var opt: RMSprop[F32]
+
+    def __init__(out self, var opt: RMSprop[F32]):
+        self.opt = opt^
+
+    @staticmethod
+    def snapshot(py_self: PythonObject) raises -> PythonObject:
+        """[steps], then the buffers that are present, in parameter order."""
+        return _snapshot(py_self.downcast_value_ptr[Self]()[].opt.state_dict())
+
+    @staticmethod
+    def restore(
+        py_self: PythonObject,
+        sizes: PythonObject,
+        rows: PythonObject,
+        steps: PythonObject,
+        buffers: PythonObject,
+    ) raises -> PythonObject:
+        """Rows as in `rmsprop`; for each parameter a (square_avg,
+        momentum_buffer, grad_avg) tuple, None for an absent buffer."""
+        ref opt = py_self.downcast_value_ptr[Self]()[].opt
+        var state = OptimizerState[F32](
+            opt.params, kind=OptimizerState[F32].RMSPROP
+        )
+        state.group_sizes = _ints(sizes)
+        _rmsprop_rows(rows, state.settings, state.flags)
+        state.steps = _ints(steps)
+        var names = state.names.copy()
+        for i in range(len(opt.params)):
+            for k in range(len(names)):
+                var x = buffers[i][k]
+                if not (x is None):
+                    state.set_buffer(names[k], i, from_numpy[F32](x))
+        opt.load_state_dict(state)
+        return PythonObject(None)
+
+    @staticmethod
+    def set_lr(
+        py_self: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_lr(
+            Float32(Float64(py=rate))
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group(
+        py_self: PythonObject, index: PythonObject, row: PythonObject
+    ) raises -> PythonObject:
+        var values = List[Float32]()
+        var flags = List[Bool]()
+        _rmsprop_rows(Python.list(row), values, flags)
+        py_self.downcast_value_ptr[Self]()[].opt._set_row(
+            Int(py=index), values, flags[0]
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group_lr(
+        py_self: PythonObject, index: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.set_group_lr(
+            Int(py=index), Float32(Float64(py=rate))
+        )
+        return PythonObject(None)
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("RMSprop")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        writer.write("RMSprop")
+
+    @staticmethod
+    def step(py_self: PythonObject) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.step()
+        return PythonObject(None)
+
+    @staticmethod
+    def zero_grad(py_self: PythonObject) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[].opt.zero_grad()
+        return PythonObject(None)
+
+
 def sgd(
     params: PythonObject, sizes: PythonObject, rows: PythonObject
 ) raises -> PythonObject:
@@ -2526,6 +2651,24 @@ def adam(params: PythonObject, settings: PythonObject) raises -> PythonObject:
                 eps=group.eps,
                 weight_decay=group.weight_decay,
                 decoupled_weight_decay=group.decoupled_weight_decay,
+            )
+        )
+    )
+
+
+def rmsprop(
+    params: PythonObject, sizes: PythonObject, rows: PythonObject
+) raises -> PythonObject:
+    """RMSprop over a list of Parameter objects in consecutive groups of
+    `sizes`, with rows of (lr, alpha, eps, weight_decay, momentum,
+    centered)."""
+    var values = List[Float32]()
+    var flags = List[Bool]()
+    _rmsprop_rows(rows, values, flags)
+    return PythonObject(
+        alloc=PyRMSprop(
+            RMSprop[F32]._from_rows(
+                _param_list(params), _ints(sizes), values, flags
             )
         )
     )

@@ -15,8 +15,18 @@ from ember.nn import (
     get_rng_state,
     set_rng_state,
 )
-from ember.optim import Adam, AdamGroup, OptimizerState, SGD, SGDGroup
+from ember.optim import (
+    Adam,
+    AdamGroup,
+    OptimizerState,
+    RMSprop,
+    RMSpropGroup,
+    SGD,
+    SGDGroup,
+)
 from ember.optim.state import (
+    _ALPHA,
+    _RMS_KEEP,
     _SGD_KEEP,
     _dampening_range,
     _from_key,
@@ -1262,6 +1272,553 @@ def _buffer_reuse[dtype: DType](device: Device) raises:
     assert_equal(grouped.group(1).momentum, Scalar[S](0.9))
 
 
+def _rms_ref(mut x: List[Float64], g_in: Float64, group: RMSpropGroup) raises:
+    """One RMSprop step of [param, square_avg, grad_avg, buffer] in
+    Float64."""
+    var d = g_in
+    var alpha = Float64(group.alpha)
+    var wd = Float64(group.weight_decay)
+    if wd != 0:
+        d += wd * x[0]
+    x[1] = alpha * x[1] + (1 - alpha) * d * d
+    var avg: Float64
+    if group.centered:
+        x[2] = x[2] + (1 - alpha) * (d - x[2])
+        avg = sqrt(x[1] - x[2] * x[2])
+    else:
+        avg = sqrt(x[1])
+    avg += Float64(group.eps)
+    if group.momentum != 0:
+        x[3] = Float64(group.momentum) * x[3] + d / avg
+        x[0] -= Float64(group.lr) * x[3]
+    else:
+        x[0] -= Float64(group.lr) * d / avg
+
+
+def _rmsprop_settings[
+    dtype: DType
+](mut results: TensorTestResults, dp: Device, dq: Device) raises:
+    """Per-group settings against a Float64 reference, eagerly and in
+    replays, structural changes, the steps of a parameter without
+    elements, then malformed states and an exact resume."""
+    comptime S = RMSprop[dtype].state_dtype
+    comptime tol = 1e-12 if dtype == DType.float64 else 2e-6
+    var p = Parameter[dtype](Tensor[dtype].zeros([3], dp))
+    var s = Parameter[dtype](Tensor[dtype].zeros([2], dp))
+    var q = Parameter[dtype](Tensor[dtype].zeros([2], dq))
+    var r = Parameter[dtype](Tensor[dtype].zeros([2], dq))
+    var z = Parameter[dtype](Tensor[dtype].zeros([0], dq))
+    p.value.fill(1)
+    s.value.fill(0.5)
+    q.value.fill(-2)
+    r.value.fill(3)
+    p.grad.fill(0.5)
+    s.grad.fill(0.25)
+    q.grad.fill(-1)
+    r.grad.fill(1)
+    for ref x in [ParamRef(p), ParamRef(q), ParamRef(r), ParamRef(z)]:
+        x.set_has_grad(True)
+    for bad in [
+        RMSpropGroup[S](alpha=-0.5),
+        RMSpropGroup[S](eps=-1),
+        RMSpropGroup[S](momentum=-1),
+        RMSpropGroup[S](weight_decay=inf[S]()),
+        RMSpropGroup[S](lr=-1),
+    ]:
+        with assert_raises():
+            _ = RMSprop[dtype](
+                [ParamRef(p)],
+                lr=bad.lr,
+                alpha=bad.alpha,
+                eps=bad.eps,
+                weight_decay=bad.weight_decay,
+                momentum=bad.momentum,
+            )
+    var params: List[ParamRef[dtype]] = [
+        ParamRef(p),
+        ParamRef(s),
+        ParamRef(q),
+        ParamRef(r),
+        ParamRef(z),
+    ]
+    var opt = RMSprop[dtype](
+        params.copy(), lr=0.01, momentum=0.9, weight_decay=0.05
+    )
+    opt.set_groups([2, 3], [Scalar[S](0.01), Scalar[S](0.02)])
+    assert_equal(opt.group(1).momentum, Scalar[S](0.9))
+    assert_equal(opt.group(1).weight_decay, Scalar[S](0.05))
+    assert_equal(opt.group(1).alpha, Scalar[S](0.99))
+    opt.set_groups(
+        [2, 2, 1],
+        [
+            RMSpropGroup[S](
+                lr=0.01,
+                alpha=0.9,
+                momentum=0.9,
+                weight_decay=0.1,
+                centered=True,
+            ),
+            RMSpropGroup[S](lr=0.02, alpha=0.8, eps=1e-3, momentum=0.5),
+            RMSpropGroup[S](lr=0.05, weight_decay=0.2),
+        ],
+    )
+    assert_true(opt.group(0).centered)
+    assert_equal(opt.group(1).eps, Scalar[S](1e-3))
+    for bad in [
+        RMSpropGroup[S](lr=0.02, alpha=-0.8, eps=1e-3, momentum=0.5),
+        RMSpropGroup[S](lr=0.02, alpha=inf[S](), eps=1e-3, momentum=0.5),
+        RMSpropGroup[S](lr=0.02, alpha=0.8, eps=-1e-3, momentum=0.5),
+        RMSpropGroup[S](lr=0.02, alpha=0.8, eps=1e-3, momentum=-0.5),
+        RMSpropGroup[S](lr=0.02, alpha=0.8, weight_decay=-1, momentum=0.5),
+        RMSpropGroup[S](lr=-1, alpha=0.8, eps=1e-3, momentum=0.5),
+    ]:
+        with assert_raises():
+            opt.set_group(1, bad)
+    with assert_raises():
+        opt.set_group(3, RMSpropGroup[S]())
+    assert_equal(opt.group(1).alpha, Scalar[S](0.8))
+    assert_equal(opt.group(1).momentum, Scalar[S](0.5))
+    # Structural settings change until the first step, with the buffers.
+    opt.set_group(
+        1, RMSpropGroup[S](lr=0.02, alpha=0.8, eps=1e-3, centered=True)
+    )
+    var changed = opt.state_dict()
+    assert_true(changed.has_buffer("grad_avg", 2))
+    assert_false(changed.has_buffer("momentum_buffer", 2))
+    opt.set_group(
+        1, RMSpropGroup[S](lr=0.02, alpha=0.8, eps=1e-3, momentum=0.5)
+    )
+    var fresh_state = opt.state_dict()
+    assert_false(fresh_state.has_buffer("grad_avg", 2))
+    assert_true(fresh_state.has_buffer("momentum_buffer", 2))
+    assert_true(fresh_state.has_buffer("grad_avg", 0))
+    assert_false(fresh_state.has_buffer("momentum_buffer", 4))
+    assert_true(fresh_state.has_buffer("square_avg", 4))
+    var xp: List[Float64] = [1, 0, 0, 0]
+    var xs: List[Float64] = [0.5, 0, 0, 0]
+    var xq: List[Float64] = [-2, 0, 0, 0]
+    var xr: List[Float64] = [3, 0, 0, 0]
+    var gp = Float64(Scalar[dtype](0.5))
+    var gs = Float64(Scalar[dtype](0.25))
+    var gq = Float64(Scalar[dtype](-1))
+    var gr = Float64(Scalar[dtype](1))
+    var graphed = dp.is_gpu() and dq.is_gpu()
+
+    def run() raises {mut opt}:
+        opt.step()
+
+    # Steps 1 and 2: s has no gradient yet, q has none in step 2.
+    opt.step()
+    _rms_ref(xp, gp, opt.group(0))
+    _rms_ref(xq, gq, opt.group(1))
+    _rms_ref(xr, gr, opt.group(1))
+    ParamRef(q).set_has_grad(False)
+    opt.step()
+    _rms_ref(xp, gp, opt.group(0))
+    _rms_ref(xr, gr, opt.group(1))
+    ParamRef(q).set_has_grad(True)
+    var saved = opt.state_dict()
+    assert_equal(saved.steps[0], 2)
+    assert_equal(saved.steps[1], 0)
+    assert_equal(saved.steps[2], 1)
+    assert_equal(saved.steps[3], 2)
+    assert_equal(saved.steps[4], 2)
+    # After the first step, centered and whether momentum is 0 are fixed.
+    with assert_raises():
+        opt.set_group(
+            1,
+            RMSpropGroup[S](
+                lr=0.02, alpha=0.8, eps=1e-3, momentum=0.5, centered=True
+            ),
+        )
+    with assert_raises():
+        opt.set_group(1, RMSpropGroup[S](lr=0.02, alpha=0.8, eps=1e-3))
+    with assert_raises():
+        opt.set_group(2, RMSpropGroup[S](lr=0.05, momentum=0.5))
+    assert_false(opt.group(1).centered)
+    assert_equal(opt.group(1).momentum, Scalar[S](0.5))
+    # Steps 3 and 4 with new settings, replayed without recapture on a GPU.
+    # s first gets a gradient in step 3.
+    ParamRef(s).set_has_grad(True)
+    with assert_raises():
+        opt.set_groups([5], [Scalar[S](1)])
+    opt.set_group(
+        0,
+        RMSpropGroup[S](
+            lr=0.015,
+            alpha=0.7,
+            eps=1e-6,
+            momentum=0.8,
+            weight_decay=0,
+            centered=True,
+        ),
+    )
+    opt.set_group(
+        1, RMSpropGroup[S](lr=0.03, alpha=0.95, eps=1e-4, momentum=0.6)
+    )
+
+    def changes() raises {mut opt}:
+        opt.set_group(
+            0,
+            RMSpropGroup[S](
+                lr=0.01,
+                alpha=0.85,
+                eps=1e-5,
+                momentum=0.95,
+                weight_decay=0.4,
+                centered=True,
+            ),
+        )
+        opt.set_group(
+            1,
+            RMSpropGroup[S](
+                lr=0.02, alpha=0.6, eps=1e-2, momentum=0.3, weight_decay=0.2
+            ),
+        )
+        opt.set_group(2, RMSpropGroup[S](lr=0.1, alpha=0.5, weight_decay=0))
+
+    if graphed:
+        var graph = capture(dp, run)
+        graph.replay()
+        _rms_ref(xp, gp, opt.group(0))
+        _rms_ref(xs, gs, opt.group(0))
+        _rms_ref(xq, gq, opt.group(1))
+        _rms_ref(xr, gr, opt.group(1))
+        changes()
+        graph.replay()
+    else:
+        opt.step()
+        _rms_ref(xp, gp, opt.group(0))
+        _rms_ref(xs, gs, opt.group(0))
+        _rms_ref(xq, gq, opt.group(1))
+        _rms_ref(xr, gr, opt.group(1))
+        changes()
+        opt.step()
+    _rms_ref(xp, gp, opt.group(0))
+    _rms_ref(xs, gs, opt.group(0))
+    _rms_ref(xq, gq, opt.group(1))
+    _rms_ref(xr, gr, opt.group(1))
+    var state = opt.state_dict()
+    assert_equal(state.steps[0], 4)
+    assert_equal(state.steps[1], 2)
+    assert_equal(state.steps[2], 3)
+    assert_equal(state.steps[3], 4)
+    assert_equal(state.steps[4], 4)
+    assert_equal(len(state.settings), 18)
+    assert_true(state.flags[0])
+    assert_true(state.rmsprop_group(0).centered)
+    assert_equal(state.rmsprop_group(1).momentum, Scalar[S](0.3))
+    assert_equal(state.rmsprop_group(2).alpha, Scalar[S](0.5))
+    with assert_raises():
+        _ = state.sgd_group(0)
+    var tag = String(dtype) + " " + String(dp) + "/" + String(dq)
+    var refs = [xp^, xs^, xq^, xr^]
+    for k in range(4):
+        var host = params[k].tensor().cpu()
+        for i in range(host.size):
+            var actual: Float64
+            comptime if dtype == DType.bfloat16:
+                actual = Float64(state.master[k].load(i))
+                assert_equal(
+                    host.load(i), state.master[k].load(i).cast[dtype]()
+                )
+            else:
+                actual = Float64(host.load(i))
+            results.assert_close(
+                actual, refs[k][0], "RMSprop p " + tag, atol=tol
+            )
+            results.assert_close(
+                Float64(state.buffer("square_avg", k).load(i)),
+                refs[k][1],
+                "RMSprop square_avg " + tag,
+                atol=tol,
+            )
+            if k < 2:
+                results.assert_close(
+                    Float64(state.buffer("grad_avg", k).load(i)),
+                    refs[k][2],
+                    "RMSprop grad_avg " + tag,
+                    atol=tol,
+                )
+            results.assert_close(
+                Float64(state.buffer("momentum_buffer", k).load(i)),
+                refs[k][3],
+                "RMSprop momentum_buffer " + tag,
+                atol=tol,
+            )
+    # A fresh optimizer takes the saved groups, flags, steps and buffers,
+    # and continues exactly. Malformed states change nothing.
+    var p2 = Parameter[dtype](p.value.clone())
+    var s2 = Parameter[dtype](s.value.clone())
+    var q2 = Parameter[dtype](q.value.clone())
+    var r2 = Parameter[dtype](r.value.clone())
+    var z2 = Parameter[dtype](Tensor[dtype].zeros([0], dq))
+    p2.grad.fill(0.5)
+    s2.grad.fill(0.25)
+    q2.grad.fill(-1)
+    r2.grad.fill(1)
+    var fresh_params: List[ParamRef[dtype]] = [
+        ParamRef(p2),
+        ParamRef(s2),
+        ParamRef(q2),
+        ParamRef(r2),
+        ParamRef(z2),
+    ]
+    for ref x in fresh_params:
+        x.set_has_grad(True)
+    var fresh = RMSprop[dtype](fresh_params.copy(), lr=1)
+    with assert_raises():
+        fresh.load_state_dict(state)
+    fresh.set_groups([2, 2, 1], [Scalar[S](1), Scalar[S](1), Scalar[S](1)])
+    var bad = opt.state_dict()
+    bad.set_buffer("grad_avg", 2, Tensor[S].zeros([2], Device.cpu()))
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.buffers[2][0] = None
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.set_buffer("momentum_buffer", 4, Tensor[S].zeros([0], Device.cpu()))
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    var negative = bad.buffer("square_avg", 1)
+    negative.store(0, -1)
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    var broken = bad.buffer("momentum_buffer", 0)
+    broken.store(1, inf[S]())
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.settings[_RMS_KEEP] += 0.125
+    with assert_raises(contains="1 - alpha"):
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.settings[6 + _ALPHA] = -0.5
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.steps[4] = -1
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    assert_equal(fresh.group(0).momentum, Scalar[S](0))
+    assert_false(fresh.group(0).centered)
+    fresh.load_state_dict(state)
+    assert_true(fresh.group(0).centered)
+    assert_equal(fresh.group(1).momentum, Scalar[S](0.3))
+    with assert_raises():
+        fresh.set_group(2, RMSpropGroup[S](lr=0.1, momentum=0.5))
+    opt.step()
+    fresh.step()
+    var after = fresh.state_dict()
+    assert_equal(after.steps[0], 5)
+    assert_equal(after.steps[1], 3)
+    assert_equal(after.steps[2], 4)
+    assert_equal(after.steps[4], 5)
+    for i in range(4):
+        var a = params[i].tensor().cpu()
+        var b = fresh_params[i].tensor().cpu()
+        for j in range(a.size):
+            assert_equal(b.load(j), a.load(j))
+    var whole = opt.state_dict()
+    for i in range(4):
+        for ref name in ["square_avg", "momentum_buffer", "grad_avg"]:
+            if whole.has_buffer(name, i):
+                var a = whole.buffer(name, i)
+                var b = after.buffer(name, i)
+                for j in range(a.size):
+                    assert_equal(b.load(j), a.load(j))
+
+
+def _large_rmsprop[dtype: DType](device: Device, momentum: Bool) raises:
+    """Weight decay on the vector path, its scalar tail and unaligned
+    views, eagerly on the CPU and replayed with a new rate on a GPU. Every
+    value here is exact in bfloat16."""
+    comptime S = RMSprop[dtype].state_dtype
+    comptime n = 1048579
+    # p = 1, g = 0, weight decay 2, alpha 0.75: the mean square is 1 at
+    # both steps, so p moves by lr * d, or lr * buf with momentum 0.5.
+    var expected = Scalar[dtype](0.25) if momentum else Scalar[dtype](0.375)
+    for offset in range(2):
+        var data = Tensor[dtype].zeros([n + 2, 1], device)
+        data.fill(1)
+        var p = Parameter[dtype](data.slice(offset, 0, n, 1))
+        p.grad.fill(0)
+        ParamRef(p).set_has_grad(True)
+        var opt = RMSprop[dtype](
+            [ParamRef(p)],
+            lr=0.25,
+            alpha=0.75,
+            eps=0,
+            weight_decay=2,
+            momentum=Scalar[S](0.5) if momentum else Scalar[S](0),
+        )
+
+        def step() raises {mut opt}:
+            opt.step()
+
+        if device.is_gpu():
+            var graph = capture(device, step)
+            graph.replay()
+            opt.set_lr(0.125)
+            graph.replay()
+        else:
+            opt.step()
+            opt.set_lr(0.125)
+            opt.step()
+        var host = data.cpu()
+        for i in [0, 1, n - 4, n - 3, n - 2, n - 1]:
+            assert_equal(host.load(i + offset), expected)
+        assert_equal(host.load(n + offset), Scalar[dtype](1))
+        if offset:
+            assert_equal(host.load(0), Scalar[dtype](1))
+        assert_equal(opt.state_dict().steps[0], 2)
+
+
+def _failed_rmsprop[dtype: DType](device: Device) raises:
+    """A configuration whose allocation fails part way changes nothing: the
+    optimizer steps with its old settings, and a retry takes effect."""
+    comptime S = RMSprop[dtype].state_dtype
+    for retry in [False, True]:
+        var p = Parameter[dtype](Tensor[dtype].zeros([3], device))
+        var q = Parameter[dtype](Tensor[dtype].zeros([2], device))
+        p.value.fill(1)
+        q.value.fill(1)
+        for ref x in [ParamRef(p), ParamRef(q)]:
+            x.set_has_grad(True)
+        p.grad.fill(2)
+        q.grad.fill(2)
+        # With alpha 0 the mean square is the squared gradient, so each
+        # step moves p by lr * g / |g| = 0.25, or by 0.25 * buf.
+        var opt = RMSprop[dtype](
+            [ParamRef(p), ParamRef(q)], lr=0.25, alpha=0, eps=0
+        )
+        var counts = 1 if device.is_gpu() else 0
+        assert_equal(opt._allocations, 2 + counts)
+        # Fail after the first new buffer.
+        opt._fail_at = opt._allocations + 1
+        var change = RMSpropGroup[S](lr=0.25, alpha=0, eps=0, momentum=0.5)
+        with assert_raises(contains="injected"):
+            opt.set_groups([1, 1], [change.copy(), change.copy()])
+        with assert_raises():
+            _ = opt.group(1)
+        with assert_raises(contains="injected"):
+            opt.set_group(0, change)
+        var centered = RMSpropGroup[S](lr=0.25, alpha=0, eps=0, centered=True)
+        with assert_raises(contains="injected"):
+            opt.set_group(0, centered)
+        opt._fail_at = -1
+        var group = opt.group(0)
+        assert_equal(group.momentum, Scalar[S](0))
+        assert_false(group.centered)
+        assert_equal(opt._allocations, 2 + counts)
+        var before = opt.state_dict()
+        assert_false(before.has_buffer("momentum_buffer", 0))
+        assert_false(before.has_buffer("grad_avg", 1))
+        var expected: List[Float64]
+        if retry:
+            opt.set_group(0, change)
+            expected = [0.75, 0.375]
+        else:
+            # The device settings are unchanged too.
+            expected = [0.75, 0.5]
+        for k in range(2):
+            opt.step()
+            for ref x in [ParamRef(p), ParamRef(q)]:
+                var host = x.tensor().cpu()
+                for j in range(host.size):
+                    assert_equal(host.load(j), Scalar[dtype](expected[k]))
+        var state = opt.state_dict()
+        assert_equal(state.steps[0], 2)
+        assert_equal(state.steps[1], 2)
+        assert_equal(state.has_buffer("momentum_buffer", 1), retry)
+
+
+def _rmsprop_reuse[dtype: DType](device: Device) raises:
+    """Changes before the first step reuse the zero buffers that the new
+    groups still need, and allocate each buffer once."""
+    comptime S = RMSprop[dtype].state_dtype
+    var p = Parameter[dtype](Tensor[dtype].zeros([3], device))
+    var q = Parameter[dtype](Tensor[dtype].zeros([2], device))
+    var r = Parameter[dtype](Tensor[dtype].zeros([4], device))
+    var params: List[ParamRef[dtype]] = [ParamRef(p), ParamRef(q), ParamRef(r)]
+    var counts = 1 if device.is_gpu() else 0
+    var opt = RMSprop[dtype](params.copy(), lr=0.1, momentum=0.9)
+    assert_equal(opt._allocations, 6 + counts)
+    var square = List[Int]()
+    var momentum = List[Int]()
+    for i in range(3):
+        square.append(Int(opt._square[i]._data))
+        momentum.append(Int(opt._momentum[i]._data))
+    var steps = Int(opt._counts[0]._data) if counts else 0
+    # Centering adds grad_avg only; dropping it allocates nothing.
+    opt.set_group(0, RMSpropGroup[S](lr=0.1, momentum=0.9, centered=True))
+    assert_equal(opt._allocations, 9 + counts)
+    var grad_avg = Int(opt._grad_avg[1]._data)
+    opt.set_group(0, RMSpropGroup[S](lr=0.1, momentum=0.8, centered=True))
+    assert_equal(Int(opt._grad_avg[1]._data), grad_avg)
+    opt.set_group(0, RMSpropGroup[S](lr=0.1, momentum=0.9))
+    opt.set_groups(
+        [2, 1], [RMSpropGroup[S](lr=0.1, momentum=0.9), RMSpropGroup[S]()]
+    )
+    assert_equal(opt._allocations, 9 + counts)
+    assert_equal(opt._momentum[2].size, 0)
+    assert_equal(opt._grad_avg[0].size, 0)
+    opt.set_group(1, RMSpropGroup[S](momentum=0.5))
+    assert_equal(opt._allocations, 10 + counts)
+    for i in range(3):
+        assert_equal(Int(opt._square[i]._data), square[i])
+    for i in range(2):
+        assert_equal(Int(opt._momentum[i]._data), momentum[i])
+    if counts:
+        assert_equal(Int(opt._counts[0]._data), steps)
+    # Grouped construction, as from Python, allocates each buffer once.
+    var values = RMSpropGroup[S](lr=0.1, centered=True)._row()
+    values.extend(RMSpropGroup[S](lr=0.1, momentum=0.9)._row())
+    var grouped = RMSprop[dtype]._from_rows(
+        params.copy(), [1, 2], values, [True, False]
+    )
+    assert_equal(grouped._allocations, 3 + 1 + 2 + counts)
+    assert_equal(grouped._momentum[0].size, 0)
+    assert_equal(grouped._grad_avg[1].size, 0)
+    assert_true(grouped.group(0).centered)
+    assert_equal(grouped.group(1).momentum, Scalar[S](0.9))
+
+
+def _rmsprop_coefficient() raises:
+    """The settings take 1 - alpha as given, and restore it only when an
+    alpha that rounds to the stored one gives it, as for SGD's
+    dampening."""
+    comptime S = DType.float32
+    var p = Parameter[S](Tensor[S].zeros([1], Device.cpu()))
+    p.grad.fill(8192)
+    ParamRef(p).set_has_grad(True)
+    # alpha = 1 - 2^-26, which is 1 in float32: the coefficient is 2^-26.
+    var row = RMSpropGroup[S](lr=_p32(-13), alpha=1)._row()
+    row[_RMS_KEEP] = _p32(-26)
+    var opt = RMSprop[S]._from_rows([ParamRef(p)], [1], row, [False])
+    opt.step()
+    var state = opt.state_dict()
+    assert_equal(state.buffer("square_avg", 0).load(0), 1)
+    assert_equal(p.value.load(0), -1)
+    var bad = opt.state_dict()
+    bad.settings[_RMS_KEEP] = _p32(-23)
+    with assert_raises(contains="1 - alpha"):
+        opt.load_state_dict(bad)
+    var q = Parameter[S](p.value.clone())
+    q.grad.fill(8192)
+    ParamRef(q).set_has_grad(True)
+    var fresh = RMSprop[S]([ParamRef(q)])
+    fresh.load_state_dict(state)
+    assert_equal(fresh.state_dict().settings[_RMS_KEEP], _p32(-26))
+    opt.step()
+    fresh.step()
+    assert_equal(q.value.load(0), p.value.load(0))
+
+
 def optimizer_state_test() raises:
     var results = TensorTestResults()
     if gpu_count():
@@ -1289,6 +1846,12 @@ def optimizer_state_test() raises:
         _tiny_coefficient[F32](device)
         _tiny_coefficient[DType.bfloat16](device)
         _buffer_reuse[F32](device)
+        _failed_rmsprop[F32](device)
+        _failed_rmsprop[DType.bfloat16](device)
+        _rmsprop_reuse[F32](device)
+        _large_rmsprop[F32](device, False)
+        _large_rmsprop[DType.bfloat16](device, False)
+        _large_rmsprop[DType.bfloat16](device, True)
     var cpu = Device.cpu()
     _adam_settings[F32](results, cpu, cpu)
     _adam_settings[DType.bfloat16](results, cpu, cpu)
@@ -1296,6 +1859,10 @@ def optimizer_state_test() raises:
     _sgd_settings[F32](results, cpu, cpu)
     _sgd_settings[DType.bfloat16](results, cpu, cpu)
     _sgd_settings[DType.float64](results, cpu, cpu)
+    _rmsprop_settings[F32](results, cpu, cpu)
+    _rmsprop_settings[DType.bfloat16](results, cpu, cpu)
+    _rmsprop_settings[DType.float64](results, cpu, cpu)
+    _rmsprop_coefficient()
     if gpu_count():
         var gpu = Device.gpu()
         _adam_count_rows(19)
@@ -1303,6 +1870,9 @@ def optimizer_state_test() raises:
         _sgd_settings[F32](results, gpu, gpu)
         _sgd_settings[DType.bfloat16](results, gpu, gpu)
         _sgd_settings[F32](results, cpu, gpu)
+        _rmsprop_settings[F32](results, gpu, gpu)
+        _rmsprop_settings[DType.bfloat16](results, gpu, gpu)
+        _rmsprop_settings[F32](results, cpu, gpu)
         _adam_settings[F32](results, gpu, gpu)
         _adam_settings[DType.bfloat16](results, gpu, gpu)
         _adam_settings[F32](results, cpu, gpu)

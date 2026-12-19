@@ -19,6 +19,7 @@ comptime MAX_POOL2D_BACKWARD = 11
 comptime CLIP_GRAD_NORM = 12
 comptime CLIP_GRAD_VALUE = 13
 comptime ADAM_STEP = 14
+comptime RMSPROP_STEP = 15
 
 
 @always_inline

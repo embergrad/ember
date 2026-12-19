@@ -5,14 +5,15 @@ They are memory-bound or tiny. What matters is that none of them needs a
 value from the host that changes between steps: a step scales its loss
 gradient by the gradient of the loss, which is on the GPU, and Adam counts
 the steps of each parameter on the GPU, as SGD counts its momentum
-steps. So a captured step (`ember.tensor.capture`) gives the same results
-as the same step run eagerly, at every replay.
+steps and RMSprop its steps. So a captured step (`ember.tensor.capture`)
+gives the same results as the same step run eagerly, at every replay.
 
 The launch functions queue the kernel on the context's stream and return
 without waiting.
 """
 
 from std.math import ceildiv, sqrt
+from std.sys import llvm_intrinsic
 from ember.kernels.cpu.activation import exponential, log
 
 from max.gpu import global_idx, thread_idx, block_idx
@@ -20,6 +21,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.warp import shuffle_xor
 
 from ember.kernels.gpu.elementwise import GpuPointer, _aligned
+from ember.kernels.cpu.optim import _mul_rn
 
 comptime _BLOCK = 256
 """Threads per block."""
@@ -759,6 +761,133 @@ def adam_update[
         Int64(size),
         settings,
         state,
+        grid_dim=_blocks(size),
+        block_dim=_BLOCK,
+    )
+
+
+@always_inline
+def _sqrt_rn[dtype: DType, //](x: Scalar[dtype]) -> Scalar[dtype]:
+    """The correctly rounded square root (`sqrt.rn`). `std.math.sqrt` is
+    approximate on NVIDIA GPUs for float32 (`sqrt.approx.ftz`)."""
+    return llvm_intrinsic["llvm.sqrt", Scalar[dtype], has_side_effect=False](x)
+
+
+def _rmsprop_kernel[
+    dtype: DType, sdtype: DType, centered: Bool, momentum: Bool
+](
+    param: GpuPointer[dtype],
+    master: GpuPointer[sdtype],
+    grad: GpuPointer[dtype],
+    square_avg: GpuPointer[sdtype],
+    grad_avg: GpuPointer[sdtype],
+    buf: GpuPointer[sdtype],
+    size: Int64,
+    settings: GpuPointer[sdtype],
+    step: GpuPointer[DType.int64],
+):
+    var i = Int(global_idx.x)
+    # Nothing else in this launch reads the step.
+    if i == 0:
+        step.unsafe_store(0, step.unsafe_load(0) + 1)
+    if i >= Int(size):
+        return
+    var lr = settings.unsafe_load(0)
+    var alpha = settings.unsafe_load(1)
+    var eps = settings.unsafe_load(2)
+    var wd = settings.unsafe_load(3)
+    var keep = settings.unsafe_load(5)
+    var p = master.unsafe_load(i)
+    var g = grad.unsafe_load(i).cast[sdtype]()
+    if wd != 0:
+        g = p.fma(wd, g)
+    # Rounded as the CPU loop rounds, with a correctly rounded square root.
+    var sa = _mul_rn(keep, g).fma(g, _mul_rn(square_avg.unsafe_load(i), alpha))
+    square_avg.unsafe_store(i, sa)
+    var avg: Scalar[sdtype]
+    comptime if centered:
+        var ga = grad_avg.unsafe_load(i)
+        if abs(keep) < 0.5:
+            ga = (g - ga).fma(keep, ga)
+        else:
+            ga = (g - ga).fma(keep - 1, g)
+        grad_avg.unsafe_store(i, ga)
+        avg = _sqrt_rn((-ga).fma(ga, sa))
+    else:
+        avg = _sqrt_rn(sa)
+    avg = avg + eps
+    comptime if momentum:
+        var b = _mul_rn(buf.unsafe_load(i), settings.unsafe_load(4)) + g / avg
+        buf.unsafe_store(i, b)
+        p = b.fma(-lr, p)
+    else:
+        p = p + -lr * g / avg
+    master.unsafe_store(i, p)
+    comptime if dtype != sdtype:
+        param.unsafe_store(i, p.cast[dtype]())
+
+
+def rmsprop_update[
+    dtype: DType,
+    sdtype: DType,
+    //,
+    centered: Bool = False,
+    momentum: Bool = False,
+](
+    ctx: DeviceContext,
+    param: GpuPointer[dtype],
+    master: GpuPointer[sdtype],
+    grad: GpuPointer[dtype],
+    square_avg: GpuPointer[sdtype],
+    grad_avg: GpuPointer[sdtype],
+    buf: GpuPointer[sdtype],
+    size: Int,
+    settings: GpuPointer[sdtype],
+    step: GpuPointer[DType.int64],
+) raises:
+    """Queue one RMSprop update and count the step, with the formula of
+    the CPU loop (`ember.kernels.cpu.optim.rmsprop_update`).
+
+    The kernel reads the group's settings when it runs: lr, alpha, eps,
+    weight_decay and momentum at offsets 0 to 4 of `settings`, and at
+    offset 5 1 - alpha, which the host computes. A weight decay of 0
+    skips the decay. Thread 0 adds 1 to `step`, which nothing else in the
+    launch reads; no RMSprop formula depends on it. A parameter without
+    elements thus still counts its step, as in torch.
+
+    Parameters:
+        dtype: The element type of the parameter and the gradient.
+        sdtype: The element type of the buffers and the master copy.
+        centered: Whether to divide by the centered variance, which
+            updates `grad_avg`.
+        momentum: Whether the group has momentum, which updates `buf`.
+
+    Args:
+        ctx: The context of the GPU that holds the memory.
+        param: The parameter.
+        master: The master copy, updated in place; `param` if the types
+            are the same.
+        grad: The gradient.
+        square_avg: The mean of the squared gradient, updated in place.
+        grad_avg: The mean of the gradient, unused unless centered.
+        buf: The momentum buffer, unused without momentum.
+        size: The number of elements.
+        settings: The settings row of the parameter's group.
+        step: The parameter's step count.
+
+    Raises:
+        An error if the launch fails.
+    """
+    ctx.enqueue_function[_rmsprop_kernel[dtype, sdtype, centered, momentum]](
+        param,
+        master,
+        grad,
+        square_avg,
+        grad_avg,
+        buf,
+        Int64(size),
+        settings,
+        step,
         grid_dim=_blocks(size),
         block_dim=_BLOCK,
     )

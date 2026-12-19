@@ -1745,6 +1745,33 @@ def _sgd_settings(lr, momentum, dampening, weight_decay, nesterov):
     }
 
 
+def _rmsprop_settings(lr, alpha, eps, weight_decay, momentum, centered):
+    lr = _rate(lr)
+    alpha, eps = float(alpha), float(eps)
+    weight_decay, momentum = float(weight_decay), float(momentum)
+    if not 0 <= alpha <= _F32_MAX:
+        raise ValueError("RMSprop alpha must be finite and nonnegative")
+    if not 0 <= eps <= _F32_MAX:
+        raise ValueError("RMSprop epsilon must be finite and nonnegative")
+    if not 0 <= weight_decay <= _F32_MAX:
+        raise ValueError("RMSprop weight decay must be finite and nonnegative")
+    # Whether momentum is 0 decides the buffers, also in float32.
+    if not (
+        0 <= momentum <= _F32_MAX and (momentum == 0) == (np.float32(momentum) == 0)
+    ):
+        raise ValueError("RMSprop momentum must be finite and nonnegative")
+    if not isinstance(centered, (bool, np.bool_)):
+        raise ValueError("centered must be a bool")
+    return {
+        "lr": lr,
+        "alpha": alpha,
+        "eps": eps,
+        "weight_decay": weight_decay,
+        "momentum": momentum,
+        "centered": bool(centered),
+    }
+
+
 _KIND_NAMES = ("SGD", "Adam", "RMSprop", "Adagrad")
 """The optimizer name of each kind code in states and checkpoints. Adam
 covers AdamW, which is Adam with decoupled_weight_decay=True."""
@@ -1763,14 +1790,26 @@ def _group_layout(kind, groups):
         layout["eps"] = (f64, (groups,))
         layout["weight_decay"] = (f64, (groups,))
         layout["decoupled_weight_decay"] = (np.dtype(np.bool_), (groups,))
+    if kind == 2:
+        for key in ("alpha", "eps", "weight_decay", "momentum"):
+            layout[key] = (f64, (groups,))
+        layout["centered"] = (np.dtype(np.bool_), (groups,))
     return layout
 
 
 def _buffer_names(kind, settings):
     """The buffers of each parameter of a group with these settings, named
-    as in torch. SGD holds momentum_buffer only with momentum."""
+    as in torch and in the order of the native state. SGD holds
+    momentum_buffer only with momentum. RMSprop holds square_avg, and
+    momentum_buffer with momentum and grad_avg when centered."""
     if kind == 0:
         return ("momentum_buffer",) if settings["momentum"] != 0 else ()
+    if kind == 2:
+        return (
+            "square_avg",
+            *(("momentum_buffer",) if settings["momentum"] != 0 else ()),
+            *(("grad_avg",) if settings["centered"] else ()),
+        )
     return ("exp_avg", "exp_avg_sq") if kind == 1 else ()
 
 
@@ -1780,7 +1819,7 @@ def _counts_steps(kind, settings):
     return kind != 0 or settings["momentum"] != 0
 
 
-_NONNEGATIVE = ("exp_avg_sq",)
+_NONNEGATIVE = ("exp_avg_sq", "square_avg")
 """Buffers of squares."""
 
 
@@ -1851,6 +1890,21 @@ def _group_settings(kind, state, groups):
             ]
         except ValueError:
             raise ValueError("invalid SGD settings") from None
+    if kind == 2:
+        try:
+            return [
+                _rmsprop_settings(
+                    rates[g],
+                    x["alpha"][g],
+                    x["eps"][g],
+                    x["weight_decay"][g],
+                    x["momentum"][g],
+                    bool(x["centered"][g]),
+                )
+                for g in range(groups)
+            ]
+        except ValueError:
+            raise ValueError("invalid RMSprop settings") from None
     try:
         return [
             _adam_settings(
@@ -1882,7 +1936,8 @@ def _checked_optimizer_state(params, state, sizes, kind, current):
     ):
         raise ValueError("invalid optimizer state version")
     version = int(version)
-    if version not in (3, 2 if len(sizes) > 1 else 1):
+    # Ember 0.5.2 wrote versions 1 and 2, for SGD and Adam only.
+    if version not in ((3, 2 if len(sizes) > 1 else 1) if kind < 2 else (3,)):
         raise ValueError(f"unsupported optimizer state version {version}")
     groups, n = len(sizes), len(params)
     settings = _group_settings(kind, state, groups) if version == 3 else None
@@ -2085,7 +2140,8 @@ class _Optimizer:
 
         The layout is version 3: per-group settings, and the step and the
         buffers (for Adam exp_avg and exp_avg_sq, for SGD with momentum
-        momentum_buffer) of each parameter.
+        momentum_buffer, for RMSprop square_avg and as the settings need
+        momentum_buffer and grad_avg) of each parameter.
         """
         groups = self._settings
         state = {
@@ -2257,6 +2313,67 @@ class Adam(_Optimizer):
         rows = [self._row(h) for h in settings]
         moments = [b[name] for b in buffers for name in ("exp_avg", "exp_avg_sq")]
         self._opt.restore(self._sizes, rows, steps, moments)
+
+
+class RMSprop(_Optimizer):
+    """RMSprop, with the defaults and the update of torch.optim.RMSprop.
+
+    Pass parameters or groups with "params" and optional "lr", "alpha",
+    "eps", "weight_decay", "momentum" and "centered" overrides. Each
+    parameter keeps square_avg, the running mean of its squared gradient,
+    with momentum a momentum_buffer and when centered grad_avg, the
+    running mean of its gradient. Each parameter counts the steps in which
+    it had a gradient, as in torch. A group's centered, and whether its
+    momentum is 0, can change until the first step and are fixed after it.
+    """
+
+    _kind = 2
+    _keys = ("lr", "alpha", "eps", "weight_decay", "momentum", "centered")
+
+    def __init__(
+        self,
+        params: Iterable[Parameter] | Iterable[dict],
+        lr: float = 1e-2,
+        alpha: float = 0.99,
+        eps: float = 1e-8,
+        weight_decay: float = 0,
+        momentum: float = 0,
+        centered: bool = False,
+    ) -> None:
+        self._init(
+            params,
+            {
+                "lr": lr,
+                "alpha": alpha,
+                "eps": eps,
+                "weight_decay": weight_decay,
+                "momentum": momentum,
+                "centered": centered,
+            },
+        )
+
+    @staticmethod
+    def _check(settings):
+        return _rmsprop_settings(**settings)
+
+    @staticmethod
+    def _row(settings):
+        return tuple(settings[k] for k in RMSprop._keys)
+
+    @staticmethod
+    def _structure(settings):
+        return (settings["centered"], settings["momentum"] != 0)
+
+    @staticmethod
+    def _create(native, sizes, rows):
+        # All groups at once, so that each buffer is allocated once.
+        return _ext.rmsprop(native, sizes, rows)
+
+    def _restore(self, settings, steps, buffers):
+        rows = [self._row(h) for h in settings]
+        names = ("square_avg", "momentum_buffer", "grad_avg")
+        held = [tuple(b.get(name) for name in names) for b in buffers]
+        self._opt.restore(self._sizes, rows, steps, held)
 
 
 def _dtype(dtype):

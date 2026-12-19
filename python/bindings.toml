@@ -123,6 +123,10 @@ python = "optim.SGD"
 status = "bound"
 python = "optim.Adam"
 
+["ember.optim.SGDGroup"]
+status = "skip"
+note = "Python reads and changes group settings through `optimizer.param_groups`."
+
 ["ember.optim.AdamGroup"]
 status = "skip"
 note = "Python reads and changes group settings through `optimizer.param_groups`."

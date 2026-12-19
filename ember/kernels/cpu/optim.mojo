@@ -1,7 +1,8 @@
 """Update loops of the optimizers in `ember.optim`.
 
-SGD uses `axpy` from `ember.kernels.cpu.elementwise`; the optimizers with
-state have a fused loop here that reads each element once.
+Plain SGD uses `axpy` from `ember.kernels.cpu.elementwise`; SGD with
+weight decay or momentum and the optimizers with state have a fused loop
+here that reads each element once.
 """
 
 from std.math import sqrt
@@ -45,6 +46,138 @@ def sgd_master[
         )
         master.unsafe_store(i, x)
         param.unsafe_store(i, x.cast[dtype]())
+
+    parallel_vectorize[simd_width_of[sdtype]()](size, body)
+
+
+def sgd_update[
+    dtype: DType, sdtype: DType, //
+](
+    param: MutPointer[Scalar[dtype], _],
+    master: MutPointer[Scalar[sdtype], _],
+    grad: Pointer[Scalar[dtype], _],
+    buf: MutPointer[Scalar[sdtype], _],
+    size: Int,
+    lr: Scalar[sdtype],
+    momentum: Scalar[sdtype],
+    keep: Scalar[sdtype],
+    weight_decay: Scalar[sdtype],
+    *,
+    has_momentum: Bool,
+    first: Bool,
+    nesterov: Bool,
+):
+    """One SGD step with weight decay or momentum for `size` contiguous
+    elements, in place.
+
+    The order of the operations follows `torch.optim.SGD`:
+
+    ```text
+    d = g + weight_decay * p                    (if weight_decay != 0)
+    buf = d                                     (first step with momentum)
+    buf = momentum * buf + (1 - dampening) * d  (later steps)
+    d = d + momentum * buf if nesterov else buf (with momentum)
+    p = p - lr * d
+    ```
+
+    The decay, the buffer and the update are in `sdtype`. If it differs
+    from `dtype` (a 16-bit parameter), the update goes to `master` and the
+    parameter becomes it rounded; otherwise `master` is the parameter.
+
+    Parameters:
+        dtype: The element type of the parameter and the gradient.
+        sdtype: The element type of the buffer and the master copy.
+
+    Args:
+        param: The parameter.
+        master: The master copy, updated in place; `param` if the types
+            are the same.
+        grad: The gradient.
+        buf: The momentum buffer, unused without momentum.
+        size: The number of elements.
+        lr: The learning rate.
+        momentum: The momentum factor.
+        keep: 1 - dampening, the coefficient of the gradient in the buffer,
+            computed on the host as torch computes it.
+        weight_decay: The weight decay factor, 0 for none.
+        has_momentum: Whether the group has momentum.
+        first: Whether the buffer starts in this step.
+        nesterov: Whether to use Nesterov momentum.
+    """
+    if not has_momentum:
+        _sgd_loop[0, False](
+            param, master, grad, buf, size, lr, momentum, 0, weight_decay
+        )
+        return
+    if first:
+        if nesterov:
+            _sgd_loop[1, True](
+                param, master, grad, buf, size, lr, momentum, keep, weight_decay
+            )
+        else:
+            _sgd_loop[1, False](
+                param, master, grad, buf, size, lr, momentum, keep, weight_decay
+            )
+    elif nesterov:
+        _sgd_loop[2, True](
+            param, master, grad, buf, size, lr, momentum, keep, weight_decay
+        )
+    else:
+        _sgd_loop[2, False](
+            param, master, grad, buf, size, lr, momentum, keep, weight_decay
+        )
+
+
+@always_inline
+def _sgd_loop[
+    dtype: DType, sdtype: DType, //, mode: Int, nesterov: Bool
+](
+    param: MutPointer[Scalar[dtype], _],
+    master: MutPointer[Scalar[sdtype], _],
+    grad: Pointer[Scalar[dtype], _],
+    buf: MutPointer[Scalar[sdtype], _],
+    size: Int,
+    lr: Scalar[sdtype],
+    momentum: Scalar[sdtype],
+    keep: Scalar[sdtype],
+    weight_decay: Scalar[sdtype],
+):
+    """The loop of `sgd_update`. `mode` is 0 without momentum, 1 for the
+    first step of the buffer and 2 for later steps; `keep` is
+    1 - dampening."""
+    var alpha = -lr
+
+    def body[
+        w: Int
+    ](i: Int) {
+        imm param,
+        imm master,
+        imm grad,
+        imm buf,
+        imm momentum,
+        imm keep,
+        imm weight_decay,
+        imm alpha,
+    }:
+        var d = grad.unsafe_load[width=w](i).cast[sdtype]()
+        var p = master.unsafe_load[width=w](i)
+        if weight_decay != 0:
+            d = p.fma(weight_decay, d)
+        comptime if mode != 0:
+            var b: SIMD[sdtype, w]
+            comptime if mode == 1:
+                b = d
+            else:
+                b = d.fma(keep, buf.unsafe_load[width=w](i) * momentum)
+            buf.unsafe_store(i, b)
+            comptime if nesterov:
+                d = b.fma(momentum, d)
+            else:
+                d = b
+        p = d.fma(alpha, p)
+        master.unsafe_store(i, p)
+        comptime if dtype != sdtype:
+            param.unsafe_store(i, p.cast[dtype]())
 
     parallel_vectorize[simd_width_of[sdtype]()](size, body)
 

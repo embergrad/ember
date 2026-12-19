@@ -50,7 +50,8 @@ from ember.ops import (
     tanh as tanh_eager,
 )
 import ember.nn.utils as nn_utils
-from ember.optim import Adam, AdamGroup, OptimizerState, SGD
+from ember.optim import Adam, AdamGroup, OptimizerState, SGD, SGDGroup
+from ember.optim.state import _SGD_KEEP
 
 comptime F32 = DType.float32
 comptime BF16 = DType.bfloat16
@@ -159,8 +160,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PySGD.snapshot]("snapshot")
             .def_method[PySGD.restore]("restore")
             .def_method[PySGD.set_lr]("set_lr")
-            .def_method[PySGD.set_groups]("set_groups")
             .def_method[PySGD.set_group_lr]("set_group_lr")
+            .def_method[PySGD.set_group]("set_group")
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
         )
@@ -2268,13 +2269,6 @@ def _clip_value(
     return PythonObject(None)
 
 
-def _rates(rates: PythonObject) raises -> List[Float32]:
-    var out = List[Float32]()
-    for rate in rates:
-        out.append(Float32(Float64(py=rate)))
-    return out^
-
-
 def _adam_group(row: PythonObject) raises -> AdamGroup[F32]:
     """A group from (lr, beta1, beta2, eps, weight_decay, decoupled)."""
     return AdamGroup[F32](
@@ -2285,6 +2279,27 @@ def _adam_group(row: PythonObject) raises -> AdamGroup[F32]:
         weight_decay=Float32(Float64(py=row[4])),
         decoupled_weight_decay=Bool(py=row[5]),
     )
+
+
+def _sgd_rows(
+    rows: PythonObject, mut values: List[Float32], mut flags: List[Bool]
+) raises:
+    """Append the settings rows of (lr, momentum, dampening, weight_decay,
+    nesterov) tuples. 1 - dampening comes from the Python float and is
+    rounded once, as torch does."""
+    for row in rows:
+        var dampening = Float64(py=row[2])
+        var group = SGDGroup[F32](
+            lr=Float32(Float64(py=row[0])),
+            momentum=Float32(Float64(py=row[1])),
+            dampening=Float32(dampening),
+            weight_decay=Float32(Float64(py=row[3])),
+            nesterov=Bool(py=row[4]),
+        )
+        var values_row = group._row()
+        values_row[_SGD_KEEP] = Float32(1 - dampening)
+        values.extend(values_row^)
+        flags.append(group.nesterov)
 
 
 def _adam_groups(rows: PythonObject) raises -> List[AdamGroup[F32]]:
@@ -2323,16 +2338,24 @@ struct PySGD(Movable, Writable):
     def restore(
         py_self: PythonObject,
         sizes: PythonObject,
-        rates: PythonObject,
+        rows: PythonObject,
         steps: PythonObject,
+        buffers: PythonObject,
     ) raises -> PythonObject:
+        """Rows as in `set_groups`; a momentum buffer or None for each
+        parameter."""
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
         var state = OptimizerState[F32](
             opt.params, kind=OptimizerState[F32].SGD
         )
         state.group_sizes = _ints(sizes)
-        state.settings = _rates(rates)
+        _sgd_rows(rows, state.settings, state.flags)
         state.steps = _ints(steps)
+        for i in range(len(opt.params)):
+            if not (buffers[i] is None):
+                state.set_buffer(
+                    "momentum_buffer", i, from_numpy[F32](buffers[i])
+                )
         opt.load_state_dict(state)
         return PythonObject(None)
 
@@ -2346,11 +2369,14 @@ struct PySGD(Movable, Writable):
         return PythonObject(None)
 
     @staticmethod
-    def set_groups(
-        py_self: PythonObject, sizes: PythonObject, rates: PythonObject
+    def set_group(
+        py_self: PythonObject, index: PythonObject, row: PythonObject
     ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_groups(
-            _ints(sizes), _rates(rates)
+        var values = List[Float32]()
+        var flags = List[Bool]()
+        _sgd_rows(Python.list(row), values, flags)
+        py_self.downcast_value_ptr[Self]()[].opt._set_row(
+            Int(py=index), values, flags[0]
         )
         return PythonObject(None)
 
@@ -2468,10 +2494,21 @@ struct PyAdam(Movable, Writable):
         return PythonObject(None)
 
 
-def sgd(params: PythonObject, lr: PythonObject) raises -> PythonObject:
-    """Plain SGD over a list of Parameter objects."""
+def sgd(
+    params: PythonObject, sizes: PythonObject, rows: PythonObject
+) raises -> PythonObject:
+    """SGD over a list of Parameter objects in consecutive groups of
+    `sizes`, with rows of (lr, momentum, dampening, weight_decay,
+    nesterov)."""
+    var values = List[Float32]()
+    var flags = List[Bool]()
+    _sgd_rows(rows, values, flags)
     return PythonObject(
-        alloc=PySGD(SGD[F32](_param_list(params), lr=Float32(Float64(py=lr))))
+        alloc=PySGD(
+            SGD[F32]._from_rows(
+                _param_list(params), _ints(sizes), values, flags
+            )
+        )
     )
 
 

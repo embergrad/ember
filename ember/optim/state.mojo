@@ -3,6 +3,7 @@ and the group settings they hold."""
 
 from std.collections import Set
 from std.math import isinf, isnan
+from std.memory import bitcast
 
 from ember.nn.param import ParamRef
 from ember.tensor import Device, Tensor
@@ -16,6 +17,16 @@ kernels in `ember.kernels.gpu.train` read a row in this order."""
 comptime _BETA2 = 2
 comptime _EPS = 3
 comptime _WEIGHT_DECAY = 4
+comptime _MOMENTUM = 1
+"""SGD columns: momentum, dampening and the weight decay, after the
+learning rate. SGD has one flag per group, nesterov."""
+comptime _DAMPENING = 2
+comptime _SGD_WEIGHT_DECAY = 3
+comptime _SGD_KEEP = 4
+"""The SGD column of 1 - dampening, the coefficient of the gradient in the
+momentum buffer. It is computed on the host from the most precise
+dampening available and rounded once, as torch rounds `1 - dampening`
+from a Python float, so the kernels need no subtraction."""
 
 comptime _Kinds = OptimizerState[DType.float32]
 """The kind codes, for functions without a parameter type."""
@@ -77,6 +88,62 @@ struct AdamGroup[dtype: DType](Copyable, Movable):
         return [self.lr, self.beta1, self.beta2, self.eps, self.weight_decay]
 
 
+struct SGDGroup[dtype: DType](Copyable, Movable):
+    """The settings of one group of `SGD` parameters.
+
+    The defaults are those of `torch.optim.SGD`.
+
+    Parameters:
+        dtype: The element type of the settings: `SGD.state_dtype`.
+    """
+
+    var lr: Scalar[Self.dtype]
+    """The learning rate."""
+    var momentum: Scalar[Self.dtype]
+    """The momentum factor, 0 for none. Whether it is 0 can change until
+    the first step and is fixed after it."""
+    var dampening: Scalar[Self.dtype]
+    """The dampening of the gradient in the momentum buffer."""
+    var weight_decay: Scalar[Self.dtype]
+    """The weight decay factor, 0 for none."""
+    var nesterov: Bool
+    """Whether to use Nesterov momentum, which needs a momentum and zero
+    dampening. It can change until the first step and is fixed after it."""
+
+    def __init__(
+        out self,
+        *,
+        lr: Scalar[Self.dtype],
+        momentum: Scalar[Self.dtype] = 0,
+        dampening: Scalar[Self.dtype] = 0,
+        weight_decay: Scalar[Self.dtype] = 0,
+        nesterov: Bool = False,
+    ):
+        """Create group settings.
+
+        Args:
+            lr: The learning rate.
+            momentum: The momentum factor.
+            dampening: The dampening of the gradient in the momentum buffer.
+            weight_decay: The weight decay factor.
+            nesterov: Whether to use Nesterov momentum.
+        """
+        self.lr = lr
+        self.momentum = momentum
+        self.dampening = dampening
+        self.weight_decay = weight_decay
+        self.nesterov = nesterov
+
+    def _row(self) -> List[Scalar[Self.dtype]]:
+        return [
+            self.lr,
+            self.momentum,
+            self.dampening,
+            self.weight_decay,
+            Scalar[Self.dtype](1 - Float64(self.dampening)),
+        ]
+
+
 def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
     """The numbers of device settings, flags and host settings per group of
     an optimizer kind.
@@ -87,7 +154,7 @@ def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
     are structural: they can change until the first step.
     """
     if kind == _Kinds.SGD:
-        return (1, 0, 0)
+        return (5, 1, 0)
     if kind == _Kinds.ADAM:
         return (5, 1, 0)
     raise Error("unsupported optimizer kind ", kind)
@@ -96,6 +163,8 @@ def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
 def _zero_columns(kind: Int) -> List[Int]:
     """The device settings of a kind for which zero or nonzero is
     structural, as SGD's and RMSprop's momentum. Adam has none."""
+    if kind == _Kinds.SGD:
+        return [_MOMENTUM]
     return []
 
 
@@ -106,6 +175,8 @@ def _buffer_names(kind: Int) -> List[String]:
     """
     if kind == _Kinds.ADAM:
         return ["exp_avg", "exp_avg_sq"]
+    if kind == _Kinds.SGD:
+        return ["momentum_buffer"]
     return []
 
 
@@ -118,6 +189,8 @@ def _has_buffer[
     Every Adam parameter holds both. Optional buffers, as SGD's
     `momentum_buffer` only in groups with momentum, are decided here.
     """
+    if kind == _Kinds.SGD:
+        return row[_MOMENTUM] != 0
     return True
 
 
@@ -130,7 +203,9 @@ def _counts_steps[
     groups with momentum, where step 0 means that the momentum buffer has
     not started; elsewhere its steps stay 0.
     """
-    return kind != _Kinds.SGD
+    if kind == _Kinds.SGD:
+        return row[_MOMENTUM] != 0
+    return True
 
 
 def _nonnegative(kind: Int, buffer: Int) -> Bool:
@@ -164,15 +239,154 @@ def _check_settings[
             raise Error("Adam: expected a finite positive epsilon")
         if not (decay >= 0) or isinf(decay):
             raise Error("Adam: expected a finite nonnegative weight decay")
+    if kind == _Kinds.SGD:
+        var momentum = values[first + _MOMENTUM]
+        var dampening = values[first + _DAMPENING]
+        var decay = values[first + _SGD_WEIGHT_DECAY]
+        if not (momentum >= 0) or isinf(momentum):
+            raise Error("SGD: expected a finite nonnegative momentum")
+        if isnan(dampening) or isinf(dampening):
+            raise Error("SGD: expected a finite dampening")
+        if not (decay >= 0) or isinf(decay):
+            raise Error("SGD: expected a finite nonnegative weight decay")
+        if not _keep_matches(dampening, values[first + _SGD_KEEP]):
+            raise Error("SGD: expected the coefficient 1 - dampening")
+
+
+def _next_up32(x: Float32) -> Float32:
+    """The next float32 above a finite `x`; infinity above the largest."""
+    if x == 0:
+        return bitcast[DType.float32](UInt32(1))
+    var bits = bitcast[DType.uint32](x)
+    return bitcast[DType.float32](bits + 1 if x > 0 else bits - 1)
+
+
+def _next_up64(x: Float64) -> Float64:
+    """The next float64 above a finite nonzero `x`."""
+    var bits = bitcast[DType.uint64](x)
+    return bitcast[DType.float64](bits + 1 if x > 0 else bits - 1)
+
+
+def _dampening_range(d: Float32) -> Tuple[Float64, Float64]:
+    """The smallest and the largest float64 that round to the finite
+    float32 `d`.
+
+    The bounds start at the midpoints between `d` and its neighbours,
+    which are exact in float64. A midpoint that rounds to the neighbour
+    (ties to even) moves one float64 step towards `d`. Beyond the largest
+    float32 the neighbour is 2^128, where rounding gives infinity.
+    """
+    comptime top = Float64(2.0) ** 128
+    var x = Float64(d)
+    var up = top if isinf(_next_up32(d)) else Float64(_next_up32(d))
+    var down = -top if isinf(-_next_up32(-d)) else Float64(-_next_up32(-d))
+    var hi = (x + up) / 2
+    var lo = (x + down) / 2
+    if Float32(hi) != d:
+        hi = -_next_up64(-hi)
+    if Float32(lo) != d:
+        lo = _next_up64(lo)
+    return (lo, hi)
+
+
+def _rounding_range(k: Float32) -> Tuple[Float64, Float64]:
+    """The smallest and the largest float64 that round to the finite
+    float32 `k`, keeping the sign of a zero: +0 comes from [+0, 2^-150]
+    and -0 from [-2^-150, -0]."""
+    if k != 0:
+        return _dampening_range(k)
+    var half = bitcast[DType.float64](UInt64(1023 - 150) << 52)
+    if bitcast[DType.uint32](k) >> 31:
+        return (-half, bitcast[DType.float64](UInt64(1) << 63))
+    return (Float64(0), half)
+
+
+@always_inline
+def _key(x: Float64) -> Int:
+    """An integer that orders finite float64 values as numbers, with
+    -0 just below +0, and consecutive values as consecutive integers."""
+    var bits = bitcast[DType.uint64](x)
+    if bits >> 63 == 0:
+        return Int(bits)
+    return -Int(bits & 0x7FFFFFFFFFFFFFFF) - 1
+
+
+@always_inline
+def _from_key(key: Int) -> Float64:
+    """The float64 of a `_key`."""
+    if key >= 0:
+        return bitcast[DType.float64](UInt64(key))
+    return bitcast[DType.float64](UInt64(-(key + 1)) | (UInt64(1) << 63))
+
+
+def _keep_matches[S: DType](dampening: Scalar[S], keep: Scalar[S]) -> Bool:
+    """Whether `keep` is 1 - dampening as the optimizers compute it.
+
+    The settings hold dampening and 1 - dampening in `S`. 1 - dampening is
+    computed in float64 from the most precise dampening available and
+    rounded once, as torch does: from a Python float, a float32 dampening
+    may round to the stored one but give another coefficient. So for
+    float32 settings, `keep` must be Float32(1 - D), with 1 - D in float64,
+    for some float64 D that rounds to the stored dampening. Float64
+    settings hold the dampening itself.
+
+    1 - D takes only some float64 values, so the check is exact: it
+    intersects the float64 values that round to `keep` with the range of
+    1 - D, then finds by bisection the largest D whose 1 - D is at least
+    the low end, which gives the smallest attainable 1 - D there.
+    """
+    comptime if S == DType.float64:
+        return Float64(keep) == 1 - Float64(dampening)
+    else:
+        comptime assert S == DType.float32, "settings are float32 or float64"
+        var k = Float32(keep)
+        if isnan(k) or isinf(k):
+            return False
+        var d = _dampening_range(Float32(dampening))
+        var c = _rounding_range(k)
+        # 1 - D falls as D grows, and is never -0.
+        var low = max(_key(c[0]), _key(1 - d[1]))
+        var high = min(_key(c[1]), _key(1 - d[0]))
+        if low > high:
+            return False
+        # The keys of D stay within one float32 of rounding, so their
+        # differences fit. 1 - d[0] >= low, so the search starts valid.
+        var lo = _key(d[0])
+        var hi = _key(d[1])
+        while lo < hi:
+            var mid = hi - (hi - lo) // 2
+            if _key(1 - _from_key(mid)) >= low:
+                lo = mid
+            else:
+                hi = mid - 1
+        return _key(1 - _from_key(lo)) <= high
+
+
+def _check_flags[
+    S: DType
+](
+    kind: Int, values: List[Scalar[S]], first: Int, flags: List[Bool], at: Int
+) raises:
+    """Raise unless the flags of one group, at `at`, suit its settings row
+    at `first`: SGD's nesterov needs a momentum and zero dampening."""
+    if kind == _Kinds.SGD and flags[at]:
+        if not (
+            values[first + _MOMENTUM] > 0 and values[first + _DAMPENING] == 0
+        ):
+            raise Error(
+                "SGD: Nesterov momentum requires a momentum and zero dampening"
+            )
 
 
 struct OptimizerState[dtype: DType](Movable):
     """Optimizer settings and independent CPU buffers in parameter order.
 
     The settings form a table with one row per group. Column 0 is the
-    learning rate; Adam adds beta1, beta2, eps and weight_decay, and one
-    flag per group, decoupled_weight_decay. Each parameter has a step
-    count and the buffers of its kind that its group needs, by name.
+    learning rate. Adam adds beta1, beta2, eps and weight_decay, and one
+    flag per group, decoupled_weight_decay. SGD adds momentum, dampening,
+    weight_decay and 1 - dampening, which the kernels use, and one flag per
+    group, nesterov. Each parameter has a step count and the buffers of its
+    kind that its group needs, by name.
 
     Parameters:
         dtype: The parameter type. Half precision uses float32 state.
@@ -197,15 +411,17 @@ struct OptimizerState[dtype: DType](Movable):
     var settings: List[Scalar[Self.S]]
     """Row-major settings, one row per group, the learning rate first."""
     var flags: List[Bool]
-    """Row-major flags per group: Adam's decoupled_weight_decay."""
+    """Row-major flags per group: Adam's decoupled_weight_decay or SGD's
+    nesterov."""
     var host: List[Scalar[Self.S]]
     """Row-major settings per group that only allocation uses. None of the
     current kinds has any."""
     var shapes: List[List[Int]]
     """Expected parameter shapes in order."""
     var steps: List[Int]
-    """The completed steps of each parameter, 0 where its group does not
-    count steps (SGD)."""
+    """The completed steps of each parameter. SGD counts only in groups
+    with momentum, where 0 means that the momentum buffer has not
+    started; its other steps are 0."""
     var names: List[String]
     """The names of the buffers of the kind, as torch names them."""
     var buffers: List[List[Optional[Tensor[Self.S]]]]
@@ -288,6 +504,36 @@ struct OptimizerState[dtype: DType](Movable):
             eps=self.settings[first + _EPS],
             weight_decay=self.settings[first + _WEIGHT_DECAY],
             decoupled_weight_decay=self.flags[index],
+        )
+
+    def sgd_group(self, index: Int) raises -> SGDGroup[Self.S]:
+        """The settings of one group of SGD state.
+
+        Args:
+            index: Zero-based group index.
+
+        Returns:
+            A copy of the group's settings.
+
+        Raises:
+            For other kinds, an invalid index or a short settings table.
+        """
+        comptime columns = 5
+        if (
+            self.kind != Self.SGD
+            or index < 0
+            or index >= self.groups()
+            or len(self.settings) < (index + 1) * columns
+            or len(self.flags) <= index
+        ):
+            raise Error("optimizer state: not an SGD group")
+        var first = index * columns
+        return SGDGroup[Self.S](
+            lr=self.settings[first + _LR],
+            momentum=self.settings[first + _MOMENTUM],
+            dampening=self.settings[first + _DAMPENING],
+            weight_decay=self.settings[first + _SGD_WEIGHT_DECAY],
+            nesterov=self.flags[index],
         )
 
     def _buffer_index(self, name: String) raises -> Int:
@@ -376,6 +622,13 @@ struct OptimizerState[dtype: DType](Movable):
         for g in range(groups):
             try:
                 _check_settings(kind, self.settings, g * layout[0])
+                _check_flags(
+                    kind,
+                    self.settings,
+                    g * layout[0],
+                    self.flags,
+                    g * layout[1],
+                )
             except e:
                 raise Error("optimizer state: ", e)
         for i in range(n):
@@ -407,6 +660,16 @@ struct OptimizerState[dtype: DType](Movable):
                         self._validate(
                             buf.value(), i, nonnegative=_nonnegative(kind, k)
                         )
+                        # An SGD momentum buffer starts at the first step,
+                        # so it is zero before.
+                        if kind == _Kinds.SGD and s == 0:
+                            ref t = buf.value()
+                            for j in range(t.size):
+                                if t.unsafe_ptr().unsafe_load(j) != 0:
+                                    raise Error(
+                                        "optimizer state: momentum buffer"
+                                        " before the first step"
+                                    )
                 i += 1
         if len(self.master) != (n if Self.dtype != Self.S else 0):
             raise Error("optimizer state: wrong buffer count")
@@ -507,6 +770,7 @@ struct _Groups[dtype: DType](Movable):
                 raise Error("invalid group size")
             remaining -= sizes[i]
             _check_settings(kind, values, i * self.columns)
+            _check_flags(kind, values, i * self.columns, flags, i * layout[1])
             for _ in range(sizes[i]):
                 self.slots.append(i)
         if remaining:
@@ -575,18 +839,22 @@ struct _Groups[dtype: DType](Movable):
             self.flags_of(group),
         )
 
-    def update(
-        mut self,
+    def structural(
+        self,
         index: Int,
         row: List[Scalar[Self.S]],
         flags: List[Bool],
         host: List[Scalar[Self.S]],
     ) raises -> Bool:
-        """Validate a group's settings, then write the changes.
+        """Validate a group's new settings without changing anything.
 
         Returns:
-            Whether a structural setting changed. Only possible before the
-            first step; the caller then reallocates its buffers.
+            Whether a structural setting would change. Only possible before
+            the first step.
+
+        Raises:
+            For invalid settings, during capture, or for a structural
+            change after the first step.
         """
         if is_recording():
             raise Error("change optimizer settings outside graph capture")
@@ -601,6 +869,7 @@ struct _Groups[dtype: DType](Movable):
         ):
             raise Error("invalid optimizer group settings")
         _check_settings(self.kind, row, 0)
+        _check_flags(self.kind, row, 0, flags, 0)
         var structural = False
         for c in range(count):
             structural |= self.flags[index * count + c] != flags[c]
@@ -612,6 +881,24 @@ struct _Groups[dtype: DType](Movable):
             raise Error(
                 "structural optimizer settings are fixed after the first step"
             )
+        return structural
+
+    def update(
+        mut self,
+        index: Int,
+        row: List[Scalar[Self.S]],
+        flags: List[Bool],
+        host: List[Scalar[Self.S]],
+    ) raises -> Bool:
+        """Validate a group's settings, then write the changes.
+
+        Returns:
+            Whether a structural setting changed. Only possible before the
+            first step; the caller then reallocates its buffers.
+        """
+        var structural = self.structural(index, row, flags, host)
+        var count = len(self.flags) // self.groups()
+        var host_count = len(self.host) // self.groups()
         for c in range(self.columns):
             var k = index * self.columns + c
             if self.values[k] == row[c]:

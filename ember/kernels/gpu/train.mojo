@@ -4,9 +4,9 @@ that is on the GPU, the optimizer updates and the softmax cross-entropy.
 They are memory-bound or tiny. What matters is that none of them needs a
 value from the host that changes between steps: a step scales its loss
 gradient by the gradient of the loss, which is on the GPU, and Adam counts
-the steps of each parameter on the GPU. So a captured step
-(`ember.tensor.capture`) gives the same results as the same step run
-eagerly, at every replay.
+the steps of each parameter on the GPU, as SGD counts its momentum
+steps. So a captured step (`ember.tensor.capture`) gives the same results
+as the same step run eagerly, at every replay.
 
 The launch functions queue the kernel on the context's stream and return
 without waiting.
@@ -179,6 +179,153 @@ def fill_scaled[
     )
 
 
+comptime SGD_COUNT_CHUNK = 1024
+"""Parameters per launch of `sgd_count`: the bits of its mask."""
+
+
+def _sgd_count_kernel(
+    steps: GpuPointer[DType.int64],
+    first: Int64,
+    size: Int64,
+    mask: SIMD[DType.uint64, SGD_COUNT_CHUNK // 64],
+):
+    var j = Int(global_idx.x)
+    if j >= Int(size):
+        return
+    if (mask[j // 64] >> UInt64(j % 64)) & 1 == 0:
+        return
+    var i = Int(first) + j
+    steps.unsafe_store(i, steps.unsafe_load(i) + 1)
+
+
+def sgd_count(
+    ctx: DeviceContext,
+    steps: GpuPointer[DType.int64],
+    first: Int,
+    size: Int,
+    mask: SIMD[DType.uint64, SGD_COUNT_CHUNK // 64],
+) raises:
+    """Queue one step of the momentum step counts for up to
+    `SGD_COUNT_CHUNK` parameters from `first`, one thread each.
+
+    Parameter `first + j` counts if bit `j` of `mask` is set. A count of 1
+    after this launch means that the momentum buffer starts in this step.
+    The mask is a kernel argument, so a captured step counts the parameters
+    that had a gradient when it was recorded. `sgd_momentum` reads the
+    count in a later launch, so no thread reads a count that another block
+    of the same launch writes.
+
+    Args:
+        ctx: The context of the GPU that holds the memory.
+        steps: One int64 step count per parameter.
+        first: The first parameter of the chunk.
+        size: The parameters in the chunk, at most `SGD_COUNT_CHUNK`.
+        mask: The parameters that count, one bit each.
+
+    Raises:
+        An error if the launch fails.
+    """
+    ctx.enqueue_function[_sgd_count_kernel](
+        steps,
+        Int64(first),
+        Int64(size),
+        mask,
+        grid_dim=_blocks(size),
+        block_dim=_BLOCK,
+    )
+
+
+def _sgd_momentum_kernel[
+    dtype: DType, sdtype: DType, nesterov: Bool
+](
+    param: GpuPointer[dtype],
+    master: GpuPointer[sdtype],
+    grad: GpuPointer[dtype],
+    buf: GpuPointer[sdtype],
+    size: Int64,
+    settings: GpuPointer[sdtype],
+    step: GpuPointer[DType.int64],
+):
+    var i = Int(global_idx.x)
+    if i >= Int(size):
+        return
+    var lr = settings.unsafe_load(0)
+    var momentum = settings.unsafe_load(1)
+    var wd = settings.unsafe_load(3)
+    var p = master.unsafe_load(i)
+    var d = grad.unsafe_load(i).cast[sdtype]()
+    if wd != 0:
+        d = p.fma(wd, d)
+    var b = d
+    if step.unsafe_load(0) != 1:
+        b = d.fma(settings.unsafe_load(4), buf.unsafe_load(i) * momentum)
+    buf.unsafe_store(i, b)
+    comptime if nesterov:
+        d = b.fma(momentum, d)
+    else:
+        d = b
+    p = d.fma(-lr, p)
+    master.unsafe_store(i, p)
+    comptime if dtype != sdtype:
+        param.unsafe_store(i, p.cast[dtype]())
+
+
+def sgd_momentum[
+    dtype: DType, sdtype: DType, //, nesterov: Bool = False
+](
+    ctx: DeviceContext,
+    param: GpuPointer[dtype],
+    master: GpuPointer[sdtype],
+    grad: GpuPointer[dtype],
+    buf: GpuPointer[sdtype],
+    size: Int,
+    settings: GpuPointer[sdtype],
+    step: GpuPointer[DType.int64],
+) raises:
+    """Queue one SGD update with momentum, with the formula of the CPU loop
+    (`ember.kernels.cpu.optim.sgd_update`).
+
+    The kernel reads the group's settings when it runs: lr, momentum and
+    weight_decay at offsets 0, 1 and 3 of `settings`, and at offset 4
+    1 - dampening, which the host computes. A weight decay of 0 skips the
+    decay. `step`, which `sgd_count` advanced for
+    this step, is 1 when the buffer starts now: then it becomes the
+    gradient, without dampening, as in torch.
+
+    Parameters:
+        dtype: The element type of the parameter and the gradient.
+        sdtype: The element type of the buffer and the master copy.
+        nesterov: Whether to use Nesterov momentum.
+
+    Args:
+        ctx: The context of the GPU that holds the memory.
+        param: The parameter.
+        master: The master copy, updated in place; `param` if the types
+            are the same.
+        grad: The gradient.
+        buf: The momentum buffer, updated in place.
+        size: The number of elements.
+        settings: The settings row of the parameter's group.
+        step: The parameter's momentum step count from `sgd_count`.
+
+    Raises:
+        An error if the launch fails.
+    """
+    if size == 0:
+        return
+    ctx.enqueue_function[_sgd_momentum_kernel[dtype, sdtype, nesterov]](
+        param,
+        master,
+        grad,
+        buf,
+        Int64(size),
+        settings,
+        step,
+        grid_dim=_blocks(size),
+        block_dim=_BLOCK,
+    )
+
+
 comptime _SGD_VECTOR_MIN = 65536
 """Minimum update size for sharing a rate load across four elements.
 Small tensors need the thread parallelism of the scalar path.
@@ -191,28 +338,31 @@ def _axpy_kernel[
     y: GpuPointer[dtype],
     x: GpuPointer[dtype],
     lr: GpuPointer[dtype],
+    decay: GpuPointer[dtype],
     size: Int64,
 ):
     var i = Int(global_idx.x) * width
+    var wd = decay.unsafe_load(0)
     comptime if width > 1:
         if i + width <= Int(size):
             var scale = SIMD[dtype, width](-lr.unsafe_load(0))
-            y.unsafe_store[alignment=16](
-                i,
-                x.unsafe_load[width=width, alignment=16](i).fma(
-                    scale, y.unsafe_load[width=width, alignment=16](i)
-                ),
-            )
+            var y_old = y.unsafe_load[width=width, alignment=16](i)
+            var d = x.unsafe_load[width=width, alignment=16](i)
+            if wd != 0:
+                d = y_old.fma(wd, d)
+            y.unsafe_store[alignment=16](i, d.fma(scale, y_old))
             return
         for j in range(i, Int(size)):
-            y.unsafe_store(
-                j, x.unsafe_load(j).fma(-lr.unsafe_load(0), y.unsafe_load(j))
-            )
+            var d = x.unsafe_load(j)
+            if wd != 0:
+                d = y.unsafe_load(j).fma(wd, d)
+            y.unsafe_store(j, d.fma(-lr.unsafe_load(0), y.unsafe_load(j)))
     else:
         if i < Int(size):
-            y.unsafe_store(
-                i, x.unsafe_load(i).fma(-lr.unsafe_load(0), y.unsafe_load(i))
-            )
+            var d = x.unsafe_load(i)
+            if wd != 0:
+                d = y.unsafe_load(i).fma(wd, d)
+            y.unsafe_store(i, d.fma(-lr.unsafe_load(0), y.unsafe_load(i)))
 
 
 def axpy[
@@ -222,10 +372,13 @@ def axpy[
     y: GpuPointer[dtype],
     x: GpuPointer[dtype],
     lr: GpuPointer[dtype],
+    decay: GpuPointer[dtype],
     size: Int,
 ) raises:
-    """Queue y[i] = -lr * x[i] + y[i], one fused multiply-add as in the CPU
-    loop: the SGD update.
+    """Queue y[i] = -lr * (x[i] + decay * y[i]) + y[i], as fused
+    multiply-adds in the order of the CPU loops: the SGD update without
+    momentum. A decay of 0 skips its term, so the update is then one fused
+    multiply-add, as in `axpy` on the CPU.
 
     Parameters:
         dtype: The element type.
@@ -235,6 +388,7 @@ def axpy[
         y: The vector updated in place.
         x: The vector added.
         lr: Device pointer to the group learning rate.
+        decay: Device pointer to the group weight decay.
         size: The number of elements.
 
     Raises:
@@ -248,13 +402,14 @@ def axpy[
                 y,
                 x,
                 lr,
+                decay,
                 Int64(size),
                 grid_dim=_blocks(ceildiv(size, 4)),
                 block_dim=_BLOCK,
             )
             return
     ctx.enqueue_function[_axpy_kernel[dtype, 1]](
-        y, x, lr, Int64(size), grid_dim=_blocks(size), block_dim=_BLOCK
+        y, x, lr, decay, Int64(size), grid_dim=_blocks(size), block_dim=_BLOCK
     )
 
 
@@ -265,26 +420,28 @@ def _sgd_master_kernel[
     master: GpuPointer[sdtype],
     grad: GpuPointer[dtype],
     lr: GpuPointer[sdtype],
+    decay: GpuPointer[sdtype],
     size: Int64,
 ):
     var i = Int(global_idx.x) * width
+    var wd = decay.unsafe_load(0)
     comptime if width > 1:
         if i + width <= Int(size):
             var scale = SIMD[sdtype, width](-lr.unsafe_load(0))
-            var w = (
-                grad.unsafe_load[width=width, alignment=8](i)
-                .cast[sdtype]()
-                .fma(scale, master.unsafe_load[width=width, alignment=16](i))
-            )
+            var m = master.unsafe_load[width=width, alignment=16](i)
+            var d = grad.unsafe_load[width=width, alignment=8](i).cast[sdtype]()
+            if wd != 0:
+                d = m.fma(wd, d)
+            var w = d.fma(scale, m)
             master.unsafe_store[alignment=16](i, w)
             param.unsafe_store[alignment=8](i, w.cast[dtype]())
             return
     for j in range(i, min(i + width, Int(size))):
-        var w = (
-            grad.unsafe_load(j)
-            .cast[sdtype]()
-            .fma(-lr.unsafe_load(0), master.unsafe_load(j))
-        )
+        var m = master.unsafe_load(j)
+        var d = grad.unsafe_load(j).cast[sdtype]()
+        if wd != 0:
+            d = m.fma(wd, d)
+        var w = d.fma(-lr.unsafe_load(0), m)
         master.unsafe_store(j, w)
         param.unsafe_store(j, w.cast[dtype]())
 
@@ -297,11 +454,13 @@ def sgd_master[
     master: GpuPointer[sdtype],
     grad: GpuPointer[dtype],
     lr: GpuPointer[sdtype],
+    decay: GpuPointer[sdtype],
     size: Int,
 ) raises:
-    """Queue the SGD update of a 16-bit parameter that keeps a wider master
-    copy: master[i] += -lr * grad[i], one fused multiply-add in `sdtype`
-    as in `axpy`, then param[i] = master[i] rounded to `dtype`.
+    """Queue the SGD update without momentum of a 16-bit parameter that
+    keeps a wider master copy: master[i] += -lr * (grad[i] + decay *
+    master[i]) in `sdtype`, as in `axpy`, then param[i] = master[i] rounded
+    to `dtype`.
 
     Parameters:
         dtype: The element type of the parameter and the gradient.
@@ -313,6 +472,7 @@ def sgd_master[
         master: The master copy, updated in place.
         grad: The gradient.
         lr: Device pointer to the group learning rate.
+        decay: Device pointer to the group weight decay.
         size: The number of elements.
 
     Raises:
@@ -331,6 +491,7 @@ def sgd_master[
                 master,
                 grad,
                 lr,
+                decay,
                 Int64(size),
                 grid_dim=_blocks(ceildiv(size, 4)),
                 block_dim=_BLOCK,
@@ -341,6 +502,7 @@ def sgd_master[
         master,
         grad,
         lr,
+        decay,
         Int64(size),
         grid_dim=_blocks(size),
         block_dim=_BLOCK,

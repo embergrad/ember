@@ -1719,6 +1719,32 @@ def _adam_settings(lr, betas, eps, weight_decay, decoupled_weight_decay):
     }
 
 
+def _sgd_settings(lr, momentum, dampening, weight_decay, nesterov):
+    lr = _rate(lr)
+    momentum, dampening = float(momentum), float(dampening)
+    weight_decay = float(weight_decay)
+    # Whether momentum is 0 decides the buffers, also in float32.
+    if not (
+        0 <= momentum <= _F32_MAX and (momentum == 0) == (np.float32(momentum) == 0)
+    ):
+        raise ValueError("SGD momentum must be finite and nonnegative")
+    if not -_F32_MAX <= dampening <= _F32_MAX:
+        raise ValueError("SGD dampening must be finite")
+    if not 0 <= weight_decay <= _F32_MAX:
+        raise ValueError("SGD weight decay must be finite and nonnegative")
+    if not isinstance(nesterov, (bool, np.bool_)):
+        raise ValueError("nesterov must be a bool")
+    if nesterov and (momentum <= 0 or dampening != 0):
+        raise ValueError("Nesterov momentum requires a momentum and zero dampening")
+    return {
+        "lr": lr,
+        "momentum": momentum,
+        "dampening": dampening,
+        "weight_decay": weight_decay,
+        "nesterov": bool(nesterov),
+    }
+
+
 _KIND_NAMES = ("SGD", "Adam", "RMSprop", "Adagrad")
 """The optimizer name of each kind code in states and checkpoints. Adam
 covers AdamW, which is Adam with decoupled_weight_decay=True."""
@@ -1728,6 +1754,10 @@ def _group_layout(kind, groups):
     """The (dtype, shape) of each per-group setting of version 3."""
     f64 = np.dtype(np.float64)
     layout = {"lr": (f64, (groups,))}
+    if kind == 0:
+        for key in ("momentum", "dampening", "weight_decay"):
+            layout[key] = (f64, (groups,))
+        layout["nesterov"] = (np.dtype(np.bool_), (groups,))
     if kind == 1:
         layout["betas"] = (f64, (groups, 2))
         layout["eps"] = (f64, (groups,))
@@ -1738,14 +1768,16 @@ def _group_layout(kind, groups):
 
 def _buffer_names(kind, settings):
     """The buffers of each parameter of a group with these settings, named
-    as in torch. SGD will hold momentum_buffer only with momentum."""
+    as in torch. SGD holds momentum_buffer only with momentum."""
+    if kind == 0:
+        return ("momentum_buffer",) if settings["momentum"] != 0 else ()
     return ("exp_avg", "exp_avg_sq") if kind == 1 else ()
 
 
 def _counts_steps(kind, settings):
-    """Whether the parameters of a group count their steps. SGD will count
+    """Whether the parameters of a group count their steps. SGD counts
     only with momentum; its steps are 0 otherwise."""
-    return kind != 0
+    return kind != 0 or settings["momentum"] != 0
 
 
 _NONNEGATIVE = ("exp_avg_sq",)
@@ -1806,7 +1838,19 @@ def _group_settings(kind, state, groups):
     x = {k: _array(state, k, *layout[k]) for k in layout}
     rates = [_rate(r) for r in x["lr"]]
     if kind == 0:
-        return [{"lr": r} for r in rates]
+        try:
+            return [
+                _sgd_settings(
+                    rates[g],
+                    x["momentum"][g],
+                    x["dampening"][g],
+                    x["weight_decay"][g],
+                    bool(x["nesterov"][g]),
+                )
+                for g in range(groups)
+            ]
+        except ValueError:
+            raise ValueError("invalid SGD settings") from None
     try:
         return [
             _adam_settings(
@@ -1826,8 +1870,9 @@ def _checked_optimizer_state(params, state, sizes, kind, current):
     """Validate a state of version 3, 1 or 2 completely, before any change.
 
     Returns the group settings, the step of each parameter and the buffers
-    of each parameter by name. Versions 1 and 2 say nothing about weight
-    decay, so the groups keep their current decay settings.
+    of each parameter by name. Versions 1 and 2 record only the learning
+    rate, and for Adam the betas and epsilon. The groups keep their other
+    current settings, and SGD momentum starts with step 0 and zero buffers.
     """
     version = state.get("version")
     if (
@@ -1861,7 +1906,14 @@ def _checked_optimizer_state(params, state, sizes, kind, current):
     else:
         rates = [_rate(x) for x in array("lr").reshape(groups)]
         if kind == 0:
-            settings, steps = [{"lr": r} for r in rates], [0] * n
+            try:
+                settings = [
+                    _sgd_settings(**{**current[g], "lr": rates[g]})
+                    for g in range(groups)
+                ]
+            except ValueError:
+                raise ValueError("invalid SGD settings") from None
+            steps = [0] * n
         else:
             b1, b2, e = (float(array(k)) for k in ("beta1", "beta2", "eps"))
             try:
@@ -1886,9 +1938,16 @@ def _checked_optimizer_state(params, state, sizes, kind, current):
     for i, slot in enumerate(slots):
         held = {}
         for name in _buffer_names(kind, settings[slot]):
+            if kind == 0 and version != 3:
+                held[name] = np.zeros(tuple(params[i].shape), np.float32)
+                continue
             x = array(f"{names.get(name, name)}.{i}")
             if not np.isfinite(x).all() or (name in _NONNEGATIVE and (x < 0).any()):
                 raise ValueError(f"invalid optimizer buffer {name}.{i}")
+            # A momentum buffer starts at the first step, so it is zero
+            # before.
+            if kind == 0 and steps[i] == 0 and x.any():
+                raise ValueError(f"momentum buffer {i} before the first step")
             held[name] = np.require(x, requirements=["C", "A"])
         buffers.append(held)
     return settings, steps, buffers
@@ -1954,9 +2013,8 @@ class _Optimizer:
         self._sizes = tuple(map(len, groups))
         self._settings = settings
         self._params = tuple(p for group in groups for p in group)
-        self._opt = self._create(_params(self._params), settings[0])
-        if len(groups) > 1:
-            self._opt.set_groups(self._sizes, [self._row(h) for h in settings])
+        rows = [self._row(h) for h in settings]
+        self._opt = self._create(_params(self._params), self._sizes, rows)
         for p in self._params:
             p._optimizers.add(self)
 
@@ -2026,7 +2084,8 @@ class _Optimizer:
         """Copy settings, parameter shapes and any optimizer buffers to CPU arrays.
 
         The layout is version 3: per-group settings, and the step and the
-        buffers (for Adam exp_avg and exp_avg_sq) of each parameter.
+        buffers (for Adam exp_avg and exp_avg_sq, for SGD with momentum
+        momentum_buffer) of each parameter.
         """
         groups = self._settings
         state = {
@@ -2055,7 +2114,9 @@ class _Optimizer:
 
         Accepts this version's layout and the layouts of Ember 0.5.2, whose
         Adam betas, epsilon and step count apply to every group and
-        parameter. They have no weight decay, so the groups keep theirs.
+        parameter. They record no other settings, so the groups keep their
+        weight decay and SGD momentum settings, and SGD momentum starts
+        fresh.
         Recapture training graphs after restoring a checkpoint. Changing
         group settings alone does not require recapture.
         """
@@ -2075,29 +2136,60 @@ class _Optimizer:
 
 
 class SGD(_Optimizer):
-    """Plain stochastic gradient descent: p -= lr * grad.
+    """Stochastic gradient descent, with the update of torch.optim.SGD.
 
     Pass parameters or groups such as [{"params": weights}, {"params": biases,
-    "lr": 0.01}]. Each group uses the optimizer rate unless it supplies its own.
+    "lr": 0.01}]. Groups take optional "lr", "momentum", "dampening",
+    "weight_decay" and "nesterov" overrides of the optimizer's arguments.
+    Without momentum or weight decay, p -= lr * grad. A group's nesterov,
+    and whether its momentum is 0, can change until the first step and are
+    fixed after it. Every group with nesterov needs a momentum and zero
+    dampening.
     """
 
-    def __init__(self, params: Iterable[Parameter] | Iterable[dict], lr: float) -> None:
-        self._init(params, {"lr": lr})
+    _keys = ("lr", "momentum", "dampening", "weight_decay", "nesterov")
+
+    def __init__(
+        self,
+        params: Iterable[Parameter] | Iterable[dict],
+        lr: float,
+        momentum: float = 0,
+        dampening: float = 0,
+        weight_decay: float = 0,
+        nesterov: bool = False,
+    ) -> None:
+        self._init(
+            params,
+            {
+                "lr": lr,
+                "momentum": momentum,
+                "dampening": dampening,
+                "weight_decay": weight_decay,
+                "nesterov": nesterov,
+            },
+        )
 
     @staticmethod
     def _check(settings):
-        return {"lr": _rate(settings["lr"])}
+        return _sgd_settings(**settings)
 
     @staticmethod
     def _row(settings):
-        return settings["lr"]
+        return tuple(settings[k] for k in SGD._keys)
 
     @staticmethod
-    def _create(native, settings):
-        return _ext.sgd(native, settings["lr"])
+    def _structure(settings):
+        return (settings["nesterov"], settings["momentum"] != 0)
+
+    @staticmethod
+    def _create(native, sizes, rows):
+        # All groups at once, so that each momentum buffer is allocated once.
+        return _ext.sgd(native, sizes, rows)
 
     def _restore(self, settings, steps, buffers):
-        self._opt.restore(self._sizes, [h["lr"] for h in settings], steps)
+        rows = [self._row(h) for h in settings]
+        momentum = [b.get("momentum_buffer") for b in buffers]
+        self._opt.restore(self._sizes, rows, steps, momentum)
 
 
 class Adam(_Optimizer):
@@ -2155,8 +2247,11 @@ class Adam(_Optimizer):
         return (settings["decoupled_weight_decay"],)
 
     @staticmethod
-    def _create(native, settings):
-        return _ext.adam(native, Adam._row(settings))
+    def _create(native, sizes, rows):
+        opt = _ext.adam(native, rows[0])
+        if len(sizes) > 1:
+            opt.set_groups(sizes, rows)
+        return opt
 
     def _restore(self, settings, steps, buffers):
         rows = [self._row(h) for h in settings]

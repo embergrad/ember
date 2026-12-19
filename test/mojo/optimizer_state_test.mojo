@@ -1,6 +1,7 @@
 """Independent optimizer snapshots, including low precision master weights."""
 
 from std.math import sqrt
+from std.memory import bitcast
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
 
 import ember.autograd as ag
@@ -477,6 +478,62 @@ def _adam_settings[
         assert_equal(q2.value.cpu().load(i), q.value.cpu().load(i))
 
 
+def _adam_count_rows(group_size: Int) raises:
+    # 133 parameters span three mask words and leave a partial block.
+    # Seven groups use register bounds; nineteen require device slots.
+    comptime n = 133
+    var gpu = Device.gpu()
+    var params = List[ParamRef[F32]]()
+    for i in range(n):
+        var p = Parameter[F32](Tensor[F32].zeros([1], gpu))
+        ParamRef(p).set_has_grad(i % 2 == 0)
+        params.append(ParamRef(p))
+    var opt = Adam[F32](params^)
+    var sizes = List[Int]()
+    var groups = List[AdamGroup[F32]]()
+    for k in range(n // group_size):
+        sizes.append(group_size)
+        # Short powers of these binary fractions are exact in Float64.
+        groups.append(
+            AdamGroup[F32](
+                lr=Float32(k + 1) / 128,
+                beta1=Float32(k + 2) / 32,
+                beta2=Float32(k + 40) / 64,
+                weight_decay=0.125,
+            )
+        )
+    opt.set_groups(sizes, groups)
+    opt.step()
+    for i in range(n):
+        opt.params[i].set_has_grad(i % 5 != 1)
+
+    def step() raises {mut opt}:
+        opt.step()
+
+    var graph = capture(gpu, step)
+    opt.zero_grad()
+    for replay in range(1, 3):
+        graph.replay()
+        var rows = opt._counts[0].cpu()
+        for i in range(n):
+            var t = Float64(Int(i % 2 == 0) + (replay if i % 5 != 1 else 0))
+            ref g = groups[i // group_size]
+            var lr = Float64(g.lr)
+            var expected = SIMD[DType.float64, 4](0)
+            if t != 0:
+                expected = SIMD[DType.float64, 4](
+                    t,
+                    lr / (1 - Float64(g.beta1) ** t),
+                    sqrt(1 - Float64(g.beta2) ** t),
+                    1 - lr * Float64(g.weight_decay),
+                )
+            for j in range(4):
+                assert_equal(
+                    bitcast[DType.uint64](rows.load(4 * i + j)),
+                    bitcast[DType.uint64](expected[j]),
+                )
+
+
 def _large_sgd[dtype: DType]() raises:
     # Cover the aligned vector path, its scalar tail and unaligned views.
     comptime n = 1048579
@@ -523,6 +580,8 @@ def optimizer_state_test() raises:
     _adam_settings[DType.float64](results, cpu, cpu)
     if gpu_count():
         var gpu = Device.gpu()
+        _adam_count_rows(19)
+        _adam_count_rows(7)
         _adam_settings[F32](results, gpu, gpu)
         _adam_settings[DType.bfloat16](results, gpu, gpu)
         _adam_settings[F32](results, cpu, gpu)

@@ -370,7 +370,9 @@ def _adam_count_kernel[
     first_slot: Int32,
     bounds: SIMD[DType.int32, ADAM_COUNT_BOUNDS],
 ):
-    var j = Int(global_idx.x)
+    # Adjacent lanes run the two Float64 powers in parallel. The size and
+    # mask checks always keep or discard both lanes of a pair together.
+    var j = Int(global_idx.x) // 2
     if j >= Int(size):
         return
     # Select the mask word and the group in registers. A dynamic index into
@@ -394,16 +396,26 @@ def _adam_count_kernel[
         )
     var row = slot * Int(columns)
     var out = ADAM_COUNT_COLUMNS * i
-    # Issue the loads of the settings before the step count needs one.
+    var second = Int(global_idx.x) % 2
+    # Issue the settings loads before the lanes wait for the shared count.
     var lr = Float64(settings.unsafe_load(row))
-    var beta1 = Float64(settings.unsafe_load(row + 1))
-    var beta2 = Float64(settings.unsafe_load(row + 2))
+    var beta = Float64(settings.unsafe_load(row + 1 + second))
     var decay = Float64(settings.unsafe_load(row + 4))
-    var t = counts.unsafe_load(out) + 1
-    counts.unsafe_store(out, t)
-    counts.unsafe_store(out + 1, lr / (1 - beta1**t))
-    counts.unsafe_store(out + 2, sqrt(1 - beta2**t))
-    counts.unsafe_store(out + 3, 1 - lr * decay)
+    # Only the even lane reads and writes the counter. Share its new value
+    # with the odd lane before either computes the bias correction.
+    var t = Float64(0)
+    if second == 0:
+        t = counts.unsafe_load(out) + 1
+    var other = shuffle_xor(t, UInt32(1))
+    if second:
+        t = other
+    var correction = 1 - beta**t
+    if second:
+        counts.unsafe_store(out + 2, sqrt(correction))
+    else:
+        counts.unsafe_store(out, t)
+        counts.unsafe_store(out + 1, lr / correction)
+        counts.unsafe_store(out + 3, 1 - lr * decay)
 
 
 def adam_count[
@@ -421,7 +433,7 @@ def adam_count[
     bounds: SIMD[DType.int32, ADAM_COUNT_BOUNDS],
 ) raises:
     """Queue one step of Adam's counts for up to `ADAM_COUNT_CHUNK`
-    parameters from `first`, one thread each.
+    parameters from `first`, two threads each.
 
     Parameter `first + j` counts if bit `j` of `mask` is set: its step
     `t = counts[i, 0]` grows by one, and its bias corrections become
@@ -466,7 +478,7 @@ def adam_count[
             mask,
             Int32(first_slot),
             bounds,
-            grid_dim=_blocks(size),
+            grid_dim=_blocks(2 * size),
             block_dim=_BLOCK,
         )
         return
@@ -480,7 +492,7 @@ def adam_count[
         mask,
         Int32(first_slot),
         bounds,
-        grid_dim=_blocks(size),
+        grid_dim=_blocks(2 * size),
         block_dim=_BLOCK,
     )
 

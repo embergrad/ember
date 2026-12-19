@@ -119,7 +119,8 @@ assert completed == 50
 ```
 
 The archive holds named weights, persistent buffers, per-module training
-flags, parameter trainability, SGD or Adam state and Ember's host RNG.
+flags, parameter trainability, SGD, Adam or RMSprop state and Ember's
+host RNG.
 The loader checks the format, RNG algorithm, ordered module paths and
 qualified class names, parameter order, array shapes and dtypes before
 applying the state. Keep custom classes at stable import paths across
@@ -170,7 +171,7 @@ shape of their parameter, named `{buffer}.{i}`.
 | ---- | -------------- | ---------- | ------------------------- |
 | SGD | `lr`, `momentum`, `dampening`, `weight_decay`, bool `nesterov` | `nesterov`, whether `momentum` is 0 | `momentum_buffer` where `momentum` is not 0 |
 | Adam | `lr`, `betas` `[G, 2]`, `eps`, `weight_decay`, bool `decoupled_weight_decay` | `decoupled_weight_decay` | `exp_avg`, `exp_avg_sq` |
-| RMSprop (planned for 0.5.3) | `lr`, `alpha`, `eps`, `weight_decay`, `momentum`, bool `centered` | `centered`, whether `momentum` is 0 | `square_avg`; `momentum_buffer` where `momentum` is not 0; `grad_avg` where `centered` |
+| RMSprop | `lr`, `alpha`, `eps`, `weight_decay`, `momentum`, bool `centered` | `centered`, whether `momentum` is 0 | `square_avg`; `momentum_buffer` where `momentum` is not 0; `grad_avg` where `centered` |
 | Adagrad (planned for 0.5.3) | `lr`, `lr_decay`, `weight_decay`, `eps`, `initial_accumulator_value` | `initial_accumulator_value`, which is host-only | `sum` |
 
 Structural settings select the kernel or decide which buffers exist. They
@@ -201,8 +202,9 @@ Loading gives every parameter the shared step count and every SGD
 parameter step 0. These versions record no other settings, so each group
 keeps its current ones: Adam its `weight_decay` and
 `decoupled_weight_decay`, SGD its `momentum`, `dampening`, `weight_decay`
-and `nesterov`. SGD momentum starts fresh, with zero buffers. Checkpoints name
-the optimizer by its kind (`"SGD"` or `"Adam"`), as 0.5.2 did. Adam with
+and `nesterov`. SGD momentum starts fresh, with zero buffers. RMSprop
+state exists only in version 3. Checkpoints name the optimizer by its kind
+(`"SGD"`, `"Adam"` or `"RMSprop"`), as 0.5.2 did. Adam with
 `decoupled_weight_decay=True` and an AdamW class thus read each other's
 files.
 

@@ -159,6 +159,37 @@ sgd.set_groups(
 )
 ```
 
+RMSprop takes `alpha`, `eps`, `weight_decay`, `momentum` and `centered`,
+with the defaults and the update of `torch.optim.RMSprop`, and
+`RMSpropGroup` for each group. Whether a group's momentum is 0, and
+`centered`, decide its buffers and kernel, with the same rules as for
+SGD. Each parameter counts the steps in which it had a gradient.
+
+```mojo
+from ember.optim import RMSprop, RMSpropGroup
+
+var rms = RMSprop[F32](params, lr=1e-2)
+rms.set_groups(
+    [2, 2],
+    [
+        RMSpropGroup[F32](lr=1e-2, momentum=0.9, centered=True),
+        RMSpropGroup[F32](lr=1e-2, alpha=0.9),
+    ],
+)
+```
+
+In Mojo, `1 - alpha` is computed from the `alpha` given, which is
+float32 for float32 parameters. Python computes it from its float, as
+torch does. The coefficients can differ in the last bit, and entirely for
+an `alpha` such as `1 - 2**-26` that is 1 in float32.
+
+RMSprop rounds each operation as torch does on the CPU, on every device,
+so a run resumed on another device continues the same way. torch on CUDA
+multiplies in another order, and its results differ from Ember's by a
+few hundred ulps. A centered group subtracts the squared mean from the
+squared average. Where they cancel, the difference can fall below 0 and
+the step produces NaN, exactly where torch on the CPU does.
+
 Norm clipping computes one L2 norm across the supplied gradients, then
 multiplies them by `min(1, max_norm / (norm + 1e-6))`. The returned scalar
 tensor stays on the same device. Alternatively, `clip_grad_value_(params, 0.5)`
@@ -200,9 +231,12 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
 - Inputs and outputs are tensors created before the capture. Fill the inputs with
   `copy_from` before each replay, and copy the loss into an output inside the step.
 - Shapes, clipping limits and the set of parameters with gradients are fixed
-  at capture. SGD and Adam read group rates from device memory on replay.
-  Update rates between replays with `set_lr` or `set_group_lr`. A direct
-  write to `opt.lr` updates the first group at the next eager step.
+  at capture. SGD, Adam and RMSprop read group rates from device memory on
+  replay. Update rates between replays with `set_lr` or `set_group_lr`. A
+  direct write to `opt.lr` updates the first group at the next eager step.
+  RMSprop reads its other numeric settings there too, so `set_group` can
+  change `alpha`, `eps`, `weight_decay` and a nonzero `momentum` between
+  replays. `centered`, and whether momentum is 0, are fixed at capture.
 - The step cannot copy to or from the host: `to()`, `cpu()` and `item()` raise an error while
   it records.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the

@@ -101,6 +101,12 @@ The pages of this site refer to these sources. A public record confirms each ent
    [arXiv:1412.6980](https://arxiv.org/abs/1412.6980)
    The Adam update and its bias correction. `ember.optim.Adam` follows it, with the
    order of operations of `torch.optim.Adam`.
+2. <span id="hinton-2012"></span>G. Hinton, N. Srivastava and K. Swersky. Lecture 6e,
+   rmsprop: divide the gradient by a running average of its recent magnitude. Neural
+   Networks for Machine Learning, Coursera, 2012.
+   [Lecture slides](https://www.cs.toronto.edu/~tijmen/csc321/slides/lecture_slides_lec6.pdf)
+   The RMSprop update. `ember.optim.RMSprop` follows `torch.optim.RMSprop`, which adds
+   the centered variant, momentum and weight decay.
 
 ## Data
 

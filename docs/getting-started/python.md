@@ -112,7 +112,7 @@ np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
 | `nn.ReLU`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
 | `nn.Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
-| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)` | Optimizers. `step()` and `zero_grad()`. |
+| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.RMSprop(params, lr, alpha, eps)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |
 | `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
 | `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
@@ -294,11 +294,32 @@ opt = ember.optim.SGD([
 opt.param_groups[0]["momentum"] = 0.95
 ```
 
+RMSprop groups accept `alpha`, `eps`, `weight_decay`, `momentum` and
+`centered`, with the defaults of `torch.optim.RMSprop`. A group's
+`centered`, and whether its momentum is 0, can change until the first
+step and are fixed after it.
+
+```python
+opt = ember.optim.RMSprop([
+    {"params": [layer.weight], "centered": True, "momentum": 0.9},
+    {"params": [layer.bias]},
+], lr=0.01)
+opt.param_groups[1]["alpha"] = 0.9
+```
+
+On every device, RMSprop rounds as torch does on the CPU. Results differ
+from torch on CUDA by a few hundred ulps. A centered group can produce NaN
+when the squared mean cancels the squared average, exactly where torch on
+the CPU does.
+
 `opt.state_dict()` writes [format version 3](../guide/save-load.md#optimizer-state-format),
 with the settings of each group, the `step` of each parameter, the
-`exp_avg` and `exp_avg_sq` of each Adam parameter and the
-`momentum_buffer` of each SGD parameter in a group with momentum.
-`load_state_dict` and `ember.checkpoint.load` also accept 0.5.2 states.
+`exp_avg` and `exp_avg_sq` of each Adam parameter, the
+`momentum_buffer` of each SGD parameter in a group with momentum, and the
+`square_avg` of each RMSprop parameter with the `momentum_buffer` and
+`grad_avg` its group needs.
+`load_state_dict` and `ember.checkpoint.load` also accept 0.5.2 SGD and
+Adam states.
 Those record only the learning rate and Adam's betas and epsilon, so the
 groups keep their other settings, and SGD momentum starts fresh.
 

@@ -57,7 +57,7 @@ These operations run on the GPU:
 - `sum` and `sum_rows`.
 - `matmul`, `matmul_nt` and their `_into` forms.
 - `conv2d` and `max_pool2d`. See [A convolutional network](cnn.md#on-the-gpu).
-- Every operation of the tape, `cross_entropy`, `mse`, `SGD` and `Adam`.
+- Every operation of the tape, `cross_entropy`, `mse`, `SGD`, `Adam` and `RMSprop`.
 
 Other operations, such as `gather_rows`, stop the process with a message when they get a GPU
 tensor. The tests cover only the float types on the GPU.

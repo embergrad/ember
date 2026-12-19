@@ -129,8 +129,9 @@ The file contains numeric arrays only and loads with pickling disabled.
 Use archives from trusted runs. Validation does not authenticate a file.
 
 With parameter groups (0.5.2 onward), reconstruct the same ordered groups
-before loading. The optimizer restores each rate and rejects changes to
-group sizes. Single-group optimizers retain the original scalar-rate format.
+before loading. The optimizer restores the settings of each group and
+rejects changes to group sizes. The [optimizer state format](#optimizer-state-format)
+lists the entries.
 
 Restart with a new tape and recapture any GPU graphs, including both
 pipeline slots. Resume at the next batch. Save your data cursor,
@@ -146,6 +147,62 @@ restoring. See the [toolchain dependency](../mojo-limitations.md#random-state).
 
 Legacy positional model archives with duplicate entries for a tied
 parameter still load when all copies agree byte for byte.
+
+## Optimizer state format
+
+`opt.state_dict()` and the `optimizer.` entries of a checkpoint use format
+version 3. `G` is the number of groups and `i` the position of a parameter
+in the optimizer. Every kind writes these entries.
+
+| Key | dtype and shape | Value |
+| --- | --------------- | ----- |
+| `version` | int64 `[]` | 3 |
+| `kind` | int64 `[]` | 0 SGD, 1 Adam (including AdamW), 2 RMSprop, 3 Adagrad |
+| `group_sizes` | int64 `[G]` | The number of consecutive parameters in each group |
+| `shape.{i}` | int64 `[ndim]` | The shape of parameter `i` |
+| `step.{i}` | int64 `[]` | The completed steps of parameter `i`, below |
+
+Group settings use the names of `torch.optim`. Each setting is float64
+`[G]` unless the table says otherwise. Buffers are float32 arrays with the
+shape of their parameter, named `{buffer}.{i}`.
+
+| Kind | Group settings | Structural | Buffers of each parameter |
+| ---- | -------------- | ---------- | ------------------------- |
+| SGD | `lr`; with momentum (planned for 0.5.3) also `momentum`, `dampening`, `weight_decay` and bool `nesterov` | `nesterov`, whether `momentum` is 0 | `momentum_buffer` where `momentum` is not 0 |
+| Adam | `lr`, `betas` `[G, 2]`, `eps`, `weight_decay`, bool `decoupled_weight_decay` | `decoupled_weight_decay` | `exp_avg`, `exp_avg_sq` |
+| RMSprop (planned for 0.5.3) | `lr`, `alpha`, `eps`, `weight_decay`, `momentum`, bool `centered` | `centered`, whether `momentum` is 0 | `square_avg`; `momentum_buffer` where `momentum` is not 0; `grad_avg` where `centered` |
+| Adagrad (planned for 0.5.3) | `lr`, `lr_decay`, `weight_decay`, `eps`, `initial_accumulator_value` | `initial_accumulator_value`, which is host-only | `sum` |
+
+Structural settings select the kernel or decide which buffers exist. They
+can change until the first step and are fixed after it. A step, a graph
+capture and a loaded state each count as the first step. Host-only
+settings are used only to allocate buffers and do not reach the GPU.
+A parameter has exactly the buffers that the settings of its group call
+for. Loading derives the expected entries from the group settings and
+rejects missing or extra ones.
+
+`step.{i}` counts the steps in which parameter `i` had a gradient. Adam,
+RMSprop and Adagrad count every such step, as `state[p]["step"]` in torch.
+SGD counts only in groups with momentum. There, step 0 means that the
+momentum buffer has not started, so the next step ignores `dampening`.
+Without momentum, SGD's steps stay 0.
+
+The buffers have torch's names. Where `step.{i}` is 0, torch has no state
+for the parameter yet. Ember writes zeros there. Ember differs from torch in
+two ways. torch reads structural settings at every step, while Ember fixes
+them at the first step. Changing `momentum` between nonzero values is
+allowed later, but not to or from 0.
+
+Ember 0.5.2 wrote versions 1 and 2, and both still load. Version 1 has one
+group and a scalar `lr`. Version 2 adds `group_sizes` and `lr` `[G]`. Their
+Adam state shares the scalars `beta1`, `beta2`, `eps` and `steps` across
+all groups and parameters, and names the buffers `m.{i}` and `v.{i}`.
+Loading gives every parameter the shared step count and every SGD
+parameter step 0. These versions have no weight decay, so each group keeps
+its current `weight_decay` and `decoupled_weight_decay`. Checkpoints name
+the optimizer by its kind (`"SGD"` or `"Adam"`), as 0.5.2 did. Adam with
+`decoupled_weight_decay=True` and an AdamW class thus read each other's
+files.
 
 ## Mojo snapshots between steps
 
@@ -170,6 +227,12 @@ saved.restore(model.named_parameters(), buffers.named_buffers())
 optimizer.load_state_dict(optimizer_state)
 set_rng_state(rng)
 ```
+
+An `OptimizerState` holds the same entries as the
+[format](#optimizer-state-format). Read `state.kind` against
+`OptimizerState[dtype].SGD` or `.ADAM`, a group with `state.adam_group(0)`,
+a step with `state.steps[i]` and a buffer with `state.buffer("exp_avg", i)`.
+16-bit parameters also keep their float32 master copies in `state.master`.
 
 Restore into contiguous tensors with the same ordered names and shapes.
 Save mode, trainability and the data cursor separately. Use `model.eval()`

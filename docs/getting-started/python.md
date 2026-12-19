@@ -270,7 +270,8 @@ Adam groups also accept `betas`, `eps`, `weight_decay` and
 `torch.optim.Adam`. Missing keys take the optimizer's arguments. Assign
 `lr`, `betas`, `eps` or `weight_decay` through `opt.param_groups[i]`
 between steps or replays. `decoupled_weight_decay=True` gives the update
-of `torch.optim.AdamW`. It stays fixed after construction.
+of `torch.optim.AdamW`. It can change until the first step and is fixed
+after it.
 
 ```python
 opt = ember.optim.Adam([
@@ -280,9 +281,11 @@ opt = ember.optim.Adam([
 opt.param_groups[0]["betas"] = (0.9, 0.99)
 ```
 
-`opt.state_dict()` writes format version 3, with the settings of each
-group and the `step`, `exp_avg` and `exp_avg_sq` of each Adam parameter.
-`load_state_dict` and `ember.checkpoint.load` also accept 0.5.2 states.
+`opt.state_dict()` writes [format version 3](../guide/save-load.md#optimizer-state-format),
+with the settings of each group, the `step` of each parameter and the
+`exp_avg` and `exp_avg_sq` of each Adam parameter. `load_state_dict` and
+`ember.checkpoint.load` also accept 0.5.2 states. Those have no weight
+decay, so the groups keep theirs.
 
 To bound the global L2 norm, call
 `norm = ember.nn.utils.clip_grad_norm_(model.parameters(), 1.0)`

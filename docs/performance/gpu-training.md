@@ -15,10 +15,10 @@ kernels that matrix products and convolutions do not cover are in `train.mojo`:
 | `cross_entropy` | The softmax cross-entropy and its gradient, one warp per row, labels in an `int32` tensor. |
 
 None of them reads, on the host, a value that changes from step to step. The gradient of the
-loss stays a one-element tensor on the GPU, and `scale` reads it when it runs. Adam keeps the
-step count of each parameter, and the bias corrections computed from it, in three Float64 values
-per parameter on the GPU: `adam_count` advances those of the parameters with a gradient before
-the updates. The kernels read the group settings (learning rate, betas, epsilon, weight decay)
+loss stays a one-element tensor on the GPU, and `scale` reads it when it runs. Adam keeps four
+Float64 values per parameter on the GPU: the step count, the two bias corrections computed from it
+and the decoupled decay factor `1 - lr * weight_decay`. `adam_count` advances those of the
+parameters with a gradient before the updates. The kernels read the group settings (learning rate, betas, epsilon, weight decay)
 from a table on the GPU, so changing them between replays needs no recapture. So a step gives the same results run eagerly
 or replayed from a capture, which `test/mojo/training_gpu_test.mojo` checks with SGD and Adam.
 

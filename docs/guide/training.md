@@ -133,7 +133,8 @@ adam.set_group(1, bias)
 Weight decay adds `weight_decay * param` to the gradient, as in
 `torch.optim.Adam`. With `decoupled_weight_decay=True`, the update scales
 the parameter by `1 - lr * weight_decay` instead, as in `torch.optim.AdamW`.
-The mode is fixed after the first step. As in PyTorch, each parameter
+`set_group` can change the mode until the first step, a capture or a
+loaded state, and it is fixed after that. As in PyTorch, each parameter
 counts its own steps, and only steps in which it has a gradient count
 toward its bias correction.
 

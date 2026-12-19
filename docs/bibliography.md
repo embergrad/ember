@@ -107,6 +107,11 @@ The pages of this site refer to these sources. A public record confirms each ent
    [Lecture slides](https://www.cs.toronto.edu/~tijmen/csc321/slides/lecture_slides_lec6.pdf)
    The RMSprop update. `ember.optim.RMSprop` follows `torch.optim.RMSprop`, which adds
    the centered variant, momentum and weight decay.
+3. <span id="duchi-2011"></span>J. Duchi, E. Hazan and Y. Singer. Adaptive subgradient
+   methods for online learning and stochastic optimization. JMLR 12, 2011.
+   [JMLR](https://jmlr.org/papers/v12/duchi11a.html)
+   The Adagrad update. `ember.optim.Adagrad` follows `torch.optim.Adagrad`, which adds
+   learning rate decay, weight decay and an initial accumulator value.
 
 ## Data
 

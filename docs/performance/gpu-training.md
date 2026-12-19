@@ -13,6 +13,7 @@ kernels that matrix products and convolutions do not cover are in `train.mojo`:
 | `axpy`, `sgd_count`, `sgd_momentum` | `SGD.step`. |
 | `adam_count`, `adam_update` | `Adam.step`. |
 | `rmsprop_update` | `RMSprop.step`, which also counts the step in the same launch. |
+| `adagrad_count`, `adagrad_update` | `Adagrad.step`, in `adagrad.mojo`. `adagrad_count` advances the step count of each parameter with a gradient and computes its rate `lr / (1 + (t - 1) * lr_decay)` in Float64, from a Float64 table of `lr` and `lr_decay`. |
 | `cross_entropy` | The softmax cross-entropy and its gradient, one warp per row, labels in an `int32` tensor. |
 
 None of them reads, on the host, a value that changes from step to step. The gradient of the

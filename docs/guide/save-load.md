@@ -119,8 +119,8 @@ assert completed == 50
 ```
 
 The archive holds named weights, persistent buffers, per-module training
-flags, parameter trainability, SGD, Adam or RMSprop state and Ember's
-host RNG.
+flags, parameter trainability, SGD, Adam, RMSprop or Adagrad state and
+Ember's host RNG.
 The loader checks the format, RNG algorithm, ordered module paths and
 qualified class names, parameter order, array shapes and dtypes before
 applying the state. Keep custom classes at stable import paths across
@@ -172,7 +172,7 @@ shape of their parameter, named `{buffer}.{i}`.
 | SGD | `lr`, `momentum`, `dampening`, `weight_decay`, bool `nesterov` | `nesterov`, whether `momentum` is 0 | `momentum_buffer` where `momentum` is not 0 |
 | Adam | `lr`, `betas` `[G, 2]`, `eps`, `weight_decay`, bool `decoupled_weight_decay` | `decoupled_weight_decay` | `exp_avg`, `exp_avg_sq` |
 | RMSprop | `lr`, `alpha`, `eps`, `weight_decay`, `momentum`, bool `centered` | `centered`, whether `momentum` is 0 | `square_avg`; `momentum_buffer` where `momentum` is not 0; `grad_avg` where `centered` |
-| Adagrad (planned for 0.5.3) | `lr`, `lr_decay`, `weight_decay`, `eps`, `initial_accumulator_value` | `initial_accumulator_value`, which is host-only | `sum` |
+| Adagrad | `lr`, `lr_decay`, `weight_decay`, `eps`, `initial_accumulator_value` | `initial_accumulator_value`, which is host-only | `sum` |
 
 Structural settings select the kernel or decide which buffers exist. They
 can change until the first step and are fixed after it. A step, a graph
@@ -189,10 +189,13 @@ momentum buffer has not started, so the next step ignores `dampening`.
 Without momentum, SGD's steps stay 0.
 
 The buffers have torch's names. Where `step.{i}` is 0, torch has no state
-for the parameter yet. Ember writes zeros there. Ember differs from torch in
-two ways. torch reads structural settings at every step, while Ember fixes
-them at the first step. Changing `momentum` between nonzero values is
-allowed later, but not to or from 0.
+for the parameter yet. Ember writes zeros there, except for Adagrad, whose
+`sum` starts at `initial_accumulator_value` in both. Ember differs from
+torch in two ways. torch reads structural settings at every step, while
+Ember fixes them at the first step. Changing `momentum` between nonzero
+values is allowed later, but not to or from 0. Adagrad fills the sums of
+each group with that group's `initial_accumulator_value`, where torch uses
+the optimizer's for every group.
 
 Ember 0.5.2 wrote versions 1 and 2, and both still load. Version 1 has one
 group and a scalar `lr`. Version 2 adds `group_sizes` and `lr` `[G]`. Their
@@ -209,6 +212,9 @@ for bit as 0.5.2 would have. RMSprop state exists only in version 3.
 Checkpoints name the optimizer by its kind (`"SGD"`, `"Adam"` or
 `"RMSprop"`), as 0.5.2 did. Adam with `decoupled_weight_decay=True` and an
 AdamW class thus read each other's files.
+
+Adagrad state, like RMSprop's, exists only in version 3, and checkpoints
+name it `"Adagrad"`.
 
 ## Mojo snapshots between steps
 

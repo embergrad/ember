@@ -220,7 +220,7 @@ function calls `tape.record(...)`. The backward function calls `tape.accumulate(
 feature never changes the core.
 
 <div class="ember-layers" markdown>
-<div><b>Training tools</b> Optimizers (SGD, Adam, RMSprop) that update the parameter list of a model. Gradient tests against torch.autograd.</div>
+<div><b>Training tools</b> Optimizers (SGD, Adam, RMSprop, Adagrad) that update the parameter list of a model. Gradient tests against torch.autograd.</div>
 <div><b>Modules</b> Linear, Conv2d, MaxPool2d, Flatten, Sequential and activations as modules. Modules contain only operations. Each module gives a list of its parameters.</div>
 <div><b>Operations</b> A file for each operation. Its forward function calculates and records. Its backward function accumulates. The operations: linear, conv2d, max_pool2d, relu, add, mul, sigmoid, tanh, map, cross_entropy, mse, sum, mean, reshape.</div>
 <div class="core"><b>Tape core</b> Value storage by id, parameter leaves, gradient buffers, needs_grad flags, the node list, the backward pass, freeing during the backward pass. Summary and Graphviz output.</div>

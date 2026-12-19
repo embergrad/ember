@@ -121,7 +121,7 @@ bias correction, as in PyTorch. See
 | `nn.ReLU`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
 | `nn.Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
-| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.RMSprop(params, lr, alpha, eps)` | Optimizers. `step()` and `zero_grad()`. |
+| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |
 | `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
 | `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
@@ -348,12 +348,33 @@ from torch on CUDA by a few hundred ulps. A centered group can produce NaN
 when the squared mean cancels the squared average, exactly where torch on
 the CPU does.
 
+Adagrad groups accept `lr_decay`, `weight_decay`, `eps` and
+`initial_accumulator_value`, with the defaults of `torch.optim.Adagrad`.
+Step t of a parameter uses the rate `lr / (1 + (t - 1) * lr_decay)`,
+computed in double from these floats as torch computes it. Each group's
+`initial_accumulator_value` fills the sums of its own parameters; torch
+fills every sum with the optimizer's value and ignores the groups'. It can
+change until the first step and is fixed after it.
+
+```python
+opt = ember.optim.Adagrad([
+    {"params": [layer.weight], "lr_decay": 1e-4},
+    {"params": [layer.bias], "initial_accumulator_value": 0.1},
+], lr=0.01)
+opt.param_groups[0]["eps"] = 1e-8
+```
+
+On every device, Adagrad rounds as torch does on the CPU, with a
+correctly rounded square root. Its results equal torch's on CUDA bit for
+bit. torch's float32 square root on the CPU is sometimes one float32 step
+off, so parameters can differ from torch's on the CPU in the last bits.
+
 `opt.state_dict()` writes [format version 3](../guide/save-load.md#optimizer-state-format),
 with the settings of each group, the `step` of each parameter, the
 `exp_avg` and `exp_avg_sq` of each Adam parameter, the
 `momentum_buffer` of each SGD parameter in a group with momentum, and the
 `square_avg` of each RMSprop parameter with the `momentum_buffer` and
-`grad_avg` its group needs.
+`grad_avg` its group needs, and the `sum` of each Adagrad parameter.
 `load_state_dict` and `ember.checkpoint.load` also accept 0.5.2 SGD and
 Adam states.
 Those record only the learning rate and Adam's betas and epsilon, so the

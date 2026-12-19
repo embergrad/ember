@@ -217,6 +217,37 @@ few hundred ulps. A centered group subtracts the squared mean from the
 squared average. Where they cancel, the difference can fall below 0 and
 the step produces NaN, exactly where torch on the CPU does.
 
+Adagrad takes `lr_decay`, `weight_decay`, `eps` and
+`initial_accumulator_value`, with the defaults and the update of
+`torch.optim.Adagrad`, and `AdagradGroup` for each group. Each parameter
+counts the steps in which it had a gradient, and its step t uses the rate
+`lr / (1 + (t - 1) * lr_decay)`. A group's `initial_accumulator_value`
+fills the sums of its parameters and can change until the first step, a
+capture or a loaded state. torch fills every sum with the optimizer's
+value and ignores the groups'.
+
+```mojo
+from ember.optim import Adagrad, AdagradGroup
+
+var ada = Adagrad[F32](params, lr=1e-2)
+ada.set_groups(
+    [2, 2],
+    [
+        AdagradGroup[F32](lr=1e-2, lr_decay=1e-4),
+        AdagradGroup[F32](lr=1e-2, initial_accumulator_value=0.1),
+    ],
+)
+```
+
+Adagrad rounds each operation as torch does on the CPU, on every device,
+with a correctly rounded square root, so its results equal torch's on
+CUDA bit for bit. torch's float32 square root on the CPU is sometimes one
+float32 step off. It computes each step's rate in Float64
+from `lr` and `lr_decay` as given and rounds it once, as torch does in
+Python: from Python, the float values; from Mojo, the `Scalar` values
+(float32 for a float32 or 16-bit model). A rate such as 0.1, which
+float32 cannot hold, thus gives torch's rates only from Python.
+
 Norm clipping computes one L2 norm across the supplied gradients, then
 multiplies them by `min(1, max_norm / (norm + 1e-6))`. The returned scalar
 tensor stays on the same device. Alternatively, `clip_grad_value_(params, 0.5)`
@@ -264,6 +295,8 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
   RMSprop reads its other numeric settings there too, so `set_group` can
   change `alpha`, `eps`, `weight_decay` and a nonzero `momentum` between
   replays. `centered`, and whether momentum is 0, are fixed at capture.
+  Adagrad likewise reads `lr`, `lr_decay`, `weight_decay` and `eps` on
+  replay, and counts each parameter's steps on the GPU.
 - The step cannot copy to or from the host: `to()`, `cpu()` and `item()` raise an error while
   it records.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the

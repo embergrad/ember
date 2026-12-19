@@ -444,6 +444,52 @@ def _exact_rates(device: Device) raises:
     assert_equal(fresh.state_dict().exact[_LR], 0.5)
 
 
+def _failed_fill(device: Device) raises:
+    """A change of initial_accumulator_value whose new sums fail part way
+    changes nothing: the settings and the sums stay, and a retry refills
+    every sum of the group."""
+    var p = Parameter[F32](Tensor[F32].zeros([3], device))
+    var q = Parameter[F32](Tensor[F32].zeros([2], device))
+    p.value.fill(1)
+    q.value.fill(1)
+    p.grad.fill(2)
+    q.grad.fill(2)
+    for ref x in [ParamRef(p), ParamRef(q)]:
+        x.set_has_grad(True)
+    var opt = Adagrad[F32]([ParamRef(p), ParamRef(q)], lr=0.5, eps=0)
+    var three = AdagradGroup[F32](lr=0.5, eps=0, initial_accumulator_value=3)
+    # Fail at the second new sum, after the first one is filled.
+    opt._fail_at = 2
+    with assert_raises(contains="injected"):
+        opt.set_group(0, three)
+    with assert_raises(contains="injected"):
+        opt.set_groups([1, 1], [three.copy(), three.copy()])
+    with assert_raises():
+        _ = opt.group(1)
+    assert_equal(opt.group(0).initial_accumulator_value, 0)
+    var before = opt.state_dict()
+    assert_equal(before.host[0], 0)
+    for i in range(2):
+        var sum = before.buffer("sum", i)
+        for j in range(sum.size):
+            assert_equal(sum.load(j), 0)
+    opt._fail_at = -1
+    opt.set_group(0, three)
+    assert_equal(opt.group(0).initial_accumulator_value, 3)
+    opt.step()
+    # sum = 3 + 2 * 2 = 7 and p = 1 - 0.5 * 2 / sqrt(7) everywhere.
+    var expected = Float32(1) + Float32(-0.5 * 2) / sqrt(Float32(7))
+    var state = opt.state_dict()
+    for ref x in [ParamRef(p), ParamRef(q)]:
+        var host = x.tensor().cpu()
+        for j in range(host.size):
+            assert_equal(host.load(j), expected)
+    for i in range(2):
+        var sum = state.buffer("sum", i)
+        for j in range(sum.size):
+            assert_equal(sum.load(j), 7)
+
+
 def adagrad_test() raises:
     var results = TensorTestResults()
     var cpu = Device.cpu()
@@ -453,6 +499,7 @@ def adagrad_test() raises:
         _large[F32](device)
         _large[DType.bfloat16](device)
         _exact_rates(device)
+        _failed_fill(device)
     _settings[F32](results, cpu, cpu)
     _settings[DType.bfloat16](results, cpu, cpu)
     _settings[DType.float64](results, cpu, cpu)

@@ -89,6 +89,9 @@ struct Adagrad[dtype_: DType](Optimizer):
     """Per GPU of the settings table, in its order, the step count and the
     learning rate of the last step of each parameter, as
     `adagrad_count` writes them. Empty without parameters on a GPU."""
+    var _fail_at: Int
+    """Test hook: staging the sums raises at its new sum with this
+    1-based count; -1 for never."""
 
     def __init__(
         out self,
@@ -159,6 +162,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         self._defaults = defaults^
         self.params = params^
         self.lr = lr
+        self._fail_at = -1
 
     @staticmethod
     def _from_rows(
@@ -185,13 +189,36 @@ struct Adagrad[dtype_: DType](Optimizer):
         )
         return opt^
 
-    def _fill(mut self, index: Int) raises:
-        """Set the sums of the parameters of group `index` to its
-        initial_accumulator_value, before the first step."""
-        var value = self._groups.host_of(index)[0]
+    def _staged(
+        self,
+        groups: _Groups[Self.dtype],
+        initial: List[Scalar[Self.state_dtype]],
+        index: Int = -1,
+    ) raises -> List[Tensor[Self.state_dtype]]:
+        """The sums for the partition of `groups` before the first step:
+        new ones, filled with `initial` of their group, for the parameters
+        in group `index`, or in every group for -1, and the current ones
+        elsewhere.
+
+        Nothing of `self` changes, so a failure, as of an allocation or a
+        fill, leaves the optimizer as it was, and a retry stages again.
+        """
+        var sums = List[Tensor[Self.state_dtype]]()
+        var made = 0
         for i in range(len(self.params)):
-            if self._groups.slot(i) == index:
-                self._sum[i].fill(value)
+            var slot = groups.slot(i)
+            if index != -1 and slot != index:
+                sums.append(self._sum[i].view())
+                continue
+            ref p = self.params[i]
+            var acc = Tensor[Self.state_dtype].zeros(p.shape(), p.device())
+            made += 1
+            if made == self._fail_at:
+                raise Error("adagrad: injected failure")
+            if initial[slot] != 0:
+                acc.fill(initial[slot])
+            sums.append(acc^)
+        return sums^
 
     def _configure(
         mut self,
@@ -200,10 +227,10 @@ struct Adagrad[dtype_: DType](Optimizer):
         host: List[Scalar[Self.state_dtype]],
         exact: List[Float64],
     ) raises:
-        """Replace the groups before the first step and refill the sums.
+        """Replace the groups and the sums before the first step.
 
-        The new groups are made and validated first and replace the
-        current ones only when they exist.
+        The new groups and sums are made first and replace the current
+        ones only when they all exist, so a failure changes nothing.
         """
         if self._groups.started or not len(sizes):
             raise Error("configure nonempty groups before the first step")
@@ -217,9 +244,9 @@ struct Adagrad[dtype_: DType](Optimizer):
             device_slots=True,
             exact=exact,
         )
+        var sums = self._staged(table, host)
         self._groups = table^
-        for g in range(len(sizes)):
-            self._fill(g)
+        self._sum = sums^
         self.lr = values[_LR]
 
     def _set_row(
@@ -230,10 +257,20 @@ struct Adagrad[dtype_: DType](Optimizer):
         exact: List[Float64],
     ) raises:
         """Change a group to a row of the settings table, of the host
-        settings and of the Float64 settings."""
-        if self._groups.update(index, row, [], host, exact):
-            # Before the first step: initial_accumulator_value changed.
-            self._fill(index)
+        settings and of the Float64 settings.
+
+        A new initial_accumulator_value, before the first step, stages
+        the group's new sums before any setting changes, so a failure
+        changes nothing and a retry refills them.
+        """
+        if self._groups.structural(index, row, [], host, exact):
+            var initial = self._groups.host.copy()
+            initial[index] = host[0]
+            var sums = self._staged(self._groups, initial, index)
+            _ = self._groups.update(index, row, [], host, exact)
+            self._sum = sums^
+        else:
+            _ = self._groups.update(index, row, [], host, exact)
         if index == 0:
             self.lr = row[_LR]
 

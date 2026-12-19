@@ -368,6 +368,10 @@ On every device, Adagrad rounds as torch does on the CPU, with a
 correctly rounded square root. Its results equal torch's on CUDA bit for
 bit. torch's float32 square root on the CPU is sometimes one float32 step
 off, so parameters can differ from torch's on the CPU in the last bits.
+The bitwise agreement also ends after 16,777,216 (2**24) steps of a
+parameter: torch's default step counter is a float32, which stops
+counting there, so its `lr_decay` rate stays at that step. Ember counts
+on exactly, up to 2**53, and keeps lowering the rate.
 
 `opt.state_dict()` writes [format version 3](../guide/save-load.md#optimizer-state-format),
 with the settings of each group, the `step` of each parameter, the

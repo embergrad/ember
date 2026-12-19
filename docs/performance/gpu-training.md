@@ -10,7 +10,7 @@ kernels that matrix products and convolutions do not cover are in `train.mojo`:
 | ------ | ------- |
 | `add_rows` | The bias of `linear`, `add` with a row, and `Linear.forward`. |
 | `scale`, `fill_scaled` | Backward functions that scale by the gradient of a loss: `cross_entropy`, `mse`, `sum`, `mean`. |
-| `axpy` | `SGD.step`. |
+| `axpy`, `sgd_count`, `sgd_momentum` | `SGD.step`. |
 | `adam_count`, `adam_update` | `Adam.step`. |
 | `cross_entropy` | The softmax cross-entropy and its gradient, one warp per row, labels in an `int32` tensor. |
 

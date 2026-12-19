@@ -281,11 +281,26 @@ opt = ember.optim.Adam([
 opt.param_groups[0]["betas"] = (0.9, 0.99)
 ```
 
+SGD groups accept `momentum`, `dampening`, `weight_decay` and `nesterov`,
+as in `torch.optim.SGD`. A group's `nesterov`, and whether its momentum is
+0, can change until the first step and are fixed after it. Every group
+with `nesterov` needs a momentum and zero dampening.
+
+```python
+opt = ember.optim.SGD([
+    {"params": [layer.weight], "weight_decay": 1e-4},
+    {"params": [layer.bias]},
+], lr=0.1, momentum=0.9, nesterov=True)
+opt.param_groups[0]["momentum"] = 0.95
+```
+
 `opt.state_dict()` writes [format version 3](../guide/save-load.md#optimizer-state-format),
-with the settings of each group, the `step` of each parameter and the
-`exp_avg` and `exp_avg_sq` of each Adam parameter. `load_state_dict` and
-`ember.checkpoint.load` also accept 0.5.2 states. Those have no weight
-decay, so the groups keep theirs.
+with the settings of each group, the `step` of each parameter, the
+`exp_avg` and `exp_avg_sq` of each Adam parameter and the
+`momentum_buffer` of each SGD parameter in a group with momentum.
+`load_state_dict` and `ember.checkpoint.load` also accept 0.5.2 states.
+Those record only the learning rate and Adam's betas and epsilon, so the
+groups keep their other settings, and SGD momentum starts fresh.
 
 To bound the global L2 norm, call
 `norm = ember.nn.utils.clip_grad_norm_(model.parameters(), 1.0)`

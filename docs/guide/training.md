@@ -138,6 +138,27 @@ loaded state, and it is fixed after that. As in PyTorch, each parameter
 counts its own steps, and only steps in which it has a gradient count
 toward its bias correction.
 
+SGD takes `momentum`, `dampening`, `weight_decay` and `nesterov`, with the
+update of `torch.optim.SGD`, and `SGDGroup` for each group. Whether a
+group's momentum is 0, and `nesterov`, decide its buffers and kernel.
+`set_group` can change them until the first step, a capture or a loaded
+state, and they are fixed after that. The other settings, including
+momentum between nonzero values, can change between steps or replays.
+Every group with `nesterov` needs a momentum and zero dampening.
+
+```mojo
+from ember.optim import SGD, SGDGroup
+
+var sgd = SGD[F32](params, lr=0.1, momentum=0.9, weight_decay=1e-4)
+sgd.set_groups(
+    [2, 2],
+    [
+        SGDGroup[F32](lr=0.1, momentum=0.9, nesterov=True),
+        SGDGroup[F32](lr=0.1),
+    ],
+)
+```
+
 Norm clipping computes one L2 norm across the supplied gradients, then
 multiplies them by `min(1, max_norm / (norm + 1e-6))`. The returned scalar
 tensor stays on the same device. Alternatively, `clip_grad_value_(params, 0.5)`

@@ -412,6 +412,9 @@ The CPU thread pool needs a Mojo version after 1.2 and does not hold 1.0 back.
 - A captured step fixes shapes, scalar formula arguments, clipping limits
   and which parameters get a gradient. A different batch size needs its own
   capture. Starting in 0.5.2, SGD and Adam rates can change between replays.
+- If a device write fails while a group's numeric optimizer settings change,
+  the group's row can be left partly written. Retrying the change restores
+  it. Python keeps the previous values until a change succeeds.
 - On the GPU, a float32 product on 128 x 128 tiles (1024 x 1024 and larger) is one sum per
   thread over all of K. 1024 x 1024 x 1024 of equal elements is off by 1.1e-5, 3 times
   cuBLAS's error. Smaller products with a long K run in

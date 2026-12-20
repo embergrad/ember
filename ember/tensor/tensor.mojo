@@ -504,7 +504,9 @@ struct Tensor[dtype: DType](Copyable):
                 if self._buffer.value()[].gpu:
                     keep_for_graph(self._buffer.value()[].gpu.value())
 
-    def _gpu_buffer(self, ctx: DeviceContext) -> DeviceBuffer[Self.dtype]:
+    def _gpu_buffer(
+        self, ctx: DeviceContext
+    ) raises -> DeviceBuffer[Self.dtype]:
         """A non-owning `DeviceBuffer` over the elements of a contiguous GPU
         tensor, for copies and kernels."""
         self._keep_for_graph()

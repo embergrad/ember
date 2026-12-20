@@ -6,11 +6,13 @@ copyright: Copyright 2026 nico-byte. Licensed under the Apache License 2.0.
 repo_name: nico-byte/ember
 edit_uri: edit/master/docs/
 
+hooks:
+  - scripts/docs/site.py
+
 theme:
   name: material
-  font:
-    text: Inter
-    code: JetBrains Mono
+  custom_dir: overrides
+  font: false
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -27,16 +29,20 @@ theme:
         icon: material/weather-sunny
         name: Light mode
   features:
+    - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.sections
     - navigation.top
     - navigation.footer
     - navigation.indexes
     - search.highlight
     - content.code.copy
-    - content.action.edit
+    - content.tabs.link
+    - toc.follow
 
 extra_css:
   - stylesheets/ember.css
+  - stylesheets/line.css
 extra_javascript:
   - assets/autograd-stepper.js
   - assets/tape-viewer.js
@@ -54,6 +60,8 @@ markdown_extensions:
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
   - pymdownx.snippets:
       base_path: ["."]
       check_paths: true
@@ -64,22 +72,38 @@ exclude_docs: |
   **/*.pyc
 
 nav:
-  - Home: index.md
-  - Getting started:
-      - Install: getting-started/install.md
-      - Quickstart: getting-started/quickstart.md
-      - Use from Python: getting-started/python.md
-      - Python bindings: python-bindings.md
-  - Guide:
-      - Tensors: guide/tensors.md
-      - Matmul: guide/matmul.md
-      - The GPU: guide/gpu.md
-      - Overlap training uploads: guide/pipeline.md
-      - Training a network: guide/training.md
-      - A convolutional network: guide/cnn.md
-      - Save and load a model: guide/save-load.md
-      - Showing the graph: guide/visualize.md
-      - Testing: guide/testing.md
+  - Manual:
+      - Overview: index.md
+      - Get started:
+          - Install: getting-started/install.md
+          - Quickstart in Mojo: getting-started/quickstart.md
+          - Use Ember from Python: getting-started/python.md
+      - Tour of Ember:
+          - Introduction: manual/tour.md
+          - Tensors: guide/tensors.md
+          - Matrix products: guide/matmul.md
+          - Training a network: guide/training.md
+          - Convolutional networks: guide/cnn.md
+          - Save and load: guide/save-load.md
+          - Visualizing the graph: guide/visualize.md
+      - The GPU:
+          - Devices and kernels: guide/gpu.md
+          - Overlap training uploads: guide/pipeline.md
+      - Examples:
+          - MNIST: experiments/mnist.md
+          - NIST SD19 digits: experiments/sd19.md
+          - Fused formulas: experiments/fused.md
+      - How Ember works:
+          - Autograd mechanics: autograd/design.md
+          - How matmul works: performance/matmul-design.md
+          - GPU kernels: performance/gpu-kernels.md
+          - Elementwise, sums and pooling: performance/gpu-elementwise.md
+          - Matrix product: performance/gpu-matmul.md
+          - Tensor cores: performance/gpu-tensor-cores.md
+          - Convolution: performance/gpu-conv.md
+          - Training on the GPU: performance/gpu-training.md
+          - Optimization notes: performance/gpu-dead-ends.md
+          - Mojo limitations: mojo-limitations.md
   - API reference:
       - reference/index.md
       - ember.tensor: reference/tensor.md
@@ -90,10 +114,7 @@ nav:
       - ember.optim: reference/optim.md
       - ember.autograd: reference/autograd.md
       - "Python: ember": reference/python.md
-  - Examples and experiments:
-      - MNIST: experiments/mnist.md
-      - NIST SD19 digits: experiments/sd19.md
-      - Fused formulas: experiments/fused.md
+      - Binding coverage: python-bindings.md
   - Performance:
       - Benchmark results: performance/results.md
       - RTX 5060 Ti / Ember 0.5.0 / PyTorch 2.15.0: performance/results/2026-12-18-nvidia-geforce-rtx-5060-ti-ember-0.5.0-pytorch-2.15.0-cu132/index.md
@@ -106,20 +127,10 @@ nav:
       - Submitting GPU results with a kernel fix: performance/gpu-contributions.md
       - GPU tuning and profiles: performance/gpu-tuning.md
       - Runtime tuning: performance/runtime-autotune.md
-  - Architecture:
-      - Autograd: autograd/design.md
-      - How the matmul works: performance/matmul-design.md
-      - GPU kernels:
-          - How the GPU kernels work: performance/gpu-kernels.md
-          - Elementwise, sums and pooling: performance/gpu-elementwise.md
-          - Matrix product: performance/gpu-matmul.md
-          - Tensor cores: performance/gpu-tensor-cores.md
-          - Convolution: performance/gpu-conv.md
-          - Training: performance/gpu-training.md
-          - Optimization notes: performance/gpu-dead-ends.md
-  - Roadmap: roadmap.md
-  - 0.5.0 release checklist: release-readiness.md
-  - Mojo limitations: mojo-limitations.md
-  - Contributing: contributing.md
-  - Bibliography: bibliography.md
-  - Changelog: changelog.md
+  - Project:
+      - Contributing: contributing.md
+      - Testing: project/testing.md
+      - Roadmap: roadmap.md
+      - Changelog: changelog.md
+      - Bibliography: bibliography.md
+      - 0.5.0 release checklist: release-readiness.md

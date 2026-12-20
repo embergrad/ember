@@ -6,14 +6,23 @@ Usage:
     python scripts/release.py                  # the same
     python scripts/release.py 0.3.0            # release v0.3.0
     python scripts/release.py 0.3.0 --dry-run  # show what would happen
+    python scripts/release.py 0.5.4-alpha.1    # pre-release v0.5.4-alpha.1, package 0.5.4a1
     python scripts/release.py --changelog      # only rewrite CHANGELOG.md
     python scripts/release.py --notes 0.3.0    # notes of v0.3.0, for gh release
+    python scripts/release.py --check-tag v0.5.4-alpha.1   # tag vs pyproject.toml
+    python scripts/release.py --prerelease v0.5.4-alpha.1  # prints true
+
+A pre-release has two spellings: 0.5.4-alpha.1 (also -beta.N, -rc.N) for the
+tag, the release commit, the changelog and GitHub, and the PEP 440 form 0.5.4a1
+for pyproject.toml, uv.lock, the wheel, the sdist and PyPI. Either spelling is
+accepted as input; tags always use the first.
 
 A release:
 
 1. checks that the working tree is clean, that HEAD contains origin/master,
-   and that the version is new and higher than the last `v*` tag,
-2. writes the version into pyproject.toml and uv.lock,
+   and that the version is new in either spelling and higher than the last
+   `v*` tag,
+2. writes the package version into pyproject.toml and uv.lock,
 3. writes CHANGELOG.md: the commits since the last tag go under the new
    version, the older commits under their own versions,
 4. makes the commit `v<version>` and the annotated tag `v<version>`.
@@ -34,6 +43,7 @@ import datetime
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,14 +52,93 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 LOCKFILE = ROOT / "uv.lock"
 BRANCH = "master"
 
-# PEP 440 subset: 1.2.3, 1.2.3a1, 1.2.3b2, 1.2.3rc1
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?$")
-# Subject of a release commit, e.g. "v0.3.0".
-RELEASE_SUBJECT_RE = re.compile(r"^v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?$")
+# A release has two spellings. Git (tags, release commits, changelog, GitHub)
+# uses 0.5.4 or 0.5.4-alpha.1; the package (pyproject.toml, uv.lock, wheel,
+# sdist, PyPI) uses the PEP 440 form 0.5.4 or 0.5.4a1. Pre-release tags made
+# before 0.5.4 would have used the PEP 440 form, so both parse.
+_NUM = r"(0|[1-9]\d*)"
+VERSION_RE = re.compile(
+    rf"^{_NUM}\.{_NUM}\.{_NUM}"
+    rf"(?:-(?P<word>alpha|beta|rc)\.(?P<wnum>[1-9]\d*)|(?P<pep>a|b|rc)(?P<pnum>[1-9]\d*))?$"
+)
+PRE_WORDS = {"a": "alpha", "b": "beta", "rc": "rc"}
+PRE_ORDER = {"a": 0, "b": 1, "rc": 2}
+# Subject of a release commit, e.g. "v0.3.0" or "v0.5.4-alpha.1".
+RELEASE_SUBJECT_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)?$")
 
 
 class ReleaseError(Exception):
     pass
+
+
+class Version:
+    """A release version, with its git and its package spelling."""
+
+    def __init__(self, major: int, minor: int, patch: int, pre: str | None, num: int):
+        self.major, self.minor, self.patch, self.pre, self.num = major, minor, patch, pre, num
+
+    @property
+    def base(self) -> str:
+        return f"{self.major}.{self.minor}.{self.patch}"
+
+    @property
+    def git(self) -> str:
+        """0.5.4-alpha.1: tags, release commits, changelog, GitHub."""
+        return self.base + (f"-{PRE_WORDS[self.pre]}.{self.num}" if self.pre else "")
+
+    @property
+    def package(self) -> str:
+        """0.5.4a1: pyproject.toml, uv.lock, wheel, sdist and PyPI."""
+        return self.base + (f"{self.pre}{self.num}" if self.pre else "")
+
+    @property
+    def tag(self) -> str:
+        return f"v{self.git}"
+
+    @property
+    def prerelease(self) -> bool:
+        return self.pre is not None
+
+    @property
+    def key(self) -> tuple:
+        # A final release sorts after its pre-releases.
+        pre = (3, 0) if self.pre is None else (PRE_ORDER[self.pre], self.num)
+        return (self.major, self.minor, self.patch, *pre)
+
+    def __repr__(self) -> str:
+        return f"Version({self.git!r})"
+
+
+def parse_version(text: str) -> Version:
+    """Parse 0.5.4, 0.5.4-alpha.1 or 0.5.4a1, with or without a leading v."""
+    m = VERSION_RE.match(text.removeprefix("v"))
+    if not m:
+        raise ReleaseError(
+            f"'{text}' is not a valid version. Use X.Y.Z or X.Y.Z-alpha.N "
+            "(also -beta.N, -rc.N; the package spelling X.Y.ZaN is accepted too)."
+        )
+    major, minor, patch = (int(g) for g in m.group(1, 2, 3))
+    if m.group("word"):
+        pre = {v: k for k, v in PRE_WORDS.items()}[m.group("word")]
+        return Version(major, minor, patch, pre, int(m.group("wnum")))
+    if m.group("pep"):
+        return Version(major, minor, patch, m.group("pep"), int(m.group("pnum")))
+    return Version(major, minor, patch, None, 0)
+
+
+def check_tag(tag: str, package_version: str) -> Version:
+    """A release tag is spelled the git way and names the package version."""
+    if not tag.startswith("v"):
+        raise ReleaseError(f"The release tag {tag} must start with v.")
+    version = parse_version(tag)
+    if tag != version.tag:
+        raise ReleaseError(f"The release tag {tag} must be spelled {version.tag}.")
+    if version.package != package_version:
+        raise ReleaseError(
+            f"The tag {tag} is package version {version.package}, "
+            f"but pyproject.toml says {package_version}."
+        )
+    return version
 
 
 # --------------------------------------------------------------------------- #
@@ -72,22 +161,32 @@ def git(*args: str, check: bool = True) -> str:
 
 
 def version_key(version: str) -> tuple:
-    m = VERSION_RE.match(version)
-    if not m:
-        raise ReleaseError(
-            f"'{version}' is not a valid version. Use X.Y.Z, or X.Y.ZaN / bN / rcN."
-        )
-    major, minor, patch, pre, num = m.groups()
-    # A final release sorts after its pre-releases.
-    pre_key = (3, 0) if pre is None else ({"a": 0, "b": 1, "rc": 2}[pre], int(num))
-    return (int(major), int(minor), int(patch), *pre_key)
+    return parse_version(version).key
 
 
 def release_tags() -> list[str]:
-    """`v*` tags with a valid version, newest first."""
+    """`v*` tags with a valid version, newest first. Two tags for one version fail."""
     tags = [t for t in git("tag", "--list", "v*").splitlines() if t]
-    valid = [t for t in tags if VERSION_RE.match(t[1:])]
-    return sorted(valid, key=lambda t: version_key(t[1:]), reverse=True)
+    seen: dict[tuple, str] = {}
+    for tag in tags:
+        if not VERSION_RE.match(tag[1:]):
+            continue
+        key = version_key(tag)
+        if key in seen:
+            raise ReleaseError(
+                f"The tags {seen[key]} and {tag} name the same version. Keep one."
+            )
+        seen[key] = tag
+    return sorted(seen.values(), key=version_key, reverse=True)
+
+
+def find_tag(version: str) -> str:
+    """The existing tag of a version given in either spelling."""
+    key = version_key(version)
+    for tag in release_tags():
+        if version_key(tag) == key:
+            return tag
+    raise ReleaseError(f"There is no release tag for {version}.")
 
 
 def repo_url() -> str:
@@ -168,10 +267,8 @@ def build_changelog(new_version: str | None = None) -> tuple[str, str]:
 
 def release_notes(version: str) -> str:
     """The notes of a tagged release, without the heading (for GitHub)."""
-    tag = f"v{version}"
+    tag = find_tag(version)
     tags = release_tags()
-    if tag not in tags:
-        raise ReleaseError(f"There is no release tag {tag}.")
     i = tags.index(tag)
     older = tags[i + 1] if i + 1 < len(tags) else None
     items = commits(f"{older}..{tag}" if older else tag)
@@ -179,15 +276,15 @@ def release_notes(version: str) -> str:
     return text.split("\n", 2)[2]  # drop the "## " heading and the blank line
 
 
-def github_release_command(version: str) -> str:
+def github_release_command(version: Version) -> str:
     """A shell command that makes the GitHub release of a tagged version."""
-    tag = f"v{version}"
-    pre = " --prerelease" if VERSION_RE.match(version).group(4) else ""
+    tag, pkg = version.tag, version.package
+    pre = " --prerelease" if version.prerelease else ""
     return (
-        f"python3 scripts/release.py --notes {version} |\n"
+        f"python3 scripts/release.py --notes {version.git} |\n"
         f'        gh release create {tag} --verify-tag --title "Ember {tag}"'
         f" --notes-file -{pre} \\\n"
-        f"        dist/ember_mojo-{version}-*.whl dist/ember_mojo-{version}.tar.gz"
+        f"        dist/ember_mojo-{pkg}-*.whl dist/ember_mojo-{pkg}.tar.gz"
     )
 
 
@@ -196,22 +293,23 @@ def github_release_command(version: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def check_can_release(version: str) -> None:
+def check_can_release(version: str) -> Version:
     check_repo_state()
-    check_version(version)
+    return check_version(version)
 
 
-def check_version(version: str) -> None:
-    """The version is valid, new, and higher than the last release."""
-    version_key(version)  # validates the format
-    tag = f"v{version}"
-    if git("rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False):
-        raise ReleaseError(f"The tag {tag} exists already.")
+def check_version(text: str) -> Version:
+    """The version is valid, new in either spelling, and higher than the last release."""
+    version = parse_version(text)
+    for tag in {version.tag, f"v{version.package}"}:
+        if git("rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False):
+            raise ReleaseError(f"The tag {tag} exists already.")
     tags = release_tags()
-    if tags and version_key(version) <= version_key(tags[0][1:]):
+    if tags and version.key <= version_key(tags[0]):
         raise ReleaseError(
-            f"{version} is not higher than the last release {tags[0][1:]}."
+            f"{version.git} is not higher than the last release {tags[0][1:]}."
         )
+    return version
 
 
 def check_repo_state() -> None:
@@ -274,21 +372,23 @@ def set_version(version: str) -> None:
         raise ReleaseError("`uv lock` failed.")
 
 
-def release(version: str, dry_run: bool) -> None:
-    check_can_release(version)
-    tag = f"v{version}"
-    changelog, notes = build_changelog(new_version=version)
+def release(text: str, dry_run: bool) -> None:
+    version = check_can_release(text)
+    tag = version.tag
+    changelog, notes = build_changelog(new_version=version.git)
 
     if dry_run:
         print(
-            f"Dry run. A release would make the commit and the tag {tag} with these notes:\n"
+            f"Dry run. A release would make the commit and the tag {tag}, set the "
+            f"package version {version.package}"
+            f"{' (a pre-release)' if version.prerelease else ''}, with these notes:\n"
         )
         print(notes)
         return
 
     files = [PYPROJECT, LOCKFILE, CHANGELOG]
     try:
-        set_version(version)
+        set_version(version.package)
         CHANGELOG.write_text(changelog, encoding="utf-8", newline="\n")
         git("add", *(str(f.relative_to(ROOT)) for f in files))
         git("commit", "--quiet", "-m", tag)
@@ -316,7 +416,7 @@ def release(version: str, dry_run: bool) -> None:
         f" --branch {tag} --limit 1 --json databaseId --jq '.[0].databaseId')\n"
     )
     print("If the GitHub release is missing, make it by hand. This needs gh and")
-    print(f"the files that `make wheel` builds for {version}:\n")
+    print(f"the files that `make wheel` builds for {version.package}:\n")
     print(f"    make wheel && {github_release_command(version)}")
 
 
@@ -329,14 +429,16 @@ def suggestions(last: str | None) -> dict[str, str]:
     """Next versions after the last release, by kind of change."""
     if last is None:
         return {"patch": "0.0.1", "minor": "0.1.0", "major": "1.0.0"}
-    major, minor, patch, pre, _ = VERSION_RE.match(last).groups()
-    major, minor, patch = int(major), int(minor), int(patch)
+    v = parse_version(last)
     result = {}
-    if pre:  # after a pre-release, the next step is usually the final version
-        result["final"] = f"{major}.{minor}.{patch}"
-    result["patch"] = f"{major}.{minor}.{patch + (0 if pre else 1)}"
-    result["minor"] = f"{major}.{minor + 1}.0"
-    result["major"] = f"{major + 1}.0.0"
+    if v.prerelease:  # after a pre-release, the next step is usually the final version
+        result["final"] = v.base
+        result["next"] = Version(v.major, v.minor, v.patch, v.pre, v.num + 1).git
+    else:
+        result["patch"] = f"{v.major}.{v.minor}.{v.patch + 1}"
+        result["alpha"] = f"{v.major}.{v.minor}.{v.patch + 1}-alpha.1"
+    result["minor"] = f"{v.major}.{v.minor + 1}.0"
+    result["major"] = f"{v.major + 1}.0.0"
     return result
 
 
@@ -387,23 +489,22 @@ def interactive() -> None:
         if not answer:
             print("Cancelled. Nothing changed.")
             return
-        version = options.get(answer.lower(), answer.removeprefix("v"))
         try:
-            check_version(version)
+            version = check_version(options.get(answer.lower(), answer))
         except ReleaseError as e:
             print(f"  {e}")
             continue
         break
 
-    tag = f"v{version}"
-    _, notes = build_changelog(new_version=version)
-    print(f"\nRelease notes for {tag}:\n")
+    tag = version.tag
+    _, notes = build_changelog(new_version=version.git)
+    print(f"\nRelease notes for {tag} (package version {version.package}):\n")
     print(notes)
     confirm = ask(f"Make the commit {tag} and the tag {tag}? [y/N] ")
     if confirm.lower() not in ("y", "yes"):
         print("Cancelled. Nothing changed.")
         return
-    release(version, dry_run=False)
+    release(version.git, dry_run=False)
 
 
 def main() -> int:
@@ -422,16 +523,38 @@ def main() -> int:
         metavar="VERSION",
         help="print the notes of a tagged release, e.g. for gh release create",
     )
+    parser.add_argument(
+        "--check-tag",
+        metavar="TAG",
+        help="check a release tag against the package version and print that version",
+    )
+    parser.add_argument(
+        "--package",
+        metavar="VERSION",
+        help="with --check-tag: the package version (default: pyproject.toml)",
+    )
+    parser.add_argument(
+        "--prerelease",
+        metavar="TAG",
+        help="print true for a pre-release tag such as v0.5.4-alpha.1, else false",
+    )
     args = parser.parse_args()
 
     try:
-        if args.notes:
-            print(release_notes(args.notes.removeprefix("v")), end="")
+        if args.check_tag:
+            package = args.package or tomllib.loads(
+                PYPROJECT.read_text(encoding="utf-8")
+            )["project"]["version"]
+            print(check_tag(args.check_tag, package).package)
+        elif args.prerelease:
+            print("true" if parse_version(args.prerelease).prerelease else "false")
+        elif args.notes:
+            print(release_notes(args.notes), end="")
         elif args.changelog:
             CHANGELOG.write_text(build_changelog()[0], encoding="utf-8", newline="\n")
             print(f"Wrote {CHANGELOG.relative_to(ROOT)}")
         elif args.version:
-            release(args.version.removeprefix("v"), args.dry_run)
+            release(args.version, args.dry_run)
         else:
             interactive()
     except KeyboardInterrupt:

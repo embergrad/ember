@@ -1,0 +1,245 @@
+"""Release version mapping: git spelling 0.5.4-alpha.1, package spelling 0.5.4a1.
+
+Runs without Mojo or the extension: python3 -m unittest discover -s test/scripts
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import release  # noqa: E402
+from release import ReleaseError, check_tag, parse_version, suggestions  # noqa: E402
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+class MappingTest(unittest.TestCase):
+    def test_spellings(self):
+        cases = {
+            "0.5.3": ("0.5.3", "0.5.3", False),
+            "v0.5.3": ("0.5.3", "0.5.3", False),
+            "0.5.4-alpha.1": ("0.5.4-alpha.1", "0.5.4a1", True),
+            "v0.5.4-alpha.1": ("0.5.4-alpha.1", "0.5.4a1", True),
+            "0.5.4a1": ("0.5.4-alpha.1", "0.5.4a1", True),
+            "1.0.0-beta.2": ("1.0.0-beta.2", "1.0.0b2", True),
+            "1.0.0rc12": ("1.0.0-rc.12", "1.0.0rc12", True),
+            "10.20.30": ("10.20.30", "10.20.30", False),
+        }
+        for text, (git, package, pre) in cases.items():
+            with self.subTest(text):
+                v = parse_version(text)
+                self.assertEqual((v.git, v.package, v.prerelease), (git, package, pre))
+                self.assertEqual(v.tag, f"v{git}")
+
+    def test_order(self):
+        ordered = [
+            "0.5.3",
+            "0.5.4-alpha.1",
+            "0.5.4-alpha.2",
+            "0.5.4-alpha.10",
+            "0.5.4-beta.1",
+            "0.5.4-rc.1",
+            "0.5.4",
+            "0.5.5-alpha.1",
+            "0.5.10",
+            "0.6.0",
+        ]
+        keys = [parse_version(v).key for v in ordered]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(len(set(keys)), len(keys))
+        self.assertEqual(parse_version("0.5.4a1").key, parse_version("0.5.4-alpha.1").key)
+
+    def test_malformed(self):
+        for text in [
+            "",
+            "0.5",
+            "0.5.4.1",
+            "0.5.4-alpha",
+            "0.5.4-alpha1",
+            "0.5.4-alpha.0",
+            "0.5.4-alpha.01",
+            "0.5.4a0",
+            "0.5.4-a.1",
+            "0.5.4-ALPHA.1",
+            "0.5.4-dev.1",
+            "0.5.4.a1",
+            "0.5.4-a1",
+            "05.4.1",
+            "0.5.4 ",
+            "vv0.5.4",
+            "0.5.4-alpha.1a1",
+        ]:
+            with self.subTest(text):
+                with self.assertRaises(ReleaseError):
+                    parse_version(text)
+
+    def test_check_tag(self):
+        self.assertEqual(check_tag("v0.5.4-alpha.1", "0.5.4a1").package, "0.5.4a1")
+        self.assertEqual(check_tag("v0.5.3", "0.5.3").package, "0.5.3")
+        for tag, package in [
+            ("v0.5.4a1", "0.5.4a1"),  # PEP 440 spelling is not a tag spelling
+            ("0.5.4-alpha.1", "0.5.4a1"),  # missing v
+            ("v0.5.4-alpha.1", "0.5.4"),  # alpha tag on a final version
+            ("v0.5.4", "0.5.4a1"),  # final tag on an alpha version
+            ("v0.5.4-alpha.1", "0.5.4-alpha.1"),  # raw spelling in pyproject
+            ("v0.5.4-alpha.2", "0.5.4a1"),
+            ("v0.5.4-beta.1", "0.5.4a1"),
+            ("v0.5.4-alpha", "0.5.4a1"),
+        ]:
+            with self.subTest(tag=tag, package=package):
+                with self.assertRaises(ReleaseError):
+                    check_tag(tag, package)
+
+    def test_suggestions(self):
+        self.assertEqual(suggestions("0.5.3")["alpha"], "0.5.4-alpha.1")
+        self.assertEqual(suggestions("0.5.3")["patch"], "0.5.4")
+        after_alpha = suggestions("0.5.4-alpha.1")
+        self.assertEqual(after_alpha["final"], "0.5.4")
+        self.assertEqual(after_alpha["next"], "0.5.4-alpha.2")
+        self.assertNotIn("patch", after_alpha)
+
+
+class RepositoryTest(unittest.TestCase):
+    """Tags, notes and checks in a throwaway repository."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.env = patch_env(GIT_ENV)
+        self.saved = release.ROOT, release.PYPROJECT
+        release.ROOT, release.PYPROJECT = self.root, self.root / "pyproject.toml"
+        self.git("init", "-q", "-b", "master")
+        release.PYPROJECT.write_text(
+            '[project]\nname = "ember-mojo"\nversion = "0.5.3"\n\n'
+            '[project.urls]\nSource = "https://github.com/nico-byte/ember"\n'
+        )
+        for subject, tag in [
+            ("First", "v0.4.6"),
+            ("Second", "v0.5.0"),
+            ("Third", "v0.5.3"),
+            ("Toolchain move", None),
+        ]:
+            self.commit(subject)
+            if tag:
+                self.git("tag", "-a", tag, "-m", tag)
+
+    def tearDown(self):
+        release.ROOT, release.PYPROJECT = self.saved
+        self.env.restore()
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(self, subject):
+        self.git("commit", "-q", "--allow-empty", "-m", subject)
+
+    def test_old_tags_sort_and_alpha_is_next(self):
+        self.assertEqual(release.release_tags(), ["v0.5.3", "v0.5.0", "v0.4.6"])
+        self.assertEqual(release.check_version("0.5.4-alpha.1").package, "0.5.4a1")
+        with self.assertRaisesRegex(ReleaseError, "exists already"):
+            release.check_version("0.5.3")
+        with self.assertRaisesRegex(ReleaseError, "not higher"):
+            release.check_version("0.5.2")
+        with self.assertRaisesRegex(ReleaseError, "not higher"):
+            release.check_version("0.5.3-rc.1")
+
+    def test_alpha_tag_sorts_between_releases(self):
+        self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "v0.5.4-alpha.1")
+        self.assertEqual(release.release_tags()[0], "v0.5.4-alpha.1")
+        for existing in ("0.5.4-alpha.1", "0.5.4a1", "v0.5.4a1"):
+            with self.subTest(existing):
+                with self.assertRaisesRegex(ReleaseError, "exists already"):
+                    release.check_version(existing)
+        self.assertEqual(release.check_version("0.5.4").package, "0.5.4")
+        self.assertEqual(release.find_tag("0.5.4a1"), "v0.5.4-alpha.1")
+        self.assertEqual(release.find_tag("v0.5.4-alpha.1"), "v0.5.4-alpha.1")
+        self.assertIn("Toolchain move", release.release_notes("0.5.4a1"))
+        self.assertNotIn("Third", release.release_notes("0.5.4-alpha.1"))
+        self.commit("Schedulers")
+        self.git("tag", "-a", "v0.5.4", "-m", "v0.5.4")
+        self.assertEqual(release.release_tags()[:2], ["v0.5.4", "v0.5.4-alpha.1"])
+        notes = release.release_notes("0.5.4")
+        self.assertIn("Schedulers", notes)
+        self.assertNotIn("Toolchain move", notes)
+
+    def test_duplicate_aliases_fail(self):
+        self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "x")
+        self.git("tag", "-a", "v0.5.4a1", "-m", "x")
+        with self.assertRaisesRegex(ReleaseError, "same version"):
+            release.release_tags()
+
+    def test_changelog_uses_git_spelling(self):
+        self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "v0.5.4-alpha.1")
+        text, _ = release.build_changelog()
+        self.assertIn(
+            "[0.5.4-alpha.1](https://github.com/nico-byte/ember/releases/tag/v0.5.4-alpha.1)",
+            text,
+        )
+        self.assertTrue(release.RELEASE_SUBJECT_RE.match("v0.5.4-alpha.1"))
+        _, section = release.build_changelog(new_version="0.5.4")
+        self.assertIn("releases/tag/v0.5.4)", section)
+
+    def test_github_command_uses_both_spellings(self):
+        cmd = release.github_release_command(parse_version("0.5.4-alpha.1"))
+        self.assertIn("gh release create v0.5.4-alpha.1", cmd)
+        self.assertIn("--prerelease", cmd)
+        self.assertIn("dist/ember_mojo-0.5.4a1-*.whl dist/ember_mojo-0.5.4a1.tar.gz", cmd)
+        self.assertNotIn("--prerelease", release.github_release_command(parse_version("0.5.4")))
+
+
+class CommandLineTest(unittest.TestCase):
+    def run_release(self, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "release.py"), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_check_tag(self):
+        ok = self.run_release("--check-tag", "v0.5.4-alpha.1", "--package", "0.5.4a1")
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, "0.5.4a1"))
+        bad = self.run_release("--check-tag", "v0.5.4a1", "--package", "0.5.4a1")
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("v0.5.4-alpha.1", bad.stderr)
+        bad = self.run_release("--check-tag", "v0.5.4-alpha.1", "--package", "0.5.4")
+        self.assertEqual(bad.returncode, 1)
+
+    def test_prerelease(self):
+        for tag, expected in [("v0.5.4-alpha.1", "true"), ("v0.5.4", "false"), ("v0.5.4-rc.2", "true")]:
+            with self.subTest(tag):
+                out = self.run_release("--prerelease", tag)
+                self.assertEqual((out.returncode, out.stdout.strip()), (0, expected))
+        self.assertEqual(self.run_release("--prerelease", "v0.5.4-alpha").returncode, 1)
+
+
+class patch_env:
+    def __init__(self, values):
+        self.saved = {k: os.environ.get(k) for k in values}
+        os.environ.update(values)
+
+    def restore(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+if __name__ == "__main__":
+    unittest.main()

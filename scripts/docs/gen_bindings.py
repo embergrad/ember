@@ -34,7 +34,7 @@ import tomllib
 from python_exports import python_exports
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from release import ROOT, git, release_tags, repo_url
+from release import ROOT, git, parse_version, release_tags, repo_url
 
 PACKAGE = "ember-mojo"
 BINDINGS = ROOT / "python" / "bindings.toml"
@@ -162,7 +162,9 @@ def release_section(url: str) -> tuple[list[str], list[tuple[str, str, str]]]:
         return f"[`{sha[:7]}`]({url}/commit/{sha})" if url else f"`{sha[:7]}`"
 
     out = ["## Release", ""]
-    if last and latest is not None and last[1:] not in on_pypi:
+    # The tag v0.5.4-alpha.1 is the package (and PyPI) version 0.5.4a1.
+    last_version = parse_version(last) if last else None
+    if last and latest is not None and last_version.package not in on_pypi:
         out += [
             '!!! warning "The last release is not on PyPI"',
             "",
@@ -189,6 +191,17 @@ def release_section(url: str) -> tuple[list[str], list[tuple[str, str, str]]]:
             '!!! info "PyPI could not be checked"',
             "",
             "    The page was built without access to PyPI.",
+            "",
+        ]
+    elif last_version and last_version.prerelease:
+        out += [
+            '!!! success "PyPI is up to date"',
+            "",
+            (
+                f"    `pip install {PACKAGE}=={last_version.package}` gives everything "
+                f"that is on master. Plain `pip install {PACKAGE}` still selects the "
+                "latest stable release."
+            ),
             "",
         ]
     else:

@@ -4,7 +4,8 @@
 # Skip once with `git push --no-verify`.
 #
 # - A release tag v<version> must match the version in pyproject.toml of the
-#   tagged commit, else the release workflow rejects it after the push.
+#   tagged commit, else the release workflow rejects it after the push. A
+#   pre-release tag v0.5.4-alpha.1 matches the package version 0.5.4a1.
 # - python/bindings.toml must agree with the Mojo API and ember.__all__
 #   (scripts/docs/gen_bindings.py --check-only), else the docs build fails. This runs
 #   when the push changes the library, the Python package or the bindings
@@ -42,7 +43,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         else
             version=$(git show "$local_sha:pyproject.toml" |
                 "$python" -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')
-            if [ "v$version" != "$tag" ]; then
+            # release.py maps the tag spelling (v0.5.4-alpha.1) to the package one (0.5.4a1).
+            if ! "$python" scripts/release.py --check-tag "$tag" --package "$version" >/dev/null; then
                 red "pre-push: the tag $tag does not match the version $version in pyproject.toml."
                 red "          Make releases with make release, which sets both."
                 failed=1

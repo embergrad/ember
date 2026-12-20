@@ -20,17 +20,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
 
+      - name: Test the release version mapping
+        run: python3 -m unittest discover -s test/scripts
+
+      # v0.5.4-alpha.1 tags the package version 0.5.4a1; release.py maps them.
       - name: Check that the tag matches the package version
         if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match pyproject.toml version $version"
-            exit 1
-          fi
+        run: python3 scripts/release.py --check-tag "$GITHUB_REF_NAME"
 
       - name: Build the wheel and the sdist
         run: uv build --out-dir dist
+
+      - name: Check the distribution names
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          ls dist
+          test -f "dist/ember_mojo-$version.tar.gz"
+          test "$(ls dist/ember_mojo-"$version"-*.whl | wc -l)" -eq 1
 
       - uses: actions/upload-artifact@v4
         with:
@@ -97,8 +103,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          pre=$(python3 scripts/release.py --prerelease "$GITHUB_REF_NAME")
           prerelease=""
-          if [[ "$GITHUB_REF_NAME" =~ (a|b|rc)[0-9]+$ ]]; then prerelease="--prerelease"; fi
+          if [ "$pre" = true ]; then prerelease="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "Ember $GITHUB_REF_NAME" \

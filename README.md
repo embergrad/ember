@@ -86,9 +86,11 @@ for measurements, supported settings and instructions for testing another card.
 - `nn.Linear`, `nn.Conv2d`, `nn.MaxPool2d`, `nn.ReLU` (also in place), `nn.Sigmoid`,
   `nn.Tanh`, `nn.Flatten`, `nn.Sequential` and the `nn.Module` trait for models. MSE and
   cross-entropy losses.
-- In 0.5.2, `optim.SGD` and `optim.Adam` support [parameter groups and
-  gradient clipping](docs/guide/training.md#parameter-groups-and-gradient-clipping).
-  Change a group's learning rate between CUDA graph replays without recapturing.
+- `optim.SGD` with momentum, `optim.Adam`, `optim.AdamW`, `optim.RMSprop` and
+  `optim.Adagrad` follow the updates of `torch.optim`, with
+  [parameter groups and gradient clipping](docs/guide/training.md#parameter-groups-and-gradient-clipping).
+  Change a group's settings between CUDA graph replays without recapturing. See
+  [Moving to 0.5.3](docs/project/moving-to-0.5.3.md).
 - Python bindings for training on NumPy arrays (`pip install ember-mojo`).
 - `ember.compile` in Python compiles a NumPy formula and derives its gradient
   for the tape. The 0.5.1 API also supports [fused parameter

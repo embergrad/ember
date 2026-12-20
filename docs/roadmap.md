@@ -278,8 +278,16 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.3 — Optimizers
 
-Add momentum and weight decay to `SGD`. Implement `AdamW`, `RMSprop` and
-`Adagrad`. Compare parameters and optimizer state across successive updates.
+- [x] Add momentum, dampening, Nesterov momentum and weight decay to `SGD`.
+- [x] Add per-group weight decay and decoupled weight decay to `Adam`, with
+  the rounding of `torch.optim.Adam` on the CPU on every device, and
+  implement `AdamW`.
+- [x] Implement `RMSprop` and `Adagrad` with per-group settings that apply
+  on graph replay.
+- [x] Compare parameters and optimizer state with PyTorch across
+  successive updates on the CPU, the GPU and CUDA graph replay. Save every
+  optimizer in [state format version 3](guide/save-load.md#optimizer-state-format)
+  and load 0.5.2 states. See [Moving to 0.5.3](project/moving-to-0.5.3.md).
 
 ### 0.5.4 — Learning-rate schedulers
 

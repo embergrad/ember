@@ -106,7 +106,8 @@ differ from 0.5.2's in the last bits. 0.5.2 Adam states and checkpoints
 still load, but continue with the new rounding. Each parameter now counts
 its own steps, and only steps in which it has a gradient count toward its
 bias correction, as in PyTorch. See
-[optimizer state](../guide/save-load.md#optimizer-state-format).
+[optimizer state](../guide/save-load.md#optimizer-state-format) and
+[Moving to 0.5.3](../project/moving-to-0.5.3.md).
 
 ## Training API
 

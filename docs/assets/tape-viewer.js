@@ -197,7 +197,7 @@
     }
   }
 
-  // Material for MkDocs swaps pages without a reload; document$ fires each time.
+  // With instant navigation, document$ fires on each page change.
   if (window.document$) window.document$.subscribe(init);
   else document.addEventListener("DOMContentLoaded", init);
 })();

@@ -21,7 +21,8 @@
     <nav class="crumbs" aria-label="Breadcrumb">
       <a href="{{nav.homepage.url|url}}">Docs</a>
       {% for parent in page.ancestors|reverse if parent.title != page.title %}
-        {% if parent.children[0].is_page %}<a href="{{parent.children[0].url|url}}">{{parent.title}}</a>{% else %}<span>{{parent.title}}</span>{% endif %}
+        {% set first = parent.children | first %}
+        {% if first and not first.children %}<a href="{{ first.url | url }}">{{ parent.title }}</a>{% else %}<span>{{ parent.title }}</span>{% endif %}
       {% endfor %}
       <span>{{page.title}}</span>
     </nav>

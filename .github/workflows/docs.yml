@@ -47,8 +47,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install Mojo and MkDocs
-        run: uv sync --only-group docs
+      - name: Install Mojo and Zensical
+        run: uv sync --locked --only-group docs
 
       - name: Check docstrings and generate the API reference
         run: |
@@ -74,8 +74,8 @@ jobs:
             uv run --no-sync mojo run -I . "$f" "${args[@]}"
           done
 
-      - name: Build the site
-        run: uv run --no-sync mkdocs build --strict
+      - name: Build the site with Zensical
+        run: EMBER_VERSION=$(uv version --short) uv run --no-sync zensical build --strict
 
       - uses: actions/upload-pages-artifact@v3
         with:

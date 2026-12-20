@@ -135,32 +135,22 @@ body[data-md-color-scheme="slate"] {
 @media (min-width: 60em) {
   .md-search {
     padding-right: 14px;
+    --md-primary-bg-color: var(--faint);
   }
-  [data-md-toggle="search"]:not(:checked) ~ .md-header .md-search__inner {
-    width: 226px;
-  }
-  [data-md-toggle="search"]:not(:checked) ~ .md-header .md-search__form {
+  .md-header .md-search__button {
+    width: min(226px, 24vw);
     height: 34px;
     background: var(--block);
     border: 1px solid var(--line);
     border-radius: 3px;
+    color: var(--faint);
+  }
+  .md-header .md-search__button:is(:hover, :focus-visible) {
+    border-color: var(--faint);
     color: var(--ink);
   }
-  .md-search__input {
-    font-size: 14px;
-    padding-left: 36px;
-  }
-  .md-search__input::placeholder {
-    color: var(--faint);
-  }
-  .md-search__icon[for="__search"] {
-    color: var(--faint);
-    left: 8px;
-    top: 6px;
-  }
-  .md-search__icon svg {
-    width: 19px;
-    height: 19px;
+  .md-header .md-search__button:after {
+    background: transparent;
   }
 }
 .md-main__inner {
@@ -345,6 +335,7 @@ body:has(.tabbed-set > input:nth-child(2):checked)
 .md-typeset .tabbed-set .tabbed-labels:before {
   background: var(--mark);
 }
+.md-typeset .tabbed-block > .highlight:first-child pre > code,
 .md-typeset:has(.view-source) .highlight pre > code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

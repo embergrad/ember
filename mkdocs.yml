@@ -6,11 +6,15 @@ copyright: Copyright 2026 nico-byte. Licensed under the Apache License 2.0.
 repo_name: nico-byte/ember
 edit_uri: edit/master/docs/
 
-hooks:
-  - scripts/docs/site.py
+extra:
+  version: !ENV EMBER_VERSION
+
+plugins:
+  - search
+  - literate-nav
 
 theme:
-  name: material
+  variant: classic
   custom_dir: overrides
   font: false
   palette:
@@ -109,14 +113,30 @@ nav:
   - API reference:
       - reference/index.md
       - Namespaces:
-          - ember.tensor: reference/tensor.md
-          - ember.gpu: reference/gpu.md
-          - ember.ops: reference/ops.md
-          - ember.interop: reference/interop.md
-          - ember.nn: reference/nn.md
-          - ember.optim: reference/optim.md
-          - ember.autograd: reference/autograd.md
-          - Python API: reference/python.md
+          - ember.tensor:
+              - Overview: reference/tensor.md
+              - reference/tensor/*.md
+          - ember.gpu:
+              - Overview: reference/gpu.md
+              - reference/gpu/*.md
+          - ember.ops:
+              - Overview: reference/ops.md
+              - reference/ops/*.md
+          - ember.interop:
+              - Overview: reference/interop.md
+              - reference/interop/*.md
+          - ember.nn:
+              - Overview: reference/nn.md
+              - reference/nn/*.md
+          - ember.optim:
+              - Overview: reference/optim.md
+              - reference/optim/*.md
+          - ember.autograd:
+              - Overview: reference/autograd.md
+              - reference/autograd/*.md
+          - Python API:
+              - Overview: reference/python.md
+              - reference/python/*.md
       - Binding coverage: python-bindings.md
   - Performance:
       - Benchmark results: performance/results.md

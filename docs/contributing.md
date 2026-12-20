@@ -178,7 +178,11 @@ say what changed, in the imperative ("Add matmul_nt", not "added stuff").
 
 ## Documentation site
 
+The site uses Zensical with its classic theme and the configuration in `mkdocs.yml`.
+Use Python 3.11 or newer for the docs. Both commands generate the API pages first.
+
 ```sh
+make docs         # strict build into site/
 make docs-serve   # http://127.0.0.1:8000, rebuilds when a file changes
 ```
 

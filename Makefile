@@ -123,10 +123,10 @@ docs-api:
 	@$(MAKE) test-benchmarks
 
 docs: docs-api
-	@uv run --group docs mkdocs build --strict
+	@EMBER_VERSION=$$(uv version --short) uv run --group docs zensical build --strict
 
 docs-serve: docs-api
-	@uv run --group docs mkdocs serve
+	@EMBER_VERSION=$$(uv version --short) uv run --group docs zensical serve
 
 format:
 	@$(MOJO) format $(SOURCES)

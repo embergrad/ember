@@ -59,6 +59,9 @@ exclude = ["__mojocache__"]
 # Mojo library next to the bindings.
 package = false
 
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.11" }
+
 [dependency-groups]
 dev = [
     "ruff>=0.14.1",
@@ -69,6 +72,6 @@ dev = [
     # Controls numpy's BLAS thread count in benchmarks/matmul/cpu.mojo.
     "threadpoolctl>=3.5.0",
 ]
-# Documentation site (MkDocs). Includes Mojo and max to build the snippets, but not torch,
+# Documentation site (Zensical). Includes Mojo and max to build the snippets, but not torch,
 # so CI can build the docs with `uv sync --only-group docs`.
-docs = ["mojo==1.2.0", "max==26.7.0", "mkdocs-material>=9.6,<10"]
+docs = ["mojo==1.2.0", "max==26.7.0", "zensical>=0.1.7,<0.2"]

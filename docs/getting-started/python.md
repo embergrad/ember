@@ -365,8 +365,11 @@ opt.param_groups[0]["eps"] = 1e-8
 ```
 
 On every device, Adagrad rounds as torch does on the CPU, with a
-correctly rounded square root. Its results equal torch's on CUDA bit for
-bit. torch's float32 square root on the CPU is sometimes one float32 step
+correctly rounded square root. Its results equal those of torch's
+default CUDA implementation bit for bit. An explicit `foreach=False`
+rounds differently: from 0 with a gradient of 0.1 and the default
+settings, Ember and torch's default give -0.010000000707805157, and
+`foreach=False` gives -0.009999999776482582. torch's float32 square root on the CPU is sometimes one float32 step
 off, so parameters can differ from torch's on the CPU in the last bits.
 The bitwise agreement also ends after 16,777,216 (2**24) steps of a
 parameter: torch's default step counter is a float32, which stops

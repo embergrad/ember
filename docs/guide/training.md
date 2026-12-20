@@ -240,10 +240,12 @@ ada.set_groups(
 ```
 
 Adagrad rounds each operation as torch does on the CPU, on every device,
-with a correctly rounded square root, so its results equal torch's on
-CUDA bit for bit, up to step 2**24 of a parameter, where torch's float32
-step counter stops and Ember's keeps counting. torch's float32 square root on the CPU is sometimes one
-float32 step off. It computes each step's rate in Float64
+with a correctly rounded square root, so its results equal those of
+torch's default CUDA implementation bit for bit, up to step 2**24 of a
+parameter, where torch's float32 step counter stops and Ember's keeps
+counting. torch with an explicit `foreach=False` rounds differently on
+CUDA. torch's float32 square root on the CPU is sometimes one float32
+step off. It computes each step's rate in Float64
 from `lr` and `lr_decay` as given and rounds it once, as torch does in
 Python: from Python, the float values; from Mojo, the `Scalar` values
 (float32 for a float32 or 16-bit model). A rate such as 0.1, which

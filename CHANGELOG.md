@@ -2,6 +2,34 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.3](https://github.com/nico-byte/ember/releases/tag/v0.5.3) - 2026-12-20
+
+- Prepare 0.5.3: migration notes and completed optimizer roadmap ([6d6d0cc](https://github.com/nico-byte/ember/commit/6d6d0ccab42bf617f71a004360416ad0a0ca3923))
+- Convert optimizer and remaining Python API docstrings to checked reST fields ([f16460c](https://github.com/nico-byte/ember/commit/f16460c294dfba96e37de24b42d3acee021bf68c))
+- Add AdamW as Adam with decoupled weight decay ([9eb7727](https://github.com/nico-byte/ember/commit/9eb77271a8ef21af2d162b056084fa36b1b47511))
+- Limit Adagrad's CUDA parity claim to torch's default implementation ([43d61b4](https://github.com/nico-byte/ember/commit/43d61b42ec9cb573297be4e5c495970e745e393f))
+- Stage Adagrad's refilled sums before committing initial_accumulator_value ([e2e4b76](https://github.com/nico-byte/ember/commit/e2e4b76584cc71c9169972eab319add9763b47c6))
+- Document Adagrad, its rounding and its checkpoint state ([f12db50](https://github.com/nico-byte/ember/commit/f12db50c84937c235508db87b42449f5086b4d98))
+- Add Adagrad with per-group settings that apply on graph replay ([1b7cd9e](https://github.com/nico-byte/ember/commit/1b7cd9e64c37b413f9ab9db5645d3f04a09ac6d7))
+- Round Adam as torch 2.15 does, from Float64 settings ([7fd975f](https://github.com/nico-byte/ember/commit/7fd975f53ddb6e1e8def9b4ec700add184404c5f))
+- Build and serve the Ember manual and API reference with Zensical ([71c8e9e](https://github.com/nico-byte/ember/commit/71c8e9efdff295f330b23ef7c76d27e658a69763))
+- Document Python array, tape, transfer and checkpoint arguments with checked reST fields ([837cd30](https://github.com/nico-byte/ember/commit/837cd303350e745b391a7242943885b3ea907cdc))
+- Render Mojo and Python together on searchable per-symbol API pages ([f2cb8fb](https://github.com/nico-byte/ember/commit/f2cb8fbab56da4fdb8e43671d867d579d2699ca9))
+- Give the Ember manual a compact Line layout and a guided tour ([2c343d4](https://github.com/nico-byte/ember/commit/2c343d464cd936892250b440841a11906d3f430b))
+- Compare several optimizer candidates and add step 1 and AdamW presets ([25fda08](https://github.com/nico-byte/ember/commit/25fda08ace6f9a5d2ee7a91d12b4ec9f983379cf))
+- Add paired optimizer step comparison writing Spark v2 runs ([f855ecc](https://github.com/nico-byte/ember/commit/f855ecc5583eb15173bbb6992c6ab9703fe06dda))
+- Document RMSprop, its torch CPU rounding and its checkpoint state ([2cc3905](https://github.com/nico-byte/ember/commit/2cc3905103b526f08d7f6f33717f9cb4dcee4c81))
+- Add RMSprop with per-group settings that apply on graph replay ([fe7db74](https://github.com/nico-byte/ember/commit/fe7db7465cdc5ca2c20501a2289df3b970ab81e2))
+- Document SGD momentum and weight decay and note partial settings writes ([ac080a5](https://github.com/nico-byte/ember/commit/ac080a5c215e792341f83c7bead628620973cad1))
+- Add momentum, dampening, nesterov and weight decay to SGD ([3f7d691](https://github.com/nico-byte/ember/commit/3f7d691525f772cd125cf421d13668060fcdc12c))
+- Compute Adam bias corrections in adjacent GPU lanes ([07a66e8](https://github.com/nico-byte/ember/commit/07a66e8d3ac718ed1e8f270232627aa12dde7dad))
+- Document the version 3 optimizer state format for every optimizer kind ([fc1f55e](https://github.com/nico-byte/ember/commit/fc1f55e16ec78a3d8e7891486bfd15a19c20dbc9))
+- Check that 0.5.2 optimizer state resumes bitwise against a fixture written by the release ([1177436](https://github.com/nico-byte/ember/commit/1177436f3f70e5113ad74ebb72d6516942e11b4e))
+- Settle version 3 optimizer state for every kind and keep decay on 0.5.2 loads ([0da1cbb](https://github.com/nico-byte/ember/commit/0da1cbb78cda71f693e903294c6348980fe1a6f3))
+- Document Adam group settings, weight decay and version 3 optimizer state ([1b691f5](https://github.com/nico-byte/ember/commit/1b691f55ac57c0e166df97b0c003ec1817618aa0))
+- Give Adam per-group settings, weight decay and per-parameter steps with version 3 optimizer state ([d17e69b](https://github.com/nico-byte/ember/commit/d17e69bd041baf46e4c358a9226914f16c54909d))
+- Document Ember development and verification rules for coding agents ([5977fb9](https://github.com/nico-byte/ember/commit/5977fb99b4b7a22481458850509e56e5c7acd920))
+
 ## [0.5.2](https://github.com/nico-byte/ember/releases/tag/v0.5.2) - 2026-12-18
 
 - Document 0.5.2 learning-rate groups and gradient clipping ([083c38e](https://github.com/nico-byte/ember/commit/083c38e047117acb685bb8f70066f6f4fe506b64))

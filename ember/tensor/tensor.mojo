@@ -34,6 +34,7 @@ from ember.kernels.cpu.elementwise import (
     binary,
     binary_inplace,
     binary_scalar,
+    convert,
     div,
     mul,
     pow,
@@ -823,10 +824,14 @@ struct Tensor[dtype: DType](Copyable):
         comptime W = 8
         var i = 0
         while i + W <= self.size:
-            out_.unsafe_store(i, src.unsafe_load[width=W](i).cast[dst]())
+            out_.unsafe_store(
+                i, convert[dst, Self.dtype, W](src.unsafe_load[width=W](i))
+            )
             i += W
         while i < self.size:
-            out_.unsafe_store(i, src.unsafe_load(i).cast[dst]())
+            out_.unsafe_store(
+                i, convert[dst, Self.dtype, 1](src.unsafe_load(i))
+            )
             i += 1
 
     def cpu(self) raises -> Self:

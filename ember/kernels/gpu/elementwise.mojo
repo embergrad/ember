@@ -32,6 +32,7 @@ from ember.kernels.cpu.elementwise import (
     UnaryFn,
     Values,
     ValuesFn,
+    convert,
 )
 
 comptime GpuPointer[dtype: DType] = MutPointer[Scalar[dtype], MutAnyOrigin]
@@ -614,15 +615,17 @@ def _cast_kernel[
         comptime if aligned:
             out_.unsafe_store[alignment=W * size_of[dst]()](
                 i,
-                a.unsafe_load[width=W, alignment=W * size_of[src]()](i).cast[
-                    dst
-                ](),
+                convert[dst, src, W](
+                    a.unsafe_load[width=W, alignment=W * size_of[src]()](i)
+                ),
             )
         else:
-            out_.unsafe_store(i, a.unsafe_load[width=W](i).cast[dst]())
+            out_.unsafe_store(
+                i, convert[dst, src, W](a.unsafe_load[width=W](i))
+            )
     else:
         for j in range(i, n):
-            out_.unsafe_store(j, a.unsafe_load(j).cast[dst]())
+            out_.unsafe_store(j, convert[dst, src, 1](a.unsafe_load(j)))
 
 
 def cast[

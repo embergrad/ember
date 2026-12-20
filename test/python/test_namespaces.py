@@ -7,14 +7,15 @@ import ember.nn.functional as F
 from ember import nn
 from ember.autograd import Tape, Value
 from ember.nn import Linear
-from ember.optim import Adam
+from ember.optim import Adam, AdamW
 
 
 def test_training_namespaces():
     assert nn is ember.nn and F is nn.functional
     assert Linear is nn.Linear
     assert Tape is ember.autograd.Tape and Value is ember.autograd.Value
-    assert Adam is ember.optim.Adam
+    assert Adam is ember.optim.Adam and AdamW is ember.optim.AdamW
+    assert issubclass(AdamW, Adam)
     for module in (ember, nn, F, ember.optim, ember.autograd, ember.gpu, ember.data):
         for name in module.__all__:
             assert hasattr(module, name)

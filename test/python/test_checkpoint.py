@@ -110,17 +110,11 @@ np.save(sys.argv[2], ember.rand((3,3)).numpy())
 
 
 def test_schema_names_the_kind(tmp_path):
-    # Checkpoints name the optimizer kind, not the class: an AdamW class
-    # and Adam with decoupled weight decay read each other's files.
-    class AdamW(ember.optim.Adam):
-        def __init__(self, params, lr=1e-3, weight_decay=1e-2):
-            super().__init__(
-                params, lr, weight_decay=weight_decay, decoupled_weight_decay=True
-            )
-
+    # Checkpoints name the optimizer kind, not the class: AdamW and Adam
+    # with decoupled weight decay read each other's files.
     path = tmp_path / "run.npz"
     model, _ = build()
-    opt = AdamW(model.parameters(), lr=0.01)
+    opt = ember.optim.AdamW(model.parameters(), lr=0.01)
     update(model, opt, "cpu")
     ember.checkpoint.save(path, model, opt, step=1)
     with np.load(path, allow_pickle=False) as archive:
@@ -131,8 +125,38 @@ def test_schema_names_the_kind(tmp_path):
     )
     assert ember.checkpoint.load(path, new, resumed) == 1
     same(opt.state_dict(), resumed.state_dict())
+    # An Adam checkpoint without decoupling loads into AdamW with it, as in
+    # torch.
+    model, coupled = build()
+    update(model, coupled, "cpu")
+    ember.checkpoint.save(path, model, coupled, step=2)
+    new, resumed = build(ember.optim.AdamW)
+    assert ember.checkpoint.load(path, new, resumed) == 2
+    assert resumed.param_groups[0]["decoupled_weight_decay"] is True
+    assert resumed.param_groups[0]["weight_decay"] == 0
     with pytest.raises(ValueError):
         ember.checkpoint.load(path, *build(ember.optim.SGD))
+
+
+def test_adamw_saves_only_what_it_loads(tmp_path):
+    # AdamW decouples every group it loads, so a coupled group whose factor
+    # 1 - lr * weight_decay overflows float32 once decoupled cannot be
+    # saved: the save raises and leaves the earlier file unchanged.
+    path = tmp_path / "run.npz"
+    model, opt = build()
+    ember.checkpoint.save(path, model, opt, step=1)
+    before = path.read_bytes()
+    a, b, c, d = model.parameters()
+    groups = [
+        {"params": [a, b], "decoupled_weight_decay": False, "weight_decay": 1e38},
+        {"params": [c, d]},
+    ]
+    with pytest.raises(ValueError, match="invalid Adam settings"):
+        ember.checkpoint.save(path, model, ember.optim.AdamW(groups, lr=10), step=2)
+    assert path.read_bytes() == before
+    # Adam keeps the group coupled, so the same settings save.
+    ember.checkpoint.save(path, model, ember.optim.Adam(groups, lr=10), step=2)
+    assert path.read_bytes() != before
 
 
 def test_invalid_checkpoint_preserves_state(tmp_path):

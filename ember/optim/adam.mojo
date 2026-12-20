@@ -632,3 +632,59 @@ struct Adam[dtype_: DType](Optimizer):
         """Forget the gradients of all parameters."""
         for p in self.params:
             p.set_has_grad(False)
+
+
+def AdamW[
+    dtype: DType
+](
+    var params: List[ParamRef[dtype]],
+    *,
+    lr: Scalar[Adam[dtype].state_dtype] = 1e-3,
+    beta1: Scalar[Adam[dtype].state_dtype] = 0.9,
+    beta2: Scalar[Adam[dtype].state_dtype] = 0.999,
+    eps: Scalar[Adam[dtype].state_dtype] = 1e-8,
+    weight_decay: Scalar[Adam[dtype].state_dtype] = 0.01,
+) raises -> Adam[dtype]:
+    """AdamW (Loshchilov and Hutter, 2019), with the defaults and the update
+    of `torch.optim.AdamW`.
+
+    This is `Adam` with `decoupled_weight_decay=True` and a default weight
+    decay of 0.01: each step scales the parameter by `1 - lr * weight_decay`
+    before the Adam update. It returns a plain `Adam`, whose state has the
+    Adam kind, so Adam and AdamW read each other's states and checkpoints.
+
+    ```mojo
+    var opt = AdamW[DType.float32](model.parameters(), lr=1e-3)
+    ```
+
+    Unlike torch's AdamW class, the result does not force decoupled weight
+    decay when it loads a state: `load_state_dict` keeps the state's
+    `decoupled_weight_decay` for each group, as Adam does. Python's
+    `ember.optim.AdamW` sets it as torch does.
+
+    Parameters:
+        dtype: The element type of the parameters.
+
+    Args:
+        params: The parameters to update, from the layers' `parameters()`.
+        lr: The learning rate.
+        beta1: The decay rate of the mean of the gradient.
+        beta2: The decay rate of the mean of the squared gradient.
+        eps: The term added to the denominator.
+        weight_decay: The decoupled weight decay factor, 0 for none.
+
+    Returns:
+        An `Adam` optimizer with decoupled weight decay.
+
+    Raises:
+        An error for invalid settings or failed state allocation.
+    """
+    return Adam[dtype](
+        params^,
+        lr=lr,
+        beta1=beta1,
+        beta2=beta2,
+        eps=eps,
+        weight_decay=weight_decay,
+        decoupled_weight_decay=True,
+    )

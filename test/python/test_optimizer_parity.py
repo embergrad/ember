@@ -158,11 +158,10 @@ ADAM = Kind(
     exact=True,
 )
 ADAMW = Kind(
-    ember.optim.Adam,
+    ember.optim.AdamW,
     torch.optim.AdamW,
     ("step", "exp_avg", "exp_avg_sq"),
     ADAM_SETTINGS,
-    (("decoupled_weight_decay", True),),
     exact=True,
 )
 RMSPROP = Kind(
@@ -366,6 +365,17 @@ TWO_GROUPS = [
 ]
 
 
+ADAM_PATHS = pytest.mark.parametrize(
+    "device, replay",
+    [
+        ("cpu", False),
+        pytest.param("gpu", False, marks=GPU.marks),
+        pytest.param("gpu", True, marks=GPU.marks),
+    ],
+    ids=["cpu", "gpu", "replay"],
+)
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_adam_groups(device):
     pair = Pair(ADAM, device, TWO_GROUPS)
@@ -389,18 +399,25 @@ def test_adam_weight_decay(device, decoupled):
         pair.step()
 
 
-@pytest.mark.parametrize("device", DEVICES)
-def test_adamw(device):
-    pair = Pair(
-        ADAMW,
-        device,
+@pytest.mark.parametrize(
+    "groups",
+    [
         [(2, {}), (1, {"weight_decay": 0.2, "lr": 0.03})],
-        lr=0.01,
-        weight_decay=0.05,
-    )
+        [(1, {}), (2, {"decoupled_weight_decay": False, "weight_decay": 0.2})],
+    ],
+    ids=["decoupled", "coupled_group"],
+)
+@ADAM_PATHS
+def test_adamw(device, replay, groups):
+    # The default weight_decay of 0.01, and a group that turns decoupling
+    # off, which torch.optim.AdamW honours too.
+    pair = Pair(ADAMW, device, groups, lr=0.01)
+    graph = pair.capture() if replay else None
     for _ in range(12):
-        pair.step()
-    assert pair.opt.param_groups[0]["decoupled_weight_decay"] is True
+        pair.step(graph=graph)
+    flags = [g["decoupled_weight_decay"] for g in pair.opt.param_groups]
+    assert flags == [True, groups[1][1].get("decoupled_weight_decay", True)]
+    assert pair.opt.param_groups[0]["weight_decay"] == 0.01
 
 
 ADAM_ROUNDING = {
@@ -418,15 +435,6 @@ ADAM_ROUNDING = {
     "coupled_decay": {"weight_decay": 0.07},
     "decoupled_decay": {"weight_decay": 0.07, "decoupled_weight_decay": True},
 }
-ADAM_PATHS = pytest.mark.parametrize(
-    "device, replay",
-    [
-        ("cpu", False),
-        pytest.param("gpu", False, marks=GPU.marks),
-        pytest.param("gpu", True, marks=GPU.marks),
-    ],
-    ids=["cpu", "gpu", "replay"],
-)
 
 
 @pytest.mark.parametrize("case", ADAM_ROUNDING)

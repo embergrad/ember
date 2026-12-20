@@ -151,3 +151,73 @@ def test_replay_count_and_resume():
     np.testing.assert_array_equal(q.numpy(), p.numpy())
     _same(opt.state_dict(), second.state_dict())
     assert int(second.state_dict()["step.0"]) == 8
+
+
+ADAM_KEYS = ("lr", "betas", "eps", "weight_decay", "decoupled_weight_decay")
+
+
+def test_adamw_settings_and_loads_as_torch():
+    # AdamW takes no decoupled_weight_decay argument and defaults to
+    # weight_decay=0.01. A group may turn decoupling off, but a loaded
+    # state turns it on in every group, while Adam keeps the state's flags.
+    torch = pytest.importorskip("torch")
+
+    def pair(kind, flags=(None, None), **options):
+        ours = [ember.nn.Parameter([1.0, -2.0]), ember.nn.Parameter([0.5, 3.0])]
+        theirs = [torch.nn.Parameter(torch.tensor(p.numpy())) for p in ours]
+
+        def groups(params):
+            return [
+                {"params": [p], **({} if f is None else {"decoupled_weight_decay": f})}
+                for p, f in zip(params, flags)
+            ]
+
+        opt = getattr(ember.optim, kind)(groups(ours), **options)
+        return ours, opt, theirs, getattr(torch.optim, kind)(groups(theirs), **options)
+
+    def step(ours, opt, theirs, ref):
+        tape = ember.autograd.Tape()
+        opt.zero_grad()
+        (
+            (tape.param(ours[0]) * 3.0).sum() + (tape.param(ours[1]) * -1.0).sum()
+        ).backward()
+        opt.step()
+        for r, scale in zip(theirs, (3.0, -1.0)):
+            r.grad = torch.full_like(r, scale)
+        ref.step()
+        for p, r in zip(ours, theirs):
+            np.testing.assert_allclose(p.numpy(), r.detach().numpy(), atol=2e-6)
+
+    def settings(opt):
+        return [{k: g[k] for k in ADAM_KEYS} for g in opt.param_groups]
+
+    for kind in (ember.optim.AdamW, torch.optim.AdamW):
+        with pytest.raises(TypeError):
+            kind([ember.nn.Parameter([1.0])], decoupled_weight_decay=True)
+    *_, opt, _, ref = pair("AdamW")
+    assert settings(opt) == settings(ref)
+    assert settings(opt)[0] == {
+        "lr": 1e-3,
+        "betas": (0.9, 0.999),
+        "eps": 1e-8,
+        "weight_decay": 0.01,
+        "decoupled_weight_decay": True,
+    }
+    adam = pair("Adam", (None, True), lr=0.01, weight_decay=0.1)
+    adamw = pair("AdamW", (False, None), lr=0.02)
+    assert [g["decoupled_weight_decay"] for g in adam[1].param_groups] == [False, True]
+    assert [g["decoupled_weight_decay"] for g in adamw[1].param_groups] == [False, True]
+    step(*adam)
+    step(*adamw)
+    loaded = pair("AdamW", (False, False))
+    loaded[1].load_state_dict(adam[1].state_dict())
+    loaded[3].load_state_dict(adam[3].state_dict())
+    assert settings(loaded[1]) == settings(loaded[3])
+    assert all(g["decoupled_weight_decay"] for g in loaded[1].param_groups)
+    assert loaded[1].state_dict()["decoupled_weight_decay"].all()
+    step(*loaded)
+    kept = pair("Adam")
+    kept[1].load_state_dict(adamw[1].state_dict())
+    kept[3].load_state_dict(adamw[3].state_dict())
+    assert settings(kept[1]) == settings(kept[3]) == settings(adamw[1])
+    step(*kept)

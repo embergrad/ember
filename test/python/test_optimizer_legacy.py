@@ -202,11 +202,17 @@ def ieee_sqrt(torch):
         torch.Tensor.sqrt = original
 
 
+@pytest.mark.parametrize("kind", ["Adam", "AdamW"])
 @VIA
 @CASES
-def test_keeps_weight_decay(grouped, via):
+def test_keeps_weight_decay(grouped, via, kind):
     # Versions 1 and 2 have no weight decay: the groups keep their own.
-    model, opt = build("Adam", grouped, weight_decay=0.05, decoupled_weight_decay=True)
+    # AdamW turns decoupling on in every group as it loads, as in torch.
+    flag = {"decoupled_weight_decay": True} if kind == "Adam" else {}
+    model, opt = build(kind, grouped, weight_decay=0.05, **flag)
+    if kind == "AdamW":
+        for group in opt.param_groups:
+            group["decoupled_weight_decay"] = False
     load("Adam", grouped, via, model, opt)
     for group in opt.param_groups:
         assert group["betas"] == (0.85, 0.99) and group["eps"] == 1e-6

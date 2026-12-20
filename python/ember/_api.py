@@ -2402,6 +2402,44 @@ class Adam(_Optimizer):
         self._opt.restore(self._sizes, rows, steps, moments)
 
 
+class AdamW(Adam):
+    """AdamW, with the defaults and the update of torch.optim.AdamW.
+
+    This is Adam with decoupled_weight_decay=True and a default weight_decay
+    of 0.01: each step scales p by 1 - lr * weight_decay before the Adam
+    update, and rounds as Adam does. The constructor takes no
+    decoupled_weight_decay, as torch's does not, but a group may still set
+    "decoupled_weight_decay": False, as in torch. load_state_dict and
+    checkpoint loads set decoupled_weight_decay=True on every group, as
+    torch.optim.AdamW does when it loads a state. States and checkpoints
+    name the kind Adam, so Adam and AdamW read each other's; an Adam loads
+    an AdamW state with its decoupled_weight_decay unchanged.
+    """
+
+    def __init__(
+        self,
+        params: Iterable[Parameter] | Iterable[dict],
+        lr: float = 1e-3,
+        betas: Sequence[float] = (0.9, 0.999),
+        eps: float = 1e-8,
+        weight_decay: float = 1e-2,
+    ) -> None:
+        super().__init__(
+            params, lr, betas, eps, weight_decay, decoupled_weight_decay=True
+        )
+
+    def _validate_state_dict(self, state):
+        # Both load_state_dict and checkpoint loads validate here first.
+        settings, steps, buffers = super()._validate_state_dict(state)
+        try:
+            settings = [
+                self._check({**h, "decoupled_weight_decay": True}) for h in settings
+            ]
+        except ValueError:
+            raise ValueError("invalid Adam settings") from None
+        return settings, steps, buffers
+
+
 class RMSprop(_Optimizer):
     """RMSprop, with the defaults and the update of torch.optim.RMSprop.
 

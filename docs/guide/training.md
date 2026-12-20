@@ -84,6 +84,12 @@ type of `opt` in `train_step`. The defaults of `lr`, `beta1`, `beta2` and `eps` 
 of `torch.optim.Adam`. Adam keeps two running averages for each parameter, so it uses twice
 the memory of the parameters.
 
+For AdamW, call `AdamW[F32](model.parameters(), lr=1e-3)`. This function returns an `Adam`
+with `decoupled_weight_decay=True` and the defaults of `torch.optim.AdamW`, including
+`weight_decay=0.01`, so `opt` keeps the type `Adam[F32]`. Unlike torch's AdamW class, the
+result keeps the `decoupled_weight_decay` of each group when it loads a state, as any Adam
+does. Python's `ember.optim.AdamW` is a class that sets it as torch does.
+
 !!! tip "No gradient for the images"
     The batch is an `input`, not a `leaf`. Thus no operation calculates its gradient: the
     first layer skips the matmul for dx without a special case.

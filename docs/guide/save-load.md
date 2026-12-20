@@ -210,8 +210,12 @@ continues bit for bit as in 0.5.2. Adam loads the stored moments and steps
 exactly but continues with 0.5.3's rounding, which follows torch, not bit
 for bit as 0.5.2 would have. RMSprop state exists only in version 3.
 Checkpoints name the optimizer by its kind (`"SGD"`, `"Adam"` or
-`"RMSprop"`), as 0.5.2 did. Adam with `decoupled_weight_decay=True` and an
-AdamW class thus read each other's files.
+`"RMSprop"`), as 0.5.2 did. AdamW has the Adam kind, so Adam and AdamW
+read each other's states and files. Python's `ember.optim.AdamW`, like
+`torch.optim.AdamW`, sets `decoupled_weight_decay` to `True` in every
+group when it loads, also from Adam states without it and from 0.5.2
+files. An Adam keeps the loaded flags. Mojo's `AdamW` returns an `Adam`,
+which keeps them too.
 
 Adagrad state, like RMSprop's, exists only in version 3, and checkpoints
 name it `"Adagrad"`.

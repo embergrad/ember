@@ -18,6 +18,7 @@ from ember.nn import (
 from ember.optim import (
     Adam,
     AdamGroup,
+    AdamW,
     OptimizerState,
     RMSprop,
     RMSpropGroup,
@@ -587,6 +588,38 @@ def _sgd_ref(mut x: List[Float64], g_in: Float64, group: SGDGroup) raises:
             x[1] = m * x[1] + (1 - Float64(group.dampening)) * d
         d = d + m * x[1] if group.nesterov else x[1]
     x[0] -= Float64(group.lr) * d
+
+
+def _adamw[dtype: DType](device: Device) raises:
+    """AdamW is Adam with decoupled weight decay 0.01, with the Adam kind."""
+    comptime S = Adam[dtype].state_dtype
+    var host = Tensor[dtype].zeros([5], Device.cpu())
+    for i in range(5):
+        host.store(i, Scalar[dtype](1.5 - Float64(i)))
+    var p = Parameter[dtype](host.clone().to(device))
+    var q = Parameter[dtype](host.clone().to(device))
+    var adamw = AdamW[dtype]([ParamRef(p)], lr=0.1)
+    var adam = Adam[dtype](
+        [ParamRef(q)], lr=0.1, weight_decay=0.01, decoupled_weight_decay=True
+    )
+    assert_equal(adamw.group(0).weight_decay, Scalar[S](0.01))
+    assert_true(adamw.group(0).decoupled_weight_decay)
+    ParamRef(p).set_has_grad(True)
+    ParamRef(q).set_has_grad(True)
+    for step in range(4):
+        var g = Scalar[dtype](0.25 * Float64(step) - 0.5)
+        p.grad.fill(g)
+        q.grad.fill(g)
+        adamw.step()
+        adam.step()
+    var a = adamw.state_dict()
+    var b = adam.state_dict()
+    assert_equal(a.kind, OptimizerState[dtype].ADAM)
+    assert_equal(a.steps[0], 4)
+    for i in range(5):
+        assert_equal(p.value.cpu().load(i), q.value.cpu().load(i))
+        for ref name in ["exp_avg", "exp_avg_sq"]:
+            assert_equal(a.buffer(name, 0).load(i), b.buffer(name, 0).load(i))
 
 
 def _adam_exact[dtype: DType](device: Device) raises:
@@ -2327,6 +2360,8 @@ def optimizer_state_test() raises:
         _groups[DType.bfloat16](device)
         _structural[F32](device)
         _structural[DType.bfloat16](device)
+        _adamw[F32](device)
+        _adamw[DType.bfloat16](device)
         _failed_configuration[F32](device)
         _failed_configuration[DType.bfloat16](device)
         _dampening_restore[F32](device)

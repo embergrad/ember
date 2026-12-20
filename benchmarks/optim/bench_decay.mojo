@@ -9,6 +9,7 @@ values to be equal and reports the distance from that recurrence in float64.
 """
 
 from std.ffi import external_call
+from std.memory import bitcast
 from std.sys import argv
 
 from ember import Device
@@ -21,9 +22,8 @@ from bench import (
     Plan,
     first_count,
     gradient_of_one,
+    run_steps,
     spark,
-    time_mode,
-    warm_up,
 )
 
 comptime WEIGHT_DECAY = 0.0625
@@ -42,15 +42,18 @@ def run_adamw(index: Int, n: Int, plan: Plan) raises:
         weight_decay=WEIGHT_DECAY,
         decoupled_weight_decay=True,
     )
-    var graph = warm_up(opt, gpu, plan)
-    var steps = plan.warmup
-    var mode = plan.mode
-    steps += time_mode(opt, graph, gpu, index, mode, plan)
+
+    def step() raises {mut opt}:
+        opt.step()
+
+    var steps = run_steps(step, index, plan)
     if first_count(opt.state_dict().steps) != steps:
         raise Error("bad step counter ", index)
     var want = Float64(0)
     for _ in range(steps):
-        want = want * (1 - Float64(LR) * WEIGHT_DECAY) - Float64(LR) / (1 + 1e-8)
+        want = want * (1 - Float64(LR) * WEIGHT_DECAY) - Float64(LR) / (
+            1 + 1e-8
+        )
     var actual = p.value.cpu()
     var first = actual.load(0)
     for i in range(n):
@@ -59,28 +62,25 @@ def run_adamw(index: Int, n: Int, plan: Plan) raises:
     var err = abs(Float64(first) - want)
     if not (err <= TOLERANCE):
         raise Error("mismatch ", index, " ", first, " ", want)
-    print("verified", index, mode, steps, n, Float32(err), first)
+    print(
+        "verified",
+        index,
+        plan.mode,
+        steps,
+        n,
+        Float32(err),
+        bitcast[DType.uint32](first),
+    )
 
 
 def main() raises:
     var args = argv()
-    if len(args) < 7 or len(args) % 2 == 0:
-        raise Error(
-            "usage: bench_decay WARMUP UPDATES ROUNDS MODE adamw SIZE [adamw SIZE]..."
-        )
-    var mode = String(args[4])
-    if mode != "eager" and mode != "graph":
-        raise Error("MODE must be eager or graph")
-    var plan = Plan(
-        atol(args[1]), atol(args[2]), atol(args[3]), 0 if mode == "eager" else 1
-    )
-    if plan.warmup < 1 or plan.updates < 1 or plan.rounds < 1:
-        raise Error("WARMUP, UPDATES and ROUNDS must be positive")
+    var plan = Plan.parse()
     comptime if TRACE:
         spark(external_call["spark_start", Int32]())
     for index in range((len(args) - 5) // 2):
         if String(args[5 + 2 * index]) != "adamw":
             raise Error("unknown optimizer ", args[5 + 2 * index])
-        run_adamw(index, atol(args[6 + 2 * index]), plan)
+        run_adamw(index, Int(args[6 + 2 * index]), plan)
     comptime if TRACE:
         spark(external_call["spark_stop", Int32]())

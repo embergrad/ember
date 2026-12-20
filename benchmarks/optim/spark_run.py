@@ -73,32 +73,57 @@ def repo_state(path, revision="HEAD"):
     return {"commit": commit, "dirty": dirty}
 
 
-def mojo_compiler(launcher):
+def mojo_compiler(launcher, *, stock=False, cache_dir=None):
     """Identify the Mojo compiler behind a launcher, and its environment.
 
     The `mojo` command of the official wheel is a Python script that executes
     `MODULAR_MOJO_MAX_DRIVER_PATH`. Build with the returned driver and
     environment, so the hashed binary is the compiler that ran. A banner of
-    plain `1.2.0` counts as official only when the binary matches the
-    installed wheel's recorded digest, since a fork could print the same.
+    plain `1.2.0` or `1.3.0` counts as official only when the binary matches
+    the installed wheel's recorded digest. For explicit stock comparisons,
+    ignore the calling shell's SDK selection and verify the paired MAX wheel.
     """
-    launcher = Path(launcher)
+    launcher = Path(launcher).expanduser().absolute()
+    env = dict(os.environ)
+    env.pop("SPARK_TRACE", None)
+    if stock:
+        # _mojo_env overlays the ambient environment on top of wheel defaults.
+        env = {
+            k: v
+            for k, v in env.items()
+            if (
+                k.startswith("EMBER_QUEUE_")
+                or not k.startswith(("MODULAR_", "MOJO_", "EMBER_"))
+            )
+            and k not in ("PYTHONPATH", "PYTHONHOME", "LD_PRELOAD")
+        }
+        env["VIRTUAL_ENV"] = str(launcher.parent.parent)
+        env["PATH"] = str(launcher.parent) + os.pathsep + env["PATH"]
+    if cache_dir is not None:
+        env["MODULAR_CACHE_DIR"] = str(cache_dir)
+    packages = {}
     with launcher.open("rb") as f:
-        head = f.readline()
+        head = f.readline(4096)
     if head.startswith(b"#!"):
         interpreter = head[2:].decode().split()
-        env = json.loads(
+        env, packages = json.loads(
             subprocess.check_output(
                 [
                     *interpreter,
+                    "-I",
                     "-c",
-                    "import json\nfrom mojo.run import _mojo_env\nprint(json.dumps(_mojo_env()))",
+                    "import json\nfrom mojo.run import _mojo_env\n"
+                    "from importlib.metadata import distributions\n"
+                    "packages = {p.name: p.version for p in distributions() "
+                    "if p.name in ('mojo', 'max', 'max-core')}\n"
+                    "print(json.dumps([_mojo_env(), packages]))",
                 ],
+                env=env,
                 text=True,
             )
         )
-    else:
-        env = dict(os.environ)
+    elif stock:
+        raise ValueError(f"Expected a stock wheel's bin/mojo launcher: {launcher}")
     driver = Path(env.get("MODULAR_MOJO_MAX_DRIVER_PATH") or launcher).resolve()
     probe = {k: v for k, v in env.items() if k != "MODULAR_MOJO_MAX_DRIVER_PATH"}
     output = subprocess.check_output(
@@ -110,7 +135,7 @@ def mojo_compiler(launcher):
     wheel = _wheel_record(driver, digest)
     if banner and "+" in banner:
         version, verified, evidence = banner, True, "version banner names the build"
-    elif banner and wheel and wheel["version"] == banner:
+    elif banner and wheel and wheel["record"] == f"mojo_compiler {banner}":
         version, verified, evidence = (
             banner,
             True,
@@ -118,9 +143,22 @@ def mojo_compiler(launcher):
         )
     else:
         version, verified, evidence = None, False, None
+    if stock:
+        expected = {"1.2.0": "26.7.0", "1.3.0": "26.8.0"}.get(version)
+        if (
+            not expected
+            or packages != {"mojo": version, "max": expected, "max-core": expected}
+            or not driver.is_relative_to(launcher.parent.parent.resolve())
+        ):
+            raise ValueError(
+                f"Unverified stock toolchain: {driver}, {output}, {packages}"
+            )
     compiler = {
         "name": "mojo",
         "version": version,
+        "max_version": packages.get("max"),
+        "launcher": str(launcher),
+        "import_path": env.get("MODULAR_MOJO_MAX_IMPORT_PATH"),
         "version_output": output,
         "binary_sha256": digest,
         "verified": verified,
@@ -137,7 +175,7 @@ def _wheel_record(driver, digest):
         + base64.urlsafe_b64encode(bytes.fromhex(digest)).rstrip(b"=").decode()
     )
     for site in driver.parents:
-        for record in site.glob("*.dist-info/RECORD"):
+        for record in site.glob("mojo_compiler-*.dist-info/RECORD"):
             relative = driver.relative_to(site).as_posix()
             for line in record.read_text().splitlines():
                 path, _, rest = line.partition(",")

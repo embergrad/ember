@@ -75,9 +75,25 @@ The documentation build checks the docstrings:
 uv run mojo doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
 ```
 
-The Python package follows the same rule. Each exported name of `python/ember` and each
-public method needs a docstring, or `scripts/docs/gen_python_api.py --check` stops the build. A method
-that overrides a documented method of its base class, such as `forward`, needs none.
+Each Python export and public method needs a docstring. An override can inherit its base method's documentation.
+Write Python arguments, return values and exceptions as reStructuredText fields:
+
+```python
+def matmul_nt(a, b, out: np.ndarray | None = None) -> np.ndarray:
+    """Multiply two matrices after transposing the second.
+
+    :param a: Left matrix of shape (m, k).
+    :param b: Right matrix of shape (n, k).
+    :param out: Optional output buffer of shape (m, n).
+    :return: The product, stored in ``out`` if supplied.
+    :raises ValueError: If the dimensions do not match.
+    """
+```
+
+Use `:type a:` or `:rtype:` when the signature has no type annotation.
+If you document arguments, include every argument except `self` or `cls` once.
+`make docs` checks these names without importing the extension. It pairs the two languages
+using `python/bindings.toml` and generates one page per symbol. Edit the source docstrings to change a page.
 
 ## Code in the guides
 

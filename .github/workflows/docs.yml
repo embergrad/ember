@@ -54,9 +54,9 @@ jobs:
         run: |
           mkdir -p build
           uv run --no-sync mojo doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
-          uv run --no-sync python scripts/docs/gen_api.py build/ember.json docs/reference
           uv run --no-sync python scripts/docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
-          uv run --no-sync python scripts/docs/gen_python_api.py python/ember docs/reference/python.md --check
+          PYTHONPATH=scripts/docs uv run --no-sync python -m unittest discover -s test/docs
+          uv run --no-sync python scripts/docs/gen_api.py build/ember.json docs/reference
           uv run --no-sync python scripts/gen_map_outputs.py --check
           uv run --no-sync python benchmarks/tuning/profiles.py --check
           uv run --no-sync python benchmarks/gpu_submission.py --check-site

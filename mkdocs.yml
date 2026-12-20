@@ -32,6 +32,7 @@ theme:
     - navigation.tabs
     - navigation.tabs.sticky
     - navigation.sections
+    - navigation.prune
     - navigation.top
     - navigation.footer
     - navigation.indexes
@@ -46,6 +47,7 @@ extra_css:
 extra_javascript:
   - assets/autograd-stepper.js
   - assets/tape-viewer.js
+  - assets/api-tabs.js
 
 markdown_extensions:
   - admonition
@@ -106,14 +108,15 @@ nav:
           - Mojo limitations: mojo-limitations.md
   - API reference:
       - reference/index.md
-      - ember.tensor: reference/tensor.md
-      - ember.gpu: reference/gpu.md
-      - ember.ops: reference/ops.md
-      - ember.interop: reference/interop.md
-      - ember.nn: reference/nn.md
-      - ember.optim: reference/optim.md
-      - ember.autograd: reference/autograd.md
-      - "Python: ember": reference/python.md
+      - Namespaces:
+          - ember.tensor: reference/tensor.md
+          - ember.gpu: reference/gpu.md
+          - ember.ops: reference/ops.md
+          - ember.interop: reference/interop.md
+          - ember.nn: reference/nn.md
+          - ember.optim: reference/optim.md
+          - ember.autograd: reference/autograd.md
+          - Python API: reference/python.md
       - Binding coverage: python-bindings.md
   - Performance:
       - Benchmark results: performance/results.md

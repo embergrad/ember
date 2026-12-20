@@ -244,7 +244,7 @@ body:has(.tabbed-set > input:nth-child(2):checked)
   .md-sidebar--primary .md-nav__item--section {
     margin-top: 18px;
   }
-  .md-sidebar--primary .md-nav[data-md-level="2"] > .md-nav__list {
+  .md-sidebar--primary .md-nav:is([data-md-level="2"], [data-md-level="3"]) > .md-nav__list {
     margin-left: 1px;
     padding-left: 16px;
     border-left: 1px solid var(--line);
@@ -345,8 +345,7 @@ body:has(.tabbed-set > input:nth-child(2):checked)
 .md-typeset .tabbed-set .tabbed-labels:before {
   background: var(--mark);
 }
-.md-typeset .tabbed-block > .highlight:first-child pre > code,
-.md-typeset .tabbed-block > p:has(.view-source) + .highlight pre > code {
+.md-typeset:has(.view-source) .highlight pre > code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding-right: 38px;
@@ -361,6 +360,7 @@ body:has(.tabbed-set > input:nth-child(2):checked)
 }
 .md-typeset .view-source {
   color: var(--faint);
+  scroll-margin-top: 20rem;
 }
 .view-source:after,
 .tour li:after {
@@ -534,6 +534,28 @@ body:has(.tabbed-set > input:nth-child(2):checked)
   }
 }
 @media (max-width: 43em) {
+  .md-typeset table:not([class]):has(td:first-child > a[id]) {
+    display: block;
+    border: 0;
+    font-size: 14px;
+  }
+  .md-typeset table:not([class]):has(td:first-child > a[id]) thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .md-typeset table:not([class]):has(td:first-child > a[id]) :is(tbody, tr, td) {
+    display: block;
+    border: 0;
+    padding: 0;
+  }
+  .md-typeset table:not([class]):has(td:first-child > a[id]) tr {
+    border-top: 1px solid var(--line);
+    padding: 12px 0;
+  }
+  .md-typeset table:not([class]):has(td:first-child > a[id]) td:first-child {
+    margin-bottom: 4px;
+    font-size: 16px;
+  }
   .md-typeset .routes li {
     display: block;
   }

@@ -18,6 +18,7 @@ data/
 
 # Docs: generated API pages and the built site
 docs/reference/*.md
+docs/reference/*/*.md
 docs/python-bindings.md
 !docs/reference/index.md
 site/

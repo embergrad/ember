@@ -616,6 +616,14 @@ def check_module_state() raises:
 
 
 def nn_test() raises:
+    # Mojo 1.3.0 loads its own LLVM into Mojo programs, and triton's LLVM then
+    # aborts with "Option 'combined-index-memprof-context' registered more than
+    # once". torch.optim.Adam.step() imports triton through torch._dynamo, so
+    # block triton before torch is imported; torch then runs without it.
+    _ = Python.import_module("builtins").exec(
+        "import sys; sys.modules['triton'] = None",
+        Python.import_module("builtins").dict(),
+    )
     check_module_state()
     var results = TensorTestResults()
     check_mlp_against_autograd(results)

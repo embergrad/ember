@@ -22,7 +22,8 @@ Run `make hooks` once per clone. It points Git at `scripts/hooks`, and from then
 `git push` checks two things first:
 
 - **Release tags.** A tag `v<version>` must match the version in `pyproject.toml` of the
-  tagged commit. `make release` sets both, so this only catches a tag made by hand.
+  tagged commit. The pre-release tag `v0.5.4-alpha.1` matches the package version
+  `0.5.4a1`. `make release` sets both, so this only catches a tag made by hand.
 - **Python bindings.** When the push changes `ember/`, `python/ember/` or
   `python/bindings.toml`, the hook runs `mojo doc` and
   `scripts/docs/gen_bindings.py --check-only` on the pushed commit. A `bound` entry that
@@ -153,11 +154,19 @@ make release VERSION=0.3.0 DRY_RUN=1   # show the release notes, change nothing
 make release VERSION=0.3.0             # make the commit v0.3.0 and the tag v0.3.0
 ```
 
+A pre-release has two spellings. Git uses `0.5.4-alpha.1` (also `-beta.N` and `-rc.N`)
+for the tag, the release commit, the changelog and the GitHub release, which the workflow
+marks as a pre-release. The package uses the PEP 440 form `0.5.4a1` in `pyproject.toml`,
+`uv.lock`, the wheel, the sdist and on PyPI, where only `pip install ember-mojo==0.5.4a1`
+or `--pre` selects it. `make release VERSION=0.5.4-alpha.1` accepts either spelling and
+always tags `v0.5.4-alpha.1`. A tag spelled `v0.5.4a1` is rejected.
+
 The script:
 
 1. Checks that you are on `master`, that the working tree is clean, that `HEAD` contains
-   `origin/master`, and that the version is higher than the last release.
-2. Writes the version into `pyproject.toml` and `uv.lock`.
+   `origin/master`, and that the version is new in either spelling and higher than the
+   last release.
+2. Writes the package version into `pyproject.toml` and `uv.lock`.
 3. Writes `CHANGELOG.md` from the git history. The commits since the last tag go under the
    new version.
 4. Makes the commit `v0.3.0` and the annotated tag `v0.3.0`. The tag message contains the

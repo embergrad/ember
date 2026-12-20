@@ -45,7 +45,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
                 "$python" -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')
             # release.py maps the tag spelling (v0.5.4-alpha.1) to the package one (0.5.4a1).
             if ! "$python" scripts/release.py --check-tag "$tag" --package "$version" >/dev/null; then
-                red "pre-push: the tag $tag does not match the version $version in pyproject.toml."
+                red "pre-push: $tag is not the release tag of version $version in pyproject.toml (see above)."
                 red "          Make releases with make release, which sets both."
                 failed=1
             fi

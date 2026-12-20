@@ -214,24 +214,17 @@ def matmul(a, b, out: np.ndarray | None = None) -> np.ndarray:
       result loses that dimension.
     - N-D: a batch of matrix products. The batch dimensions broadcast.
 
-    Args:
-        a: The left operand, with at least 1 dimension.
-        b: The right operand, with at least 1 dimension.
-        out: An array for the result, to reuse its memory: a writeable
-            C-contiguous array with the shape and the dtype of the result that
-            does not overlap `a` or `b`. For a large result this saves the page
-            faults of a new array.
-
-    Returns:
-        `out` if it is given, else a new array. The dtype of the result is
-        float64 if an operand is float64, else float32.
-
-    Raises:
-        TypeError: If the dtypes are not float32 or float64, or `out` is not
-            an array of the result dtype.
-        ValueError: If an operand has 0 dimensions, the shapes do not fit, or
-            `out` has another shape, is not writeable and C-contiguous, or
-            overlaps an operand.
+    :param a: Left operand with at least one dimension.
+    :param b: Right operand with at least one dimension.
+    :param out: Optional writable, C-contiguous NumPy array of the result
+        shape and dtype. It must not overlap either input. Reuse avoids
+        page faults on the first write to a large result.
+    :return: For arrays, ``out`` or a new array. The result is float64 if
+        either operand is float64, otherwise float32. For a Tensor or Value
+        on the left, the result of ``a @ b``.
+    :raises TypeError: If an array dtype is unsupported or ``out`` has the wrong dtype.
+    :raises ValueError: If the shapes do not fit, an operand is scalar,
+        or ``out`` cannot be used for these operands.
     """
     if isinstance(a, (Tensor, autograd.Value)):
         if out is not None:
@@ -298,22 +291,15 @@ def matmul_nt(a, b, out: np.ndarray | None = None) -> np.ndarray:
     The kernel reads `b` in its stored order. `numpy` would need `b.T`, which
     is a strided view that a BLAS library often copies.
 
-    Args:
-        a: The left operand, shape [m, k].
-        b: The right operand before the transpose, shape [n, k].
-        out: An array for the result, to reuse its memory: a writeable
-            C-contiguous array of shape [m, n] with the dtype of the result
-            that does not overlap `a` or `b`.
-
-    Returns:
-        `out` if it is given, else a new array with shape [m, n].
-
-    Raises:
-        TypeError: If the dtypes are not float32 or float64, or `out` is not
-            an array of the result dtype.
-        ValueError: If an operand is not 2D, the `k` dimensions do not match,
-            or `out` has another shape, is not writeable and C-contiguous, or
-            overlaps an operand.
+    :param a: Left matrix of shape (m, k).
+    :param b: Right matrix of shape (n, k) before the transpose.
+    :param out: Optional writable, C-contiguous array of shape (m, n) and
+        the result dtype. It must not overlap either input.
+    :return: ``out`` if supplied, otherwise a new array of shape (m, n).
+    :raises TypeError: If the inputs are not float32 or float64, or ``out``
+        is not an array of the result dtype.
+    :raises ValueError: If the dimensions do not match or the output buffer
+        has the wrong shape, layout or permissions, or overlaps an input.
     """
     a = np.asarray(a)
     b = np.asarray(b)
@@ -332,10 +318,15 @@ def matmul_nt(a, b, out: np.ndarray | None = None) -> np.ndarray:
 def matmul_tn(a, b, out: np.ndarray | None = None) -> np.ndarray:
     """Calculate `a.T @ b` for two matrices without materializing the transpose.
 
-    The inputs have shapes [k, m] and [k, n] and use float32 or float64.
-    Pass a writable, C-contiguous [m, n] array of the result dtype to
-    reuse its storage. The returned array is `out` when supplied and must
-    be disjoint from both inputs.
+    :param a: Left matrix of shape (k, m) before the transpose.
+    :param b: Right matrix of shape (k, n).
+    :param out: Optional writable, C-contiguous array of shape (m, n) and
+        the result dtype. It must not overlap either input.
+    :return: ``out`` if supplied, otherwise a new array of shape (m, n).
+    :raises TypeError: If the inputs are not float32 or float64, or ``out``
+        is not an array of the result dtype.
+    :raises ValueError: If the dimensions do not match or the output buffer
+        has the wrong shape, layout or permissions, or overlaps an input.
     """
     a = np.asarray(a)
     b = np.asarray(b)

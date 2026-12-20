@@ -46,8 +46,12 @@ def _shape(shape, dtype):
 class TuningResult:
     """BF16 kernel decision. Source is measured, cached, fixed or disabled.
 
-    The synchronized median times are in microseconds per call. Both are zero
-    for fixed or disabled choices. The specialized field is a boolean.
+    Both times are zero for fixed or disabled choices.
+
+    :param source: How Ember chose the kernel.
+    :param specialized: Whether Ember selected the specialized kernel.
+    :param generic_us: Median synchronized time per generic call in microseconds.
+    :param specialized_us: Median synchronized time per specialized call in microseconds.
     """
 
     source: str
@@ -61,10 +65,15 @@ def autotune(
 ) -> TuningResult:
     """Compare eligible BF16 kernels on scratch data before graph capture.
 
-    Use an NCHW input shape. For rgb3_forward or rgb3_wgrad, supply out_channels
-    and the matching bias or accumulate flag. For pool2_relu_backward use
-    only the input shape. Call on one thread during setup. A repeated request
-    returns the cached decision. Clear it to measure again.
+    Call on one thread during setup. Clear the cached decision to measure again.
+
+    :param operation: ``rgb3_forward``, ``rgb3_wgrad`` or ``pool2_relu_backward``.
+    :param shape: NCHW input shape.
+    :param out_channels: Number of output channels for either RGB operation.
+    :param bias: Whether the forward operation adds a bias.
+    :param accumulate: Whether the weight gradient adds to existing gradients.
+    :param device: Target GPU.
+    :return: The kernel choice and timings, cached for repeated requests.
     """
     if not isinstance(operation, str):
         raise TypeError("expected an operation name")
@@ -83,7 +92,10 @@ def autotune(
 
 
 def clear_autotune(device="gpu") -> None:
-    """Clear measured choices for one GPU. Already captured graphs are unchanged."""
+    """Clear measured choices without changing existing graphs.
+
+    :param device: GPU whose cached decisions to discard.
+    """
     _ext.clear_autotune(_gpu(device))
 
 
@@ -111,6 +123,10 @@ class PinnedBuffer:
     Fill the complete buffer through its NumPy view before use. Do not write
     through any alias while an upload is pending. A NumPy view keeps the
     allocation alive even after the original buffer is released.
+
+    :param shape: Dimensions of the host buffer.
+    :param dtype: Element type of the buffer and its NumPy view.
+    :param device: GPU that receives the uploads.
     """
 
     __slots__ = ("_view", "_device")
@@ -162,8 +178,10 @@ class Event:
 
 
 class Stream:
-    """An ordered GPU queue. Index 0 is Ember's compute stream. Use a
-    separate index for transfers. Stream operations run outside capture.
+    """An ordered GPU queue. Stream operations run outside capture.
+
+    :param device: GPU that owns the queue.
+    :param index: Use 0 for Ember's compute stream and a separate index for transfers.
     """
 
     __slots__ = ("_stream", "_device")
@@ -189,6 +207,9 @@ class Stream:
 
         This does not make the host buffer safe to overwrite. For that,
         call the event's `synchronize()` before writing to its source.
+
+        :param event: Completion point to wait for.
+        :raises ValueError: If the event and stream belong to different GPUs.
         """
         if not isinstance(event, Event):
             raise TypeError("expected a GPU event")
@@ -207,6 +228,11 @@ class Stream:
         and dtype. First order this stream after any previous destination
         use, including initialization. Order readers after the returned
         event with `wait_event` or wait for completion on the host.
+
+        :param dst: Contiguous tensor on this stream's GPU.
+        :param src: Pinned buffer. Do not modify its contents until completion.
+        :return: Event that marks the end of the upload.
+        :raises ValueError: If the devices, shapes, dtypes or layout are incompatible.
         """
         if not isinstance(dst, Tensor) or not isinstance(src, PinnedBuffer):
             raise TypeError("expected a Tensor destination and PinnedBuffer source")

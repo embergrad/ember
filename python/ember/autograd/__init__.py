@@ -16,9 +16,19 @@ __all__ = [
 def gradcheck(func, inputs, *, eps=1e-3, atol=1e-3, rtol=1e-2, raise_exception=True):
     """Compare a scalar function's float32 gradients to central differences.
 
-    Pass one array or a tuple of arrays. The function receives fresh CPU
-    Values for each evaluation and must be deterministic and side-effect free.
     Use small inputs away from non-differentiable points.
+
+    :param func: Deterministic, side-effect-free function that receives fresh
+        CPU Values and returns a scalar Value.
+    :param inputs: One array or a tuple of arrays.
+    :param eps: Positive perturbation for each element.
+    :param atol: Absolute tolerance.
+    :param rtol: Relative tolerance.
+    :param raise_exception: Raise on disagreement instead of returning False.
+    :return: Whether the analytic gradients match the numerical estimates.
+    :rtype: bool
+    :raises AssertionError: If the check fails and ``raise_exception`` is true.
+    :raises ValueError: If the inputs, output shape or tolerances are invalid.
     """
     if not all(math.isfinite(x) and x >= 0 for x in (eps, atol, rtol)) or eps == 0:
         raise ValueError("expected finite eps > 0 and nonnegative finite tolerances")

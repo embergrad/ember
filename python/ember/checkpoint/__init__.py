@@ -86,6 +86,12 @@ def save(path, model, optimizer, *, step: int) -> None:
 
     Finish outstanding device work and save between steps. Gradients, tapes,
     captured graphs and random generators outside Ember are excluded.
+
+    :param path: Destination file. A successful save replaces it atomically.
+    :param model: Model whose weights and training flags to save.
+    :param optimizer: Optimizer for this model's parameters.
+    :param step: Number of completed steps.
+    :raises ValueError: If the step does not fit a nonnegative signed 64-bit integer.
     """
     if type(step) is not int or not 0 <= step < 2**63:
         raise ValueError("step must be a nonnegative signed 64-bit integer")
@@ -184,6 +190,12 @@ def load(path, model, optimizer) -> int:
     optimizer must reference the same named parameters in the original order.
     Checkpoints from Ember 0.5.2 load too.
     Recreate tapes and recapture graphs before continuing.
+
+    :param path: NPZ file written by ``save``.
+    :param model: Model to receive the weights and training flags.
+    :param optimizer: Optimizer to receive the saved settings and buffers.
+    :return: Number of completed steps.
+    :raises ValueError: If the checkpoint is invalid or incompatible.
     """
     try:
         state = _read(path, _expected(path, model, optimizer))

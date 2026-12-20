@@ -1489,12 +1489,10 @@ def compile(fn=None, *, name: str | None = None):
     Mojo code writes the formula as a function of SIMD vectors and passes it
     to `ember.ops.map` and `ember.autograd.map`, which this function drives.
 
-    Args:
-        fn: The function.
-        name: The name of the operation on a tape; the function's by default.
-
-    Returns:
-        A function with the arguments of `fn`. Its `source(*args)` returns the
+    :param fn: Elementwise function. Omit it to use the decorator with options.
+    :param name: Operation name on a tape. Defaults to the function name.
+    :return: A decorator if ``fn`` is omitted. Otherwise a function with the
+        arguments of ``fn``. Its ``source(*args)`` returns the
         Mojo module that a call with these arguments compiles.
     """
     if fn is None:

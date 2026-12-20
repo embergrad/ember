@@ -57,6 +57,12 @@ class BatchPipeline:
     while the previous step runs. CPU execution and `overlap=False` use a
     single synchronous full-batch slot. A partial batch gets its exact
     size and its own step. Only one iteration may be active at a time.
+
+    :param batch_size: Number of examples in a full batch.
+    :param inputs: Sequence of (sample shape, dtype) pairs.
+    :param make_step: Factory for the launch and read callbacks of each slot.
+    :param device: Device on which the steps run.
+    :param overlap: Allow GPU uploads to overlap the previous step.
     """
 
     def __init__(self, batch_size, inputs, make_step, *, device="cpu", overlap=True):
@@ -111,6 +117,8 @@ class BatchPipeline:
 
         Call before measuring a training window to exclude allocation and
         graph capture. The cache keeps at most one partial-batch shape.
+
+        :param count: Total number of examples, including any partial batch.
         """
         if not self._open or self._active:
             raise RuntimeError("expected an open, idle pipeline")
@@ -134,6 +142,10 @@ class BatchPipeline:
         the next slice may already have been staged when iteration stops.
         Only launched steps update the model. Close the iterator before
         starting another run if you stop early.
+
+        :param examples: Sliceable sequence of training examples.
+        :param fill: Callback that fills the borrowed arrays from each slice.
+        :return: Iterator over slices and their step results.
         """
         n = len(examples)
         self.prepare(n)

@@ -292,8 +292,16 @@ to update parameters and optimizer state in one pass.
 ### 0.5.4 — Learning-rate schedulers
 
 Implement step, cosine, linear warm-up, one cycle, reduce on plateau and
-user-defined functions. Verify each group's learning rate at schedule
-boundaries in eager execution and CUDA graph replay.
+user-defined functions. Calculate candidate rates on the host in Float64
+without advancing the schedule. Use current group rates for chained updates
+and track plateau history separately. Validate all groups before writing
+the optimizer tables outside graph capture. Advance the schedule only after
+the writes succeed.
+
+Compare the rates used by two groups with unequal starting rates against
+PyTorch in eager execution and CUDA graph replay. Check the first update,
+manual rate edits, both sides of the warm-up to cosine switch, the cosine
+minimum and the next tick. Reading rates must not advance the schedule.
 
 ### 0.5.5 — Losses
 
@@ -301,15 +309,29 @@ Extend cross-entropy with label smoothing, ignored labels, class weights
 and an unreduced output. Add `NLLLoss`, binary cross-entropy with logits,
 L1, Huber and KL divergence. Check forward results and gradients.
 
+Combine smoothing and ignored labels with unequal upstream gradients for
+each unreduced loss. Check every ignored row's gradient and compare the
+all-ignored mean with PyTorch. Test binary cross-entropy directly on extreme
+positive and negative logits without clamping sigmoid probabilities.
+
 ### 0.5.6 — Activations
 
 Implement GELU, SiLU, LeakyReLU, ELU and Softplus as `map` formulas. Test
 outputs and gradients near branch boundaries and at extreme inputs.
+Compare the tanh approximation of GELU with PyTorch on transposed and
+sliced inputs. Check gradients on the original tensor, including zeros
+outside the slice.
 
 ### 0.5.7 — Training integration
 
 Save and restore scheduler state alongside model and optimizer state.
-Compare interrupted and uninterrupted runs across a learning-rate change.
+Reload from disk on either side of a learning-rate change and recapture
+GPU graphs. Compare the next update, group rates, optimizer buffers and
+random number stream with uninterrupted training.
+
+Test two branches that share an intermediate value. Detach one branch and
+check that the other still contributes its full gradient to the shared
+parameter. With both branches connected, check that their gradients add.
 Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
 training on CPU and GPU, including CUDA graph replay.
 

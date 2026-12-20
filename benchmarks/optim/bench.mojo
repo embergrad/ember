@@ -6,18 +6,20 @@ where MODE is eager or graph and OPTIMIZER is sgd, adam or sgd_bf16. Every
 gradient is one and the learning rate is 2^-8, so the parameters have exact
 expected values.
 
-Each case takes WARMUP updates, the first eager and the rest as CUDA graph
-replays. It then times eager steps (mode 0) or graph replays (mode 1) and
+Each case takes WARMUP updates, the first eager and the rest in the selected
+mode. It then times eager steps (mode 0) or graph replays (mode 1) and
 prints ROUNDS lines `run CASE MODE ROUND NANOSECONDS`, each for
 UPDATES updates followed by a device synchronization. It then checks every
 parameter, the Adam step counter and the bf16 master copy, and prints
-`verified CASE MODE STEPS SIZE MAX_ABS_ERROR FIRST_VALUE`.
+`verified CASE MODE STEPS SIZE MAX_ABS_ERROR FIRST_BITS`. Zero rounds runs
+one untimed batch for the cross-build check before measurements.
 
 Built with -D EMBER_SPARK=1 and Spark's collector linked, it records a Spark
 trace in SPARK_TRACE, with step 2 * CASE + MODE + 1 for each case.
 """
 
 from std.ffi import external_call
+from std.memory import bitcast
 from std.sys import argv
 from std.sys.defines import get_defined_int
 from std.time import perf_counter_ns
@@ -25,8 +27,7 @@ from std.time import perf_counter_ns
 from ember import Device, Tensor
 from ember.nn.param import Parameter, ParamRef
 from ember.optim import SGD, Adam
-from ember.optim.optimizer import Optimizer
-from ember.tensor import StepGraph, capture
+from ember.tensor import capture
 from ember.tensor._gpu import gpu_context
 
 comptime TRACE = get_defined_int["EMBER_SPARK", 0]() == 1
@@ -39,6 +40,27 @@ struct Plan(Copyable):
     var updates: Int
     var rounds: Int
     var mode: Int
+
+    @staticmethod
+    def parse() raises -> Plan:
+        var args = argv()
+        if len(args) < 7 or len(args) % 2 == 0:
+            raise Error(
+                "expected WARMUP UPDATES ROUNDS MODE CASE SIZE [CASE SIZE]..."
+            )
+        if args[4] != "eager" and args[4] != "graph":
+            raise Error("MODE must be eager or graph")
+        var plan = Plan(
+            Int(args[1]),
+            Int(args[2]),
+            Int(args[3]),
+            0 if args[4] == "eager" else 1,
+        )
+        if plan.warmup < 1 or plan.updates < 1 or plan.rounds < 0:
+            raise Error(
+                "expected positive WARMUP and UPDATES, nonnegative ROUNDS"
+            )
+        return plan^
 
 
 def spark(status: Int32) raises:
@@ -54,67 +76,63 @@ def gradient_of_one[
     return p^
 
 
-def warm_up[
-    O: Optimizer
-](mut opt: O, gpu: Device, plan: Plan) raises -> StepGraph:
-    opt.step()
+def run_steps(step: Some[def() raises], index: Int, plan: Plan) raises -> Int:
+    var gpu = Device.gpu()
+    step()
     gpu_context(gpu).synchronize()
-
-    def step() raises {mut opt}:
-        opt.step()
-
     var graph = capture(gpu, step)
+    var mode = plan.mode
     for _ in range(plan.warmup - 1):
-        graph.replay()
+        if mode == 0:
+            step()
+        else:
+            graph.replay()
     gpu_context(gpu).synchronize()
-    return graph^
-
-
-def time_mode[
-    O: Optimizer
-](
-    mut opt: O,
-    mut graph: StepGraph,
-    gpu: Device,
-    index: Int,
-    mode: Int,
-    plan: Plan,
-) raises -> Int:
     comptime if TRACE:
         spark(
-            external_call["spark_step_push", Int32](UInt64(2 * index + mode + 1))
+            external_call["spark_step_push", Int32](
+                UInt64(2 * index + mode + 1)
+            )
         )
-    for r in range(plan.rounds):
-        var start = perf_counter_ns()
+    var rounds = max(plan.rounds, 1)
+    for r in range(rounds):
+        var start = perf_counter_ns() if plan.rounds else 0
         if mode == 0:
             for _ in range(plan.updates):
-                opt.step()
+                step()
         else:
             for _ in range(plan.updates):
                 graph.replay()
         gpu_context(gpu).synchronize()
-        print("run", index, mode, r, perf_counter_ns() - start)
+        if plan.rounds:
+            print("run", index, mode, r, perf_counter_ns() - start)
     comptime if TRACE:
         spark(external_call["spark_step_pop", Int32]())
-    return plan.rounds * plan.updates
+    return plan.warmup + rounds * plan.updates
 
 
 def verify[
     dtype: DType
 ](
-    p: Parameter[dtype], n: Int, steps: Int, index: Int, mode: Int, tolerance: Float32
+    p: Parameter[dtype],
+    n: Int,
+    steps: Int,
+    index: Int,
+    mode: Int,
+    tolerance: Float32,
 ) raises:
     var want = Float32(steps) * Float32(-LR)
     # A bf16 parameter holds its float32 master value rounded to bf16.
     var rounded = want.cast[dtype]().cast[DType.float32]()
     var actual = p.value.cpu()
+    var first = actual.load(0).cast[DType.float32]()
     var err = Float32(0)
     for i in range(n):
         var value = actual.load(i).cast[DType.float32]()
-        if not (abs(value - rounded) <= tolerance):
+        if value != first or not (abs(value - rounded) <= tolerance):
             raise Error("mismatch ", index, " ", i, " ", value, " ", rounded)
         err = max(err, abs(value - want))
-    print("verified", index, mode, steps, n, err, actual.load(0))
+    print("verified", index, mode, steps, n, err, bitcast[DType.uint32](first))
 
 
 def run_sgd[dtype: DType](index: Int, n: Int, plan: Plan) raises:
@@ -123,17 +141,18 @@ def run_sgd[dtype: DType](index: Int, n: Int, plan: Plan) raises:
     var param = ParamRef[dtype](p)
     param.set_has_grad(True)
     var opt = SGD[dtype]([param.copy()], lr=LR)
-    var graph = warm_up(opt, gpu, plan)
-    var steps = plan.warmup
-    var mode = plan.mode
-    steps += time_mode(opt, graph, gpu, index, mode, plan)
+
+    def step() raises {mut opt}:
+        opt.step()
+
+    var steps = run_steps(step, index, plan)
     comptime if dtype != DType.float32:
         var master = opt.state_dict().master[0].cpu()
         var want = Float32(steps) * Float32(-LR)
         for i in range(n):
             if master.load(i).cast[DType.float32]() != want:
                 raise Error("master mismatch ", index, " ", i)
-    verify(p, n, steps, index, mode, 0)
+    verify(p, n, steps, index, plan.mode, 0)
 
 
 def first_count(steps: Int) -> Int:
@@ -153,36 +172,26 @@ def run_adam(index: Int, n: Int, plan: Plan) raises:
     var param = ParamRef[F](p)
     param.set_has_grad(True)
     var opt = Adam[F]([param.copy()], lr=LR)
-    var graph = warm_up(opt, gpu, plan)
-    var steps = plan.warmup
-    var mode = plan.mode
-    steps += time_mode(opt, graph, gpu, index, mode, plan)
+
+    def step() raises {mut opt}:
+        opt.step()
+
+    var steps = run_steps(step, index, plan)
     # A constant gradient gives the same update at every step, so only
     # the counter shows whether graph replays advance the bias correction.
     if first_count(opt.state_dict().steps) != steps:
         raise Error("bad step counter ", index)
-    verify(p, n, steps, index, mode, 1e-5)
+    verify(p, n, steps, index, plan.mode, 1e-5)
 
 
 def main() raises:
     var args = argv()
-    if len(args) < 7 or len(args) % 2 == 0:
-        raise Error(
-            "usage: bench WARMUP UPDATES ROUNDS MODE OPTIMIZER SIZE [OPTIMIZER SIZE]..."
-        )
-    var mode = String(args[4])
-    if mode != "eager" and mode != "graph":
-        raise Error("MODE must be eager or graph")
-    var plan = Plan(
-        atol(args[1]), atol(args[2]), atol(args[3]), 0 if mode == "eager" else 1
-    )
-    if plan.warmup < 1 or plan.updates < 1 or plan.rounds < 1:
-        raise Error("WARMUP, UPDATES and ROUNDS must be positive")
+    var plan = Plan.parse()
     comptime if TRACE:
         spark(external_call["spark_start", Int32]())
     for index in range((len(args) - 5) // 2):
         var name = String(args[5 + 2 * index])
-        var n = atol(args[6 + 2 * index])
+        var n = Int(args[6 + 2 * index])
         if name == "sgd":
             run_sgd[DType.float32](index, n, plan)
         elif name == "adam":

@@ -74,16 +74,44 @@ def _check(
 
 
 def _check_view(mut results: TensorTestResults, device: Device) raises:
-    """A view of no elements at the end of its storage."""
+    """Views of no elements. `narrow` keeps the parent's address for an
+    empty range instead of stepping one past the end, so these views point
+    at the first element of their parent."""
+    var tag = String(" on ", device)
     var host = T([2, 3], 5)
     var x = host.to(device)
     var tail = ops.narrow(x, 1, 3, 0)
     results.assert_shape_equal(
-        map[_double[F, ...]](tail).layout.shape, [2, 0], "empty view"
+        map[_double[F, ...]](tail).layout.shape, [2, 0], "empty view" + tag
     )
     map_[_double[F, ...]](tail)
     results.assert_close(
-        Float64(ops.sum(x).cpu().item()), 30, "the storage stays"
+        Float64(ops.sum(x).cpu().item()), 30, "the storage stays" + tag
+    )
+    # An empty view of a parent that starts two elements in.
+    var line = T([6], 0)
+    for i in range(6):
+        line.store(i, Float32(i))
+    var y = line.to(device)
+    var parent = ops.narrow(y, 0, 2, 3)
+    var child = ops.narrow(parent, 0, 3, 0)
+    var size = 4  # bytes per element
+    results.assert_close(
+        Float64(Int(parent._gpu_ptr()) - Int(y._gpu_ptr())),
+        Float64(2 * size),
+        "parent starts two elements in" + tag,
+    )
+    results.assert_close(
+        Float64(Int(child._gpu_ptr()) - Int(y._gpu_ptr())),
+        Float64(2 * size),
+        "an empty child keeps the parent's offset" + tag,
+    )
+    results.assert_shape_equal(
+        map[_double[F, ...]](child).layout.shape, [0], "empty child" + tag
+    )
+    map_[_double[F, ...]](child)
+    results.assert_close(
+        Float64(ops.sum(y).cpu().item()), 15, "the parent stays" + tag
     )
 
 

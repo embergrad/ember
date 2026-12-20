@@ -20,6 +20,40 @@ experiments separate from changes to core defaults.
   `make docs` checks bindings, generated maps, tuning profiles and benchmark
   tooling, then builds the site in strict mode.
 
+## Shared verification queue
+
+The WSL machine has one RTX 5060 Ti shared by every thread and repository.
+On it, run tests, `import ember`, `mojo run`, `make test*`, `make docs`,
+examples, smoke checks, SDK checks, traces, pilots, benchmarks and any wrapper
+that invokes them only as jobs in the queue. A build that executes code or
+tests counts as verification. Orbs and hosted CI may test on their own CPUs.
+
+`ember-queue` (source `scripts/verify_queue.py`, installed at
+`~/.local/state/ember/bin/ember-queue`) holds `flock -n -x` on
+`~/.local/state/ember/verify.lock` for each job. Timed jobs take verify
+exclusive, then `build.lock` exclusive. Never use `flock -o`, delete the lock
+files or bypass contention. Commit first: a job runs exactly `--rev` in a
+frozen snapshot per repository, revision and toolchain, with its own
+`MODULAR_CACHE_DIR`. Only the Integration owner runs the dispatcher.
+
+```bash
+ember-queue submit --by Port --title "ported 1.2 CPU native" \
+  --worktree /mnt/c/dev/mojo-torch-mojo13-port --rev HEAD --toolchain stock-1.2.0 \
+  --gpu masked -- 'cd test && uv run python run.py --filter optimizer_state'
+ember-queue status            # queue, or `status ID` for one record
+ember-queue log ID -n 80      # results in ~/.local/state/ember/results/ID/
+ember-queue build -- make wheel   # compile-only work under the shared build lock
+```
+
+Use `--gpu visible` for GPU runs, `--kind timed` for measurements,
+`--after ID` for dependencies, `--prepare CMD` to adapt a snapshot once, such
+as switching pins for another compiler arm (use a new `--toolchain` label),
+and `--link data` for untracked inputs. Commands write extra outputs to
+`$EMBER_QUEUE_RESULTS`. A job fails if it changes tracked files or leaves
+background processes. Print `ember.__file__`, `ember._ext.__file__`,
+`ember.gpu_count()`, skips and Spark IDs so the record shows them. No parallel
+test workers, parallel make targets or detached jobs.
+
 ## Verification
 
 For patch work, run focused CPU and GPU regressions. Adapt this optimizer

@@ -16,11 +16,17 @@ kernels that matrix products and convolutions do not cover are in `train.mojo`:
 | `cross_entropy` | The softmax cross-entropy and its gradient, one warp per row, labels in an `int32` tensor. |
 
 None of them reads, on the host, a value that changes from step to step. The gradient of the
-loss stays a one-element tensor on the GPU, and `scale` reads it when it runs. Adam keeps four
-Float64 values per parameter on the GPU: the step count, the two bias corrections computed from it
-and the decoupled decay factor `1 - lr * weight_decay`. `adam_count` advances those of the
-parameters with a gradient before the updates. The kernels read the group settings (learning rate, betas, epsilon, weight decay)
-from a table on the GPU, so changing them between replays needs no recapture. So a step gives the same results run eagerly
+loss stays a one-element tensor on the GPU, and `scale` reads it when it runs. Adam keeps ten
+Float64 values per parameter on the GPU: the step count, the step size `lr / (1 - beta1**step)` and
+the correctly rounded square root of `1 - beta2**step` computed from it,
+the decoupled decay factor `1 - lr * weight_decay`, and for each beta its power at the last counted
+step in double-double with the beta it was computed for. `adam_count` advances those of the
+parameters with a gradient before the updates, one double-double multiplication per beta, and
+rounds the power with Ziv's test. It recomputes a power by squaring when a beta changes or after a
+restore, and exactly in the rare cases the test cannot decide, from a Float64 table of the group settings as the
+caller gave them. `adam_update` reads betas, epsilon, weight decay, and `1 - beta1` and
+`1 - beta2` computed on the host, from a float32 table. The kernels read both
+tables on the GPU, so changing settings between replays needs no recapture. So a step gives the same results run eagerly
 or replayed from a capture, which `test/mojo/training_gpu_test.mojo` checks with SGD and Adam.
 
 With the same start, the losses on the GPU match the CPU to 1e-6 over the steps of the tests,

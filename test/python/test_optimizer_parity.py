@@ -5,7 +5,11 @@ float32) on the same seeded gradients and compares them after every step.
 New optimizers add a `Kind` and cases.
 """
 
-from dataclasses import dataclass
+import math
+import platform
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -16,12 +20,96 @@ torch = pytest.importorskip("torch")
 
 GPU = pytest.param("gpu", marks=pytest.mark.skipif(not ember.gpu_count(), reason="GPU"))
 DEVICES = ["cpu", GPU]
-# Float32 updates differ from torch by a few rounding steps (fused
-# multiply-adds, the order of the bias corrections, settings stored in
-# float32). exp_avg_sq holds squared gradients of up to about 10, where one
-# float32 step is 1e-6, hence the relative tolerance next to the absolute
-# one of the existing comparisons.
+# Float32 updates of the kinds compared approximately differ from torch by
+# a few rounding steps (fused multiply-adds, torch's float32 sqrt below).
+# exp_avg_sq holds squared gradients of up to about 10, where one float32
+# step is 1e-6, hence the relative tolerance next to the absolute one of
+# the existing comparisons.
 TOLERANCE = dict(rtol=1e-5, atol=2e-6)
+
+
+@contextmanager
+def ieee_sqrt():
+    """torch with a correctly rounded float32 Tensor.sqrt.
+
+    torch 2.15's CPU float32 sqrt is not correctly rounded: it is one
+    float32 step off in about 18% of random inputs. Ember rounds it
+    correctly, as IEEE 754 and the CUDA sqrt.rn do, and otherwise rounds
+    Adam as torch does, so the exact kinds compare bitwise with torch
+    running this sqrt.
+    """
+    original = torch.Tensor.sqrt
+    torch.Tensor.sqrt = lambda self: torch.from_numpy(np.sqrt(self.numpy()))
+    try:
+        yield
+    finally:
+        torch.Tensor.sqrt = original
+
+
+def exact_pow(beta, t):
+    """beta**t correctly rounded to Float64, ties to even, for beta in
+    [0, 1) and integer t from 1 to 2**53 - 1 (results above 2**-4000).
+
+    beta = n / 2**k with n odd. float(Fraction) divides integers, which
+    CPython rounds correctly. Large powers bound n**t from below and above
+    on p-bit mantissas, truncating down and up; once both bounds round
+    alike, so does n**t between them. They do for large enough p: odd n**t
+    beyond 54 bits is neither a Float64 nor halfway between two, so every
+    tie is computed exactly.
+    """
+    n, d = beta.as_integer_ratio()
+    if n.bit_length() * t <= 4096:
+        return float(Fraction(n**t, d**t))
+    p, shift = t.bit_length() + 64, (d.bit_length() - 1) * t
+    while True:
+        lo = hi = 1
+        e = 0
+        for bit in bin(t)[2:]:
+            lo, hi, e = lo * lo, hi * hi, 2 * e
+            if bit == "1":
+                lo, hi = lo * n, hi * n
+            s = max(hi.bit_length() - p, 0)
+            lo, hi, e = lo >> s, -(-hi >> s), e + s
+        lo, hi = (float(Fraction(x, 1 << (shift - e))) for x in (lo, hi))
+        if lo == hi:
+            return lo
+        p += 64
+
+
+class ExactBeta(float):
+    """A beta whose `**` rounds correctly, for torch.optim.Adam's bias
+    corrections `1 - beta**step` and `bias_correction2**0.5`.
+
+    Ember computes them from the correctly rounded power and square root,
+    alike on the CPU and the GPU. torch 2.15 uses glibc's pow for both,
+    which is one Float64 step off in rare cases (0.99999**75 is one step
+    low, and (1 - 5.960464399823451e-08)**0.5 one step high) and rounds some ties
+    of the power away from even. For CPU parameters torch.optim.Adam takes
+    `_single_tensor_adam`, which receives the group's betas unchanged,
+    computes `beta**step` with step a Python float and `1 - beta**step`
+    in Python, and takes `bias_correction2**0.5` of that.
+    """
+
+    def __pow__(self, exponent):
+        if exponent == 0.5:
+            return math.sqrt(self)
+        assert exponent == int(exponent) >= 1, exponent
+        return ExactBeta(exact_pow(float(self), int(exponent)))
+
+    def __rsub__(self, other):
+        return ExactBeta(other - float(self))
+
+
+def assert_same_bits(actual, desired, message):
+    actual = np.ascontiguousarray(actual, np.float32)
+    desired = np.ascontiguousarray(np.broadcast_to(desired, actual.shape), np.float32)
+    bad = np.flatnonzero(actual.view(np.uint32) != desired.view(np.uint32))
+    assert not bad.size, (
+        f"{message} at {bad[:5]} of {actual.size}: {actual.flat[bad[:5]].tolist()} "
+        f"(actual), {desired.flat[bad[:5]].tolist()} (desired)"
+    )
+
+
 SHAPES = [(65539,), (7, 5), (3,)]
 
 
@@ -49,6 +137,9 @@ class Kind:
     Where the terms cancel, an element keeps their rounding, about one
     float32 step of that magnitude, so its absolute tolerance scales with
     the largest magnitude it has had."""
+    exact: bool = False
+    """Whether parameters and buffers equal torch's bitwise, with torch
+    running a correctly rounded sqrt (`ieee_sqrt`)."""
 
 
 SGD = Kind(
@@ -64,6 +155,7 @@ ADAM = Kind(
     torch.optim.Adam,
     ("step", "exp_avg", "exp_avg_sq"),
     ADAM_SETTINGS,
+    exact=True,
 )
 ADAMW = Kind(
     ember.optim.Adam,
@@ -71,6 +163,7 @@ ADAMW = Kind(
     ("step", "exp_avg", "exp_avg_sq"),
     ADAM_SETTINGS,
     (("decoupled_weight_decay", True),),
+    exact=True,
 )
 RMSPROP = Kind(
     ember.optim.RMSprop,
@@ -125,6 +218,22 @@ class Pair:
         state = self.opt.state_dict()
         options = {**dict(self.kind.defaults), **options}
         self.params, self.opt = self.build([p.numpy() for p in self.params], **options)
+        self.opt.load_state_dict(state)
+
+    def restore(self, step, **buffers):
+        """Load a state at `step` with constant buffers on both sides.
+
+        torch gets a float64 step, exact up to 2**53 (its own is float32).
+        """
+        state = self.opt.state_dict()
+        for i, r in enumerate(self.ref):
+            self.steps[i] = step
+            state[f"step.{i}"] = np.array(step, np.int64)
+            ref = {"step": torch.tensor(float(step), dtype=torch.float64)}
+            for key, value in buffers.items():
+                state[f"{key}.{i}"] = np.full(r.shape, value, np.float32)
+                ref[key] = torch.full(r.shape, value)
+            self.torch_opt.state[r] = ref
         self.opt.load_state_dict(state)
 
     def _ember_step(self, active):
@@ -182,7 +291,13 @@ class Pair:
             self.steps[i] += self._present(i)
         if self.clip is not None:
             torch.nn.utils.clip_grad_norm_(self.ref, self.clip)
-        self.torch_opt.step()
+        if self.kind.exact:
+            for group in self.torch_opt.param_groups:
+                group["betas"] = tuple(map(ExactBeta, group["betas"]))
+            with ieee_sqrt():
+                self.torch_opt.step()
+        else:
+            self.torch_opt.step()
         if graph is None:
             self._ember_step(active)
         else:
@@ -193,9 +308,12 @@ class Pair:
         state = self.opt.state_dict()
         for i, (p, r) in enumerate(zip(self.params, self.ref)):
             expected = self.torch_opt.state[r]
-            np.testing.assert_allclose(
-                p.numpy(), r.detach().numpy(), err_msg=f"param {i}", **TOLERANCE
-            )
+            if self.kind.exact:
+                assert_same_bits(p.numpy(), r.detach().numpy(), f"param {i}")
+            else:
+                np.testing.assert_allclose(
+                    p.numpy(), r.detach().numpy(), err_msg=f"param {i}", **TOLERANCE
+                )
             assert int(state[f"step.{i}"]) == self.steps[i], f"step {i}"
             for key in self.kind.state:
                 if not self._present(i, key):
@@ -208,6 +326,9 @@ class Pair:
                 reference = expected.get(key)
                 reference = 0 if reference is None else reference.numpy()
                 reference = np.broadcast_to(reference, actual.shape)
+                if self.kind.exact:
+                    assert_same_bits(actual, reference, f"{key} {i}")
+                    continue
                 if key in self.kind.sums:
                     peak = np.maximum(self.peak.get((i, key), 1), np.abs(reference))
                     self.peak[(i, key)] = peak
@@ -280,6 +401,163 @@ def test_adamw(device):
     for _ in range(12):
         pair.step()
     assert pair.opt.param_groups[0]["decoupled_weight_decay"] is True
+
+
+ADAM_ROUNDING = {
+    # lr / (1 - 0.9**t) rounds differently from f32(lr) / (1 - 0.9**t) at
+    # most steps, and the moments settle on a constant gradient.
+    "constant": {},
+    # Weights of 0.5 and more take torch's other lerp formula.
+    "beta1_below_half": {"betas": (0.3, 0.999)},
+    # 1 - beta2 is 2**-26; float32 beta2 would be 1.
+    "beta2_near_one": {"betas": (0.9, 1 - 2**-26)},
+    # 1 - beta**t is about t * 2**-41.7 and t * 2**-44.1: one Float64 step
+    # of the power changes them by 2**-11.3 / t and 2**-8.9 / t relative,
+    # far beyond float32 rounding, so a power one step off shows at once.
+    "betas_near_one": {"betas": (1 - 0x9B3 * 2**-53, 1 - 0x1D3 * 2**-53)},
+    "coupled_decay": {"weight_decay": 0.07},
+    "decoupled_decay": {"weight_decay": 0.07, "decoupled_weight_decay": True},
+}
+ADAM_PATHS = pytest.mark.parametrize(
+    "device, replay",
+    [
+        ("cpu", False),
+        pytest.param("gpu", False, marks=GPU.marks),
+        pytest.param("gpu", True, marks=GPU.marks),
+    ],
+    ids=["cpu", "gpu", "replay"],
+)
+
+
+@pytest.mark.parametrize("case", ADAM_ROUNDING)
+@ADAM_PATHS
+def test_adam_rounds_as_torch(case, device, replay):
+    # 300 steps of the same gradient, bitwise equal to torch after each.
+    pair = Pair(
+        ADAM,
+        device,
+        [(2, {})],
+        shapes=[(4099,), (7, 5)],
+        lr=0.007,
+        **ADAM_ROUNDING[case],
+    )
+    grads = [
+        (pair.rng.standard_normal(s) * 10.0 ** pair.rng.integers(-3, 3, s)).astype(
+            np.float32
+        )
+        for s in [(4099,), (7, 5)]
+    ]
+    graph = pair.capture() if replay else None
+    for _ in range(300):
+        pair.step(graph=graph, grads=grads)
+
+
+# (betas, step, grad, lrs, parameters after the step, those of stock torch
+# if they differ). From exp_avg = grad = 1 and beta2 = 0, a parameter of 0
+# becomes exactly -f32(lr / (1 - beta1**step)), the float32 step size torch
+# passes to addcdiv. Each lr puts it on a float32 midpoint or next to one,
+# where one Float64 step of the power changes the result.
+ADAM_POWER = {
+    # glibc's 0.99999**75 is one step low and the step size a midpoint,
+    # which ties to -2**-7; the correctly rounded power rounds it up.
+    "glibc_low": (
+        (0.99999, 0.0),
+        75,
+        1.0,
+        [5.8572079077846824e-06],
+        [-0.007812500931322575],
+        None,
+    ),
+    # float32 beta1 would be 1, and 1 - beta1**19 is 19 * 2**-29 nearly.
+    "near_one": ((1 - 2**-29, 0.0), 19, 1.0, [0.001], [-28256.36328125], None),
+    # (1 - 7 * 2**-18)**3 is halfway between two Float64s; the lower is
+    # even. glibc, ties away from zero and ties up take the upper, which
+    # gives -0.007812499534338713.
+    "tie": (
+        (1 - 7 * 2**-18, 0.0),
+        3,
+        1.0,
+        [6.258320023718964e-07],
+        [-0.007812499068677425],
+        None,
+    ),
+    # Restored near the last count. The step sizes are midpoints that tie
+    # down and up: a 1 - beta1**step one Float64 step lower or higher
+    # rounds the other way.
+    "last_count": (
+        (1 - 2**-53, 0.0),
+        2**53 - 1,
+        1.0,
+        [0.004938440835608851, 0.004938441129962924],
+        [-0.007812498137354851, -0.007812499068677425],
+        None,
+    ),
+    # The first step, with beta1 = 0 and exp_avg_sq starting at 0: the
+    # square root of the second bias correction 1 - beta2. Ember's, like
+    # math.sqrt, is correctly rounded, 0x1.fffffefffffffp-1. glibc's
+    # pow(1 - beta2, 0.5), which torch takes, is one Float64 step higher,
+    # and the parameter one float32 step lower.
+    "sqrt": (
+        (0.0, 5.960464399823451e-08),
+        1,
+        0.75,
+        [1.0],
+        [-1.0],
+        [-1.0000001192092896],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", ADAM_POWER)
+@ADAM_PATHS
+def test_adam_bias_correction_power(case, device, replay):
+    betas, step, grad, lrs, expected, stock = ADAM_POWER[case]
+    pair = Pair(
+        ADAM,
+        device,
+        [(1, {"lr": lr}) for lr in lrs],
+        shapes=[(1,)] * len(lrs),
+        values=[np.zeros(1, np.float32)] * len(lrs),
+        betas=betas,
+    )
+    # With beta1 = 0 the step replaces exp_avg, with beta2 = 0 exp_avg_sq.
+    pair.restore(step - 1, exp_avg=1.0, exp_avg_sq=0.0)
+    graph = pair.capture() if replay else None
+    pair.step(graph=graph, grads=[np.full(1, grad, np.float32)] * len(lrs))
+    assert_same_bits([p.numpy()[0] for p in pair.params], expected, "parameters")
+    # The documented difference from torch with glibc's pow, from a fresh
+    # state as the cases with one start at step 1.
+    if stock is not None and platform.libc_ver()[0] == "glibc":
+        params = [torch.nn.Parameter(torch.zeros(1)) for _ in lrs]
+        opt = torch.optim.Adam(
+            [{"params": [p], "lr": lr} for p, lr in zip(params, lrs)], betas=betas
+        )
+        for p in params:
+            p.grad = torch.full((1,), grad)
+        opt.step()
+        assert_same_bits([p.item() for p in params], stock, "stock torch")
+
+
+@pytest.mark.parametrize("decoupled", [False, True])
+@pytest.mark.parametrize("device", DEVICES)
+def test_adam_against_torch_sqrt(device, decoupled):
+    # Against torch's own sqrt: the moments and step counts still match
+    # bitwise (they do not depend on the parameters without coupled
+    # decay), the parameters to within its sqrt's rounding.
+    pair = Pair(
+        replace(ADAM, exact=False), device, TWO_GROUPS, decoupled_weight_decay=decoupled
+    )
+    for _ in range(12):
+        pair.step()
+        if decoupled:
+            state = pair.opt.state_dict()
+            for i, r in enumerate(pair.ref):
+                for key in ("exp_avg", "exp_avg_sq"):
+                    assert_same_bits(
+                        state[f"{key}.{i}"],
+                        pair.torch_opt.state[r][key].numpy(),
+                        f"{key} {i}",
+                    )
 
 
 @pytest.mark.parametrize(

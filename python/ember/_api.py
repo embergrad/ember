@@ -1686,6 +1686,9 @@ def clip_grad_value_(parameters: Iterable[Parameter], clip_value: float) -> None
 
 
 _F32_MAX = float(np.finfo(np.float32).max)
+# The smallest double that rounds to float32 infinity: the midpoint between
+# the largest float32 and 2**128, which rounds to the even 2**128.
+_F32_LIMIT = 2.0**128 - 2.0**103
 
 
 def _rate(value):
@@ -1701,15 +1704,30 @@ def _adam_settings(lr, betas, eps, weight_decay, decoupled_weight_decay):
         b1, b2 = (float(b) for b in betas)
     except (TypeError, ValueError):
         raise ValueError("Adam betas must be two numbers") from None
-    if not all(0 <= b < 1 and np.float32(b) < 1 for b in (b1, b2)):
+    # As in torch, 1 - beta comes from the float, so a beta that rounds to
+    # 1 in float32 still has a weight.
+    if not all(0 <= b < 1 for b in (b1, b2)):
         raise ValueError("Adam betas must be in [0, 1)")
     eps, weight_decay = float(eps), float(weight_decay)
     if not (0 < eps <= _F32_MAX and np.float32(eps) > 0):
         raise ValueError("Adam epsilon must be finite and positive")
-    if not 0 <= weight_decay <= _F32_MAX:
+    # Whether the decay is 0 decides whether it applies, also in float32.
+    if not (
+        0 <= weight_decay <= _F32_MAX
+        and (weight_decay == 0) == (np.float32(weight_decay) == 0)
+    ):
         raise ValueError("Adam weight decay must be finite and nonnegative")
     if not isinstance(decoupled_weight_decay, (bool, np.bool_)):
         raise ValueError("decoupled_weight_decay must be a bool")
+    # The step rounds these doubles to float32. The step size
+    # lr / (1 - beta1**t) is largest at t = 1, and the decay factor
+    # 1 - lr * weight_decay is at most 1, the negative of lr * weight_decay - 1.
+    if not lr / (1 - b1) < _F32_LIMIT:
+        raise ValueError("Adam step size lr / (1 - beta1) must be finite in float32")
+    if decoupled_weight_decay and not lr * weight_decay - 1 < _F32_LIMIT:
+        raise ValueError(
+            "Adam decay factor 1 - lr * weight_decay must be finite in float32"
+        )
     return {
         "lr": lr,
         "betas": (b1, b2),
@@ -2079,11 +2097,15 @@ class _Optimizer:
         first step."""
         return ()
 
+    def _group_rate(self, index, value):
+        """A learning rate, validated with the other settings of a group."""
+        return self._check({**self._settings[index], "lr": value})["lr"]
+
     def _set(self, index, key, value):
         if key not in self._keys:
             raise KeyError(f"cannot change {key!r} of a parameter group")
         if key == "lr":
-            rate = _rate(value)
+            rate = self._group_rate(index, value)
             self._opt.set_group_lr(index, rate)
             self._settings[index]["lr"] = rate
             return
@@ -2114,6 +2136,9 @@ class _Optimizer:
     @lr.setter
     def lr(self, value: float) -> None:
         rate = _rate(value)
+        # Every group accepts the rate before any changes.
+        for i in range(len(self._settings)):
+            self._group_rate(i, rate)
         self._opt.set_lr(rate)
         for settings in self._settings:
             settings["lr"] = rate
@@ -2257,7 +2282,23 @@ class Adam(_Optimizer):
     weight_decay adds weight_decay * p to the gradient; with
     decoupled_weight_decay=True it scales p by 1 - lr * weight_decay
     instead, as torch.optim.AdamW. A group's decoupled_weight_decay can
-    change until the first step and is fixed after it.
+    change until the first step and is fixed after it. On every device the
+    update rounds as torch's does on the CPU, with 1 - beta, the bias
+    corrections and the step size computed in double from these floats,
+    except that Ember's float32 square root, beta**step and the square root
+    of the second bias correction are correctly rounded. torch's beta**step,
+    from the C library's pow, is one double step off in rare cases, and
+    torch takes that square root as pow(x, 0.5), so a float32 update can
+    differ by one float32 step in rare cases. Only a beta**step within a
+    factor of 1 + 2**-1993 of a rounding midpoint could round otherwise:
+    Ember then rounds down, one double step low, the same way on every
+    device; no such power is known.
+    torch's float32 step counter stops at 2**24 and its bias corrections
+    with it; Ember counts on, but a state loads only with step counts
+    below 2**53. Settings whose step size lr / (1 - beta1) or decoupled factor
+    1 - lr * weight_decay would not be finite in float32 raise ValueError
+    when given; torch raises at the step instead, and for any step size
+    above the largest float32, which Ember accepts when it rounds to it.
     """
 
     _kind = 1
@@ -2304,10 +2345,9 @@ class Adam(_Optimizer):
 
     @staticmethod
     def _create(native, sizes, rows):
-        opt = _ext.adam(native, rows[0])
-        if len(sizes) > 1:
-            opt.set_groups(sizes, rows)
-        return opt
+        # The Python floats go to the native optimizer, which computes
+        # 1 - beta, the bias corrections and the step size from them.
+        return _ext.adam(native, sizes, rows)
 
     def _restore(self, settings, steps, buffers):
         rows = [self._row(h) for h in settings]

@@ -52,14 +52,13 @@ from ember.ops import (
 import ember.nn.utils as nn_utils
 from ember.optim import (
     Adam,
-    AdamGroup,
     OptimizerState,
     RMSprop,
     RMSpropGroup,
     SGD,
     SGDGroup,
 )
-from ember.optim.state import _RMS_KEEP, _SGD_KEEP
+from ember.optim.state import _RMS_KEEP, _SGD_KEEP, _adam_row
 
 comptime F32 = DType.float32
 comptime BF16 = DType.bfloat16
@@ -179,7 +178,6 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.snapshot]("snapshot")
             .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
-            .def_method[PyAdam.set_groups]("set_groups")
             .def_method[PyAdam.set_group_lr]("set_group_lr")
             .def_method[PyAdam.set_group]("set_group")
             .def_method[PyAdam.step]("step")
@@ -2288,16 +2286,15 @@ def _clip_value(
     return PythonObject(None)
 
 
-def _adam_group(row: PythonObject) raises -> AdamGroup[F32]:
-    """A group from (lr, beta1, beta2, eps, weight_decay, decoupled)."""
-    return AdamGroup[F32](
-        lr=Float32(Float64(py=row[0])),
-        beta1=Float32(Float64(py=row[1])),
-        beta2=Float32(Float64(py=row[2])),
-        eps=Float32(Float64(py=row[3])),
-        weight_decay=Float32(Float64(py=row[4])),
-        decoupled_weight_decay=Bool(py=row[5]),
-    )
+def _adam_rows(
+    rows: PythonObject, mut exact: List[Float64], mut flags: List[Bool]
+) raises:
+    """Append the Python floats of (lr, beta1, beta2, eps, weight_decay,
+    decoupled) rows, from which Adam computes its scalars as torch does."""
+    for row in rows:
+        for c in range(5):
+            exact.append(Float64(py=row[c]))
+        flags.append(Bool(py=row[5]))
 
 
 def _sgd_rows(
@@ -2341,13 +2338,6 @@ def _rmsprop_rows(
         values_row[_RMS_KEEP] = Float32(1 - alpha)
         values.extend(values_row^)
         flags.append(group.centered)
-
-
-def _adam_groups(rows: PythonObject) raises -> List[AdamGroup[F32]]:
-    var out = List[AdamGroup[F32]]()
-    for row in rows:
-        out.append(_adam_group(row))
-    return out^
 
 
 def _snapshot(state: OptimizerState[F32]) raises -> PythonObject:
@@ -2466,16 +2456,15 @@ struct PyAdam(Movable, Writable):
         steps: PythonObject,
         moments: PythonObject,
     ) raises -> PythonObject:
-        """Rows as in `set_groups`; moments as `snapshot` returns them."""
+        """Rows as in `adam`; moments as `snapshot` returns them."""
         ref opt = py_self.downcast_value_ptr[Self]()[].opt
         var state = OptimizerState[F32](
             opt.params, kind=OptimizerState[F32].ADAM
         )
         state.group_sizes = _ints(sizes)
-        for row in rows:
-            var group = _adam_group(row)
-            state.settings.extend(group._row())
-            state.flags.append(group.decoupled_weight_decay)
+        _adam_rows(rows, state.exact, state.flags)
+        for g in range(len(state.flags)):
+            state.settings.extend(_adam_row[F32](state.exact, 5 * g))
         state.steps = _ints(steps)
         for i in range(len(opt.params)):
             state.set_buffer("exp_avg", i, from_numpy[F32](moments[2 * i]))
@@ -2493,25 +2482,20 @@ struct PyAdam(Movable, Writable):
 
     @staticmethod
     def set_lr(py_self: PythonObject, lr: PythonObject) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_lr(Float32(Float64(py=lr)))
-        return PythonObject(None)
-
-    @staticmethod
-    def set_groups(
-        py_self: PythonObject, sizes: PythonObject, rows: PythonObject
-    ) raises -> PythonObject:
-        """Rows of (lr, beta1, beta2, eps, weight_decay, decoupled)."""
-        py_self.downcast_value_ptr[Self]()[].opt.set_groups(
-            _ints(sizes), _adam_groups(rows)
-        )
+        ref opt = py_self.downcast_value_ptr[Self]()[].opt
+        for i in range(opt._groups.groups()):
+            opt._set_group_lr_exact(i, Float64(py=lr))
         return PythonObject(None)
 
     @staticmethod
     def set_group(
         py_self: PythonObject, index: PythonObject, row: PythonObject
     ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_group(
-            Int(py=index), _adam_group(row)
+        var exact = List[Float64]()
+        var flags = List[Bool]()
+        _adam_rows(Python.list(row), exact, flags)
+        py_self.downcast_value_ptr[Self]()[].opt._set_group_exact(
+            Int(py=index), exact, flags[0]
         )
         return PythonObject(None)
 
@@ -2519,8 +2503,8 @@ struct PyAdam(Movable, Writable):
     def set_group_lr(
         py_self: PythonObject, index: PythonObject, rate: PythonObject
     ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_group_lr(
-            Int(py=index), Float32(Float64(py=rate))
+        py_self.downcast_value_ptr[Self]()[].opt._set_group_lr_exact(
+            Int(py=index), Float64(py=rate)
         )
         return PythonObject(None)
 
@@ -2637,20 +2621,19 @@ def sgd(
     )
 
 
-def adam(params: PythonObject, settings: PythonObject) raises -> PythonObject:
-    """Adam over a list of Parameter objects; `settings` is (lr, beta1,
-    beta2, eps, weight_decay, decoupled_weight_decay)."""
-    var group = _adam_group(settings)
+def adam(
+    params: PythonObject, sizes: PythonObject, rows: PythonObject
+) raises -> PythonObject:
+    """Adam over a list of Parameter objects in consecutive groups of
+    `sizes`, with rows of (lr, beta1, beta2, eps, weight_decay,
+    decoupled_weight_decay)."""
+    var exact = List[Float64]()
+    var flags = List[Bool]()
+    _adam_rows(rows, exact, flags)
     return PythonObject(
         alloc=PyAdam(
-            Adam[F32](
-                _param_list(params),
-                lr=group.lr,
-                beta1=group.beta1,
-                beta2=group.beta2,
-                eps=group.eps,
-                weight_decay=group.weight_decay,
-                decoupled_weight_decay=group.decoupled_weight_decay,
+            Adam[F32]._from_exact(
+                _param_list(params), _ints(sizes), exact, flags
             )
         )
     )

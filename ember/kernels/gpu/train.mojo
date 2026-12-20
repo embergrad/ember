@@ -21,7 +21,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.warp import shuffle_xor
 
 from ember.kernels.gpu.elementwise import GpuPointer, _aligned
-from ember.kernels.cpu.optim import _mul_rn
+from ember.kernels.cpu.optim import _mul_rn, _running_correction
 
 comptime _BLOCK = 256
 """Threads per block."""
@@ -515,10 +515,11 @@ comptime ADAM_COUNT_CHUNK = 1024
 """Parameters per launch of `adam_count`: the bits of its mask."""
 comptime ADAM_COUNT_BOUNDS = 16
 """Group starts within one chunk that `adam_count` takes by value."""
-comptime ADAM_COUNT_COLUMNS = 4
-"""Float64 values per parameter in the output of `adam_count`: the step
-count, the step size, the square root of the second bias correction and
-the decoupled decay factor."""
+comptime ADAM_COUNT_COLUMNS = 10
+"""Float64 values per parameter that `adam_count` keeps: the step count,
+the step size, the square root of the second bias correction and the
+decoupled decay factor, then for beta1 and for beta2 the power of the
+last counted step in double-double and the beta it is for."""
 
 
 def _adam_count_kernel[
@@ -561,10 +562,15 @@ def _adam_count_kernel[
     var row = slot * Int(columns)
     var out = ADAM_COUNT_COLUMNS * i
     var second = Int(global_idx.x) % 2
-    # Issue the settings loads before the lanes wait for the shared count.
+    # Issue the settings and power loads before the lanes wait for the
+    # shared count. Each lane keeps the power of its beta.
     var lr = Float64(settings.unsafe_load(row))
     var beta = Float64(settings.unsafe_load(row + 1 + second))
     var decay = Float64(settings.unsafe_load(row + 4))
+    var power = out + 4 + 3 * second
+    var hi = counts.unsafe_load(power)
+    var lo = counts.unsafe_load(power + 1)
+    var base = counts.unsafe_load(power + 2)
     # Only the even lane reads and writes the counter. Share its new value
     # with the odd lane before either computes the bias correction.
     var t = Float64(0)
@@ -573,13 +579,16 @@ def _adam_count_kernel[
     var other = shuffle_xor(t, UInt32(1))
     if second:
         t = other
-    var correction = 1 - beta**t
+    var correction = _running_correction(beta, t, hi, lo, base)
+    counts.unsafe_store(power, hi)
+    counts.unsafe_store(power + 1, lo)
+    counts.unsafe_store(power + 2, base)
     if second:
-        counts.unsafe_store(out + 2, sqrt(correction))
+        counts.unsafe_store(out + 2, _sqrt_rn(correction))
     else:
         counts.unsafe_store(out, t)
         counts.unsafe_store(out + 1, lr / correction)
-        counts.unsafe_store(out + 3, 1 - lr * decay)
+        counts.unsafe_store(out + 3, 1 - _mul_rn(lr, decay))
 
 
 def adam_count[
@@ -604,12 +613,17 @@ def adam_count[
     `counts[i, 1] = lr / (1 - beta1**t)` and
     `counts[i, 2] = sqrt(1 - beta2**t)`, and its decoupled decay factor
     `counts[i, 3] = 1 - lr * weight_decay`, in Float64, with the settings
-    of its group when the kernel runs. The mask is a kernel argument, so a
-    captured step counts the parameters that had a gradient when it was
-    recorded.
+    of its group when the kernel runs. As in torch, which computes them
+    in Python, the product `lr * weight_decay` is rounded before the
+    subtraction, and so is `beta**t`, correctly. Each lane advances its
+    beta's power by one double-double multiplication and rounds it with
+    Ziv's test (`ember.kernels.cpu.optim._running_correction`), which
+    gives the CPU's bits. The mask is a kernel argument, so a captured
+    step counts the parameters that had a gradient when it was recorded.
 
     Parameters:
-        sdtype: The element type of the settings.
+        sdtype: The element type of the settings: Float64, the settings as
+            the caller gave them (`_Groups.exact_buffers`).
 
     Args:
         ctx: The context of the GPU that holds the memory.
@@ -676,26 +690,32 @@ def _adam_kernel[
     var i = Int(global_idx.x)
     if i >= Int(size):
         return
-    var beta1 = settings.unsafe_load(1)
     var beta2 = settings.unsafe_load(2)
     var eps = settings.unsafe_load(3)
     var decay = settings.unsafe_load(4)
-    var step_size = Scalar[sdtype](state.unsafe_load(1))
+    var keep1 = settings.unsafe_load(5)
+    var keep2 = settings.unsafe_load(6)
+    var neg_step = -Scalar[sdtype](state.unsafe_load(1))
     var correction2_sqrt = Scalar[sdtype](state.unsafe_load(2))
     var g = grad.unsafe_load(i).cast[sdtype]()
     var w = master.unsafe_load(i)
     if decay != 0:
         comptime if decoupled:
-            w = w * Scalar[sdtype](state.unsafe_load(3))
+            w = _mul_rn(w, Scalar[sdtype](state.unsafe_load(3)))
         else:
             g = w.fma(decay, g)
+    # Rounded as the CPU loop rounds, with a correctly rounded square root.
     var m_old = m.unsafe_load(i)
-    var m_new = (g - m_old).fma(1 - beta1, m_old)
-    var v_new = (g * g).fma(1 - beta2, v.unsafe_load(i) * beta2)
-    var denom = sqrt(v_new) / correction2_sqrt + eps
+    var m_new: Scalar[sdtype]
+    if abs(keep1) < 0.5:
+        m_new = (g - m_old).fma(keep1, m_old)
+    else:
+        m_new = (g - m_old).fma(keep1 - 1, g)
+    var v_new = _mul_rn(keep2, g).fma(g, _mul_rn(v.unsafe_load(i), beta2))
+    var denom = _sqrt_rn(v_new) / correction2_sqrt + eps
     m.unsafe_store(i, m_new)
     v.unsafe_store(i, v_new)
-    w = w - step_size * (m_new / denom)
+    w = w + _mul_rn(neg_step, m_new) / denom
     master.unsafe_store(i, w)
     comptime if dtype != sdtype:
         param.unsafe_store(i, w.cast[dtype]())
@@ -718,11 +738,13 @@ def adam_update[
     (`ember.kernels.cpu.optim.adam_update`) and the bias corrections that
     `adam_count` left in `state`.
 
-    The kernel reads the group's settings when it runs: beta1, beta2, eps
-    and weight_decay at offsets 1 to 4 of `settings`. Decoupled decay
-    scales the parameter by the factor `1 - lr * weight_decay` that
+    The kernel reads the group's settings when it runs: beta2, eps and
+    weight_decay at offsets 2 to 4 of `settings`, and 1 - beta1 and
+    1 - beta2, which the host computes, at offsets 5 and 6. Decoupled
+    decay scales the parameter by the factor `1 - lr * weight_decay` that
     `adam_count` computed in Float64. A weight decay of 0 skips the decay,
-    as in torch.
+    as in torch. Each product and sum is rounded as torch rounds it on the
+    CPU, with a correctly rounded square root.
 
     The moments and the update are in `sdtype`. If it differs from
     `dtype` (a 16-bit parameter), `master` is the parameter's wider copy:

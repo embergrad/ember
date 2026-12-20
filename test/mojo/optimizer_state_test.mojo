@@ -25,7 +25,12 @@ from ember.optim import (
     SGDGroup,
 )
 from ember.optim.state import (
+    _ADAM_KEEP1,
+    _ADAM_KEEP2,
     _ALPHA,
+    _BETA2,
+    _LR,
+    _WEIGHT_DECAY,
     _RMS_KEEP,
     _SGD_KEEP,
     _dampening_range,
@@ -35,6 +40,14 @@ from ember.optim.state import (
     _next_up32,
     _next_up64,
 )
+from ember.kernels.cpu.optim import (
+    _bias_correction,
+    _pow_bounds,
+    _pow_odd_exact,
+    _pow_rn,
+    _pow_slow,
+)
+import ember.kernels.gpu.train as gpu_train
 from ember.tensor import Device, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
@@ -433,7 +446,8 @@ def _adam_settings[
     var state = opt.state_dict()
     assert_equal(state.steps[0], 4)
     assert_equal(state.steps[1], 3)
-    assert_equal(len(state.settings), 10)
+    assert_equal(len(state.settings), 14)
+    assert_equal(len(state.exact), 10)
     assert_false(state.flags[0])
     assert_true(state.flags[1])
     var tag = String(dtype) + " " + String(dp) + "/" + String(dq)
@@ -482,7 +496,7 @@ def _adam_settings[
     with assert_raises():
         fresh.load_state_dict(bad)
     bad.steps[1] = 3
-    bad.settings[9] = -1
+    bad.settings[7 + _WEIGHT_DECAY] = -1
     with assert_raises():
         fresh.load_state_dict(bad)
     assert_false(fresh.group(1).decoupled_weight_decay)
@@ -551,7 +565,9 @@ def _adam_count_rows(group_size: Int) raises:
                 )
             for j in range(4):
                 assert_equal(
-                    bitcast[DType.uint64](rows.load(4 * i + j)),
+                    bitcast[DType.uint64](
+                        rows.load(gpu_train.ADAM_COUNT_COLUMNS * i + j)
+                    ),
                     bitcast[DType.uint64](expected[j]),
                 )
 
@@ -571,6 +587,439 @@ def _sgd_ref(mut x: List[Float64], g_in: Float64, group: SGDGroup) raises:
             x[1] = m * x[1] + (1 - Float64(group.dampening)) * d
         d = d + m * x[1] if group.nesterov else x[1]
     x[0] -= Float64(group.lr) * d
+
+
+def _adam_exact[dtype: DType](device: Device) raises:
+    """Adam computes 1 - beta, the bias corrections and the step size from
+    its Float64 settings, which a state keeps: beta2 = 1 - 2^-26 is 1 in
+    float32 but keeps the weight 2^-26. A Float64 row that disagrees with
+    its columns is rejected and changes nothing."""
+    comptime S = Adam[dtype].state_dtype
+    var p = Parameter[dtype](Tensor[dtype].zeros([5], device))
+    p.value.fill(1)
+    p.grad.fill(1)
+    ParamRef(p).set_has_grad(True)
+    var tiny = _p64(-26)
+    # lr, beta1, beta2, eps and weight_decay.
+    var exact: List[Float64] = [0.25, 0.5, 1 - tiny, _p64(-40), 0]
+    var opt = Adam[dtype]._from_exact([ParamRef(p)], [1], exact, [False])
+    assert_equal(opt.group(0).beta2, Scalar[S](1))
+    opt.step()
+    # exp_avg = 1 - 0.5 * 1 (torch's lerp at weight 0.5), exp_avg_sq =
+    # 2^-26 and its bias correction 2^-26, so p moves by
+    # 0.25 / (1 - 0.5) * 0.5 / (1 + 2^-40), which is 0.25 in float32.
+    var state = opt.state_dict()
+    assert_equal(state.buffer("exp_avg", 0).load(0), Scalar[S](0.5))
+    assert_equal(state.buffer("exp_avg_sq", 0).load(0), Scalar[S](_p32(-26)))
+    assert_equal(p.value.cpu().load(0), Scalar[dtype](0.75))
+    assert_equal(state.exact[_BETA2], 1 - tiny)
+    assert_equal(state.settings[_ADAM_KEEP1], Scalar[S](0.5))
+    assert_equal(state.settings[_ADAM_KEEP2], Scalar[S](_p32(-26)))
+    # A direct write to lr reaches the state's Float64 row too.
+    opt.lr = 0.125
+    assert_equal(opt.state_dict().exact[_LR], 0.125)
+    opt.lr = 0.25
+    var q = Parameter[dtype](p.value.clone())
+    q.grad.fill(1)
+    ParamRef(q).set_has_grad(True)
+    var fresh = Adam[dtype]([ParamRef(q)])
+    var bad = opt.state_dict()
+    bad.exact[_LR] = 0.3
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    # 1 - beta2 rounded after beta2.
+    bad = opt.state_dict()
+    bad.settings[_ADAM_KEEP2] = 0
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.exact[_BETA2] = 1
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    # A weight decay that is 0 in float32 only.
+    bad = opt.state_dict()
+    bad.exact[_WEIGHT_DECAY] = _p64(-160)
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    bad = opt.state_dict()
+    bad.exact = List[Float64]()
+    with assert_raises():
+        fresh.load_state_dict(bad)
+    with assert_raises():
+        fresh.set_group(0, AdamGroup[S](beta2=1))
+    assert_equal(fresh.group(0).beta2, Scalar[S](0.999))
+    fresh.load_state_dict(state)
+    assert_equal(fresh.state_dict().exact[_BETA2], 1 - tiny)
+    for _ in range(3):
+        opt.step()
+        fresh.step()
+    var a = opt.state_dict()
+    var b = fresh.state_dict()
+    assert_equal(b.steps[0], 4)
+    for i in range(5):
+        assert_equal(q.value.cpu().load(i), p.value.cpu().load(i))
+        for ref name in ["exp_avg", "exp_avg_sq"]:
+            assert_equal(b.buffer(name, 0).load(i), a.buffer(name, 0).load(i))
+
+
+def _adam_devices() raises:
+    """The CPU loop and the GPU kernels give the same bits for 300 steps,
+    with betas close to 1, beta1 below 0.5 and both kinds of decay: both
+    round as torch does, with a correctly rounded square root, and the
+    GPU's double-double powers agree with the C library's here."""
+    comptime n = 37
+    var gpu = Device.gpu()
+    var host = Tensor[F32].zeros([n], Device.cpu())
+    for i in range(n):
+        host.store(i, Float32((i * 37) % 29) / 7 - 2)
+    var params = List[Parameter[F32]]()
+    for d in [Device.cpu(), gpu]:
+        for _ in range(2):
+            params.append(Parameter[F32](host.clone().to(d)))
+    # lr, beta1, beta2, eps and weight_decay of two groups.
+    var exact: List[Float64] = [1e-3, 0.3, 1 - _p64(-26), 1e-8, 0.05]
+    exact.extend([0.0123, 0.9, 0.999, 1e-6, 0.1])
+    var flags: List[Bool] = [False, True]
+    var cpu = Adam[F32]._from_exact(
+        [ParamRef(params[0]), ParamRef(params[1])], [1, 1], exact, flags
+    )
+    var dev = Adam[F32]._from_exact(
+        [ParamRef(params[2]), ParamRef(params[3])], [1, 1], exact, flags
+    )
+    for ref p in params:
+        ParamRef(p).set_has_grad(True)
+    for step in range(300):
+        var g = Float32((step * 13) % 11) / 4 - 1.25
+        for ref p in params:
+            p.grad.fill(g)
+        cpu.step()
+        dev.step()
+        if step % 25 != 24:
+            continue
+        var a = cpu.state_dict()
+        var b = dev.state_dict()
+        for k in range(2):
+            var x = params[k].value.cpu()
+            var y = params[k + 2].value.cpu()
+            for i in range(n):
+                assert_equal(y.load(i), x.load(i))
+                for ref name in ["exp_avg", "exp_avg_sq"]:
+                    assert_equal(
+                        b.buffer(name, k).load(i), a.buffer(name, k).load(i)
+                    )
+
+
+def _adam_powers() raises:
+    """beta**t correctly rounded, ties to even, against exact values from
+    Python's fractions, by both paths, and the bias correction rounded
+    after it."""
+    # beta, t and beta**t, as bits.
+    var betas: List[UInt64] = [
+        0x3FEFFFFFFC000000,  # 1 - 2**-27: a tie, to the even 1 - 2**-26
+        0x3FEFFFFFF4000000,  # a tie
+        0x3FEFFFF800000000,  # (2**18 - 1) / 2**18: a tie, rounded up
+        0x3FEFFFEB074A771D,  # 0.99999: glibc's pow is one step lower
+        0x3FEFFFFFFF000000,  # 1 - 2**-29
+        0x3FECCCCCCCCCCCCD,  # 0.9
+        0x3FEFF7CED916872B,  # 0.999
+        0x3FEFF7CED916872B,
+        0x3FEFFFFFFFFFFFFF,  # 1 - 2**-53 at the largest count
+        0x3FEFFFFDE7210BE9,  # 0.999999, underflows to 0
+        0x3FE0000000000000,  # 0.5: the smallest subnormal
+        0x3FE0000000000000,  # a tie between 0 and 2**-1074
+        0x3FE8000000000000,  # 0.75: a subnormal
+        0x3FEFFFFFFFFFE000,  # 1 - 2**-40
+        0x0000000000000000,
+    ]
+    var steps: List[UInt64] = [
+        2,
+        2,
+        3,
+        75,
+        19,
+        2,
+        1000,
+        1000000,
+        9007199254740991,
+        9007199254740991,
+        1074,
+        1075,
+        2580,
+        123456789,
+        5,
+    ]
+    var powers: List[UInt64] = [
+        0x3FEFFFFFF8000000,
+        0x3FEFFFFFE8000004,
+        0x3FEFFFE800060000,
+        0x3FEFF9DBB7C2ED5B,
+        0x3FEFFFFFED000005,
+        0x3FE9EB851EB851EC,
+        0x3FD788526411ED72,
+        0x0000000000000000,
+        0x3FD78B56362CEF38,
+        0x0000000000000000,
+        0x0000000000000001,
+        0x0000000000000000,
+        0x0000000000000009,
+        0x3FEFFF1489BFB9DC,
+        0x0000000000000000,
+    ]
+    for k in range(len(betas)):
+        var beta = bitcast[DType.float64](betas[k])
+        var power = bitcast[DType.float64](powers[k])
+        assert_equal(bitcast[DType.uint64](_pow_rn(beta, steps[k])), powers[k])
+        assert_equal(
+            bitcast[DType.uint64](_pow_slow(beta, steps[k])), powers[k]
+        )
+        assert_equal(_bias_correction(beta, steps[k]), 1 - power)
+
+
+def _u64(x: Float64) -> UInt64:
+    return bitcast[DType.uint64](x)
+
+
+def _adam_power_refinement() raises:
+    """`_pow_slow` refines its bounds until they round alike, rounds the
+    powers whose odd part fits in 64 bits exactly, and otherwise makes a
+    final choice at its ceiling: the lower bound's rounding. Exact values
+    from Python's integers (`exact_pow.py`)."""
+    # beta, t and beta**t as bits, whose 64-bit bounds round apart: from
+    # the corpus of exact powers, with t from 7 to 2**53 - 1.
+    var shallow: List[UInt64] = [
+        0x3FE999999999999A,
+        858,
+        0x2EAB952F57E79054,
+        0x3FD6851F261E7110,
+        665,
+        0x014E971D9C50E94F,
+        0x3FEFFFFFFFFFFFFE,
+        9007199254112383,
+        0x3FC152AAA3C9E452,
+        0x3FEFFFFFFF000000,
+        203952820,
+        0x3FE5E2CC9AFA8D76,
+        0x3FEFFFFFFFFEFFFF,
+        1179579705912,
+        0x3F288D5948D56E25,
+        0x3FEFFFDF5A6FAC1B,
+        2524,
+        0x3FEEC45CD9FC4C8C,
+        0x3FEF7FF89F986A51,
+        738,
+        0x3EE2BFDE3DA6902D,
+        0x3FE0000002400000,
+        194,
+        0x33D00001B4801723,
+        0x3FEFFFFFFF7FF7AE,
+        15247,
+        0x3FEFFFE2369E50F9,
+        0x3FEFFFFFFFFE0000,
+        257758197887,
+        0x3F980FA4246F1DF3,
+        0x3FEFFFFFFFFFFFBB,
+        16782860133,
+        0x3FEFFEF265395D3F,
+        0x3FEFFFFFFFFFFFCF,
+        9007199253729174,
+        0x3B83CE9B9FBBCF9D,
+        0x3FEFFFFFFEE6C27D,
+        41088,
+        0x3FEFFF4FAED52144,
+        0x3FEFFFFFFFFFFFF8,
+        9007199253961647,
+        0x3F35FC21045183D2,
+        0x3FEFFFEB074A771D,
+        70277247,
+        0x00914026317B48EA,
+        0x3FD3333333333333,
+        421,
+        0x123AAD1FCB523C00,
+        0x3FEFFFFFFFEFFFF1,
+        725696440277,
+        0x385157A459729E71,
+        0x3FEFFFFFFF000000,
+        384249574058,
+        0x000002B36D1451F3,
+        0x3FEC78D1A7716602,
+        969,
+        0x35B9E17280E73F15,
+        0x3FEFFFFFFFFFE1C3,
+        1297838821759,
+        0x3FD4FA73713D6BA7,
+        0x3FEFFFFFFFF80000,
+        6302785100,
+        0x3FE62C3B79F30BE4,
+        0x3FEFFFEFB068DA39,
+        236801,
+        0x3FC44AF9471CDD5D,
+        0x3FE80000000001A5,
+        81,
+        0x3DD4D98D5CEA8857,
+        0x3FEFFFFFEFFFEF63,
+        22619339007,
+        0x0325DF97C643E9D4,
+    ]
+    # Whose 128-bit bounds round apart too: three of 2 * 10**7 random
+    # pairs with beta within 2**-52 of 1 and t above 2**52.
+    var deep: List[UInt64] = [
+        0x3FEFFFFFFFFFFFFF,
+        6273437383775831,
+        0x3FDFE4A63F1848AC,
+        0x3FEFFFFFFFFFFFFF,
+        6840393752346769,
+        0x3FDDF29143D31899,
+        0x3FEFFFFFFFFFFFFE,
+        6570110928099656,
+        0x3FCDC29DBB3F3F7C,
+    ]
+    var cases = 0
+    for k in range(0, len(shallow) + len(deep), 3):
+        var deeper = k >= len(shallow)
+        var j = k - len(shallow) if deeper else k
+        var beta = bitcast[DType.float64](deep[j] if deeper else shallow[j])
+        var t = deep[j + 1] if deeper else shallow[j + 1]
+        var want = deep[j + 2] if deeper else shallow[j + 2]
+        var b64 = _pow_bounds(beta, t, 2)
+        assert_true(b64[0] != b64[1])
+        assert_false(_pow_odd_exact(beta, t)[0])
+        assert_equal(_u64(_pow_slow[64](beta, t)), want)
+        # A ceiling of 96 bits: the bits double from 64 but stop at 96.
+        var b96 = _pow_bounds(beta, t, 3)
+        assert_equal(
+            _u64(_pow_slow[64, 96](beta, t)),
+            want if b96[0] == b96[1] else _u64(b96[0]),
+        )
+        assert_equal(_u64(_pow_slow[128](beta, t)), want)
+        assert_equal(_u64(_pow_slow(beta, t)), want)
+        assert_equal(_u64(_pow_rn(beta, t)), want)
+        # At a 64-bit ceiling the result is the lower bound's rounding, at
+        # most the correct one.
+        var final = _u64(_pow_slow[64, 64](beta, t))
+        assert_equal(final, _u64(b64[0]))
+        assert_true(final <= want)
+        if deeper:
+            var b128 = _pow_bounds(beta, t, 4)
+            assert_true(b128[0] != b128[1])
+            # 128-bit bounds are within a factor 1 + 2**-73 of beta**t, so
+            # their lower one rounds to it or one step below.
+            final = _u64(_pow_slow[64, 128](beta, t))
+            assert_equal(final, _u64(b128[0]))
+            assert_true(final == want or final + 1 == want)
+        cases += 1
+    assert_equal(cases, 27)
+    # Ties are rounded exactly, to even, whatever the ceiling.
+    var ties: List[UInt64] = [
+        0x3FDA200000000000,
+        7,
+        0x3F5EF142265B6958,  # rounded down
+        0x3FCF800000000000,
+        9,
+        0x3ECBC56F81A6E120,  # rounded up
+        0x3FD74C291C000000,
+        2,
+        0x3FC0F6305BB9CFD8,  # rounded down
+        0x3FDFFFF800000000,
+        3,
+        0x3FBFFFE800060000,  # rounded up
+        0x3FDDF1D784000000,
+        2,
+        0x3FCC057A5B1FB7E0,  # rounded down
+        0x3FEFFFFFFC000000,
+        2,
+        0x3FEFFFFFF8000000,  # 1 - 2**-27
+        0x331CA80000000000,
+        5,
+        0x000126DC553AB582,  # subnormal, down
+        0x3D58000000000000,
+        25,
+        0x00000062A32B1552,  # subnormal, up
+        0x3326AC0000000000,
+        5,
+        0x000B6CDFE0E6579E,  # subnormal, up
+        0x3FE0000000000000,
+        1075,
+        0x0000000000000000,  # 2**-1075, to 0
+    ]
+    for k in range(0, len(ties), 3):
+        var beta = bitcast[DType.float64](ties[k])
+        var t = ties[k + 1]
+        var exact = _pow_odd_exact(beta, t)
+        assert_true(exact[0])
+        assert_equal(_u64(exact[1]), ties[k + 2])
+        assert_equal(_u64(_pow_slow[64, 64](beta, t)), ties[k + 2])
+        assert_equal(_u64(_pow_rn(beta, t)), ties[k + 2])
+
+
+def _adam_power_devices() raises:
+    """The GPU's running powers give the CPU's corrections, step after
+    step: from restored counts up to 2**53 - 1 with betas close to 1,
+    with a beta changed between steps, and at step 75 with beta1 = 0.99999,
+    where the step size rounds to float32 apart with glibc's `pow`."""
+    comptime n = 3
+    var exact: List[Float64] = [5.8572079077846824e-06, 0.99999, 0, 1e-8, 0]
+    exact.extend([1e-3, 1 - _p64(-29), 1 - _p64(-53), 1e-8, 0])
+    exact.extend([2e-3, 0.999999, 1 - _p64(-26), 1e-8, 0])
+    var starts: List[Int] = [74, 18, 2**53 - 41]
+    var params = List[Parameter[F32]]()
+    for d in [Device.cpu(), Device.gpu()]:
+        for _ in range(3):
+            params.append(Parameter[F32](Tensor[F32].zeros([n], d)))
+    var opts = List[Adam[F32]]()
+    for first in [0, 3]:
+        var refs = List[ParamRef[F32]]()
+        for k in range(first, first + 3):
+            refs.append(ParamRef(params[k]))
+        var opt = Adam[F32]._from_exact(
+            refs^, [1, 1, 1], exact, [False, False, False]
+        )
+        var state = opt.state_dict()
+        var ones = Tensor[F32].zeros([n], Device.cpu())
+        ones.fill(1)
+        for i in range(3):
+            state.steps[i] = starts[i]
+        state.set_buffer("exp_avg", 0, ones^)
+        opt.load_state_dict(state)
+        opts.append(opt^)
+    for step in range(40):
+        if step == 20:
+            # A changed beta1 restarts the GPU's power of group 1.
+            var row: List[Float64] = [1e-3, 0.9999, 1 - _p64(-53), 1e-8, 0]
+            for o in range(2):
+                opts[o]._set_group_exact(1, row, False)
+        for k in range(6):
+            params[k].grad.fill(1 if k % 3 == 0 else Float32(1 + step % 5) / 4)
+            ParamRef(params[k]).set_has_grad(True)
+        for o in range(2):
+            opts[o].step()
+        if step == 0:
+            # m = 1, v = 1 and no decay: the parameter is minus the step
+            # size, lr / (1 - 0.99999**75) rounded to float32.
+            for k in [0, 3]:
+                assert_equal(
+                    params[k].value.cpu().load(0), -(_p32(-7) + _p32(-30))
+                )
+        var a = opts[0].state_dict()
+        var b = opts[1].state_dict()
+        var rows = opts[1]._counts[0].cpu()
+        comptime C = gpu_train.ADAM_COUNT_COLUMNS
+        for i in range(3):
+            var x = params[i].value.cpu()
+            var y = params[i + 3].value.cpu()
+            assert_equal(b.steps[i], a.steps[i])
+            for j in range(n):
+                assert_equal(y.load(j), x.load(j))
+                for ref name in ["exp_avg", "exp_avg_sq"]:
+                    assert_equal(
+                        b.buffer(name, i).load(j), a.buffer(name, i).load(j)
+                    )
+            var t = UInt64(a.steps[i])
+            var lr = a.exact[5 * i]
+            var beta1 = a.exact[5 * i + 1]
+            var beta2 = a.exact[5 * i + 2]
+            assert_equal(rows.load(C * i + 1), lr / _bias_correction(beta1, t))
+            assert_equal(rows.load(C * i + 2), sqrt(_bias_correction(beta2, t)))
+    assert_equal(opts[1].state_dict().steps[2], 2**53 - 1)
 
 
 def _sgd_settings[
@@ -1819,6 +2268,41 @@ def _rmsprop_coefficient() raises:
     assert_equal(q.value.load(0), p.value.load(0))
 
 
+def _pending_lr[dtype: DType](beta1: Float64, large: Float64) raises:
+    """A direct write to `lr` that no step applied yet goes into the
+    snapshot only if the step would accept it: `large` / (1 - beta1)
+    overflows the state type, so `state_dict` raises instead of saving a
+    state that cannot load."""
+    comptime S = Adam[dtype].state_dtype
+    var p = Parameter[dtype](Tensor[dtype].zeros([2], Device.cpu()))
+    p.value.fill(1)
+    p.grad.fill(1)
+    ParamRef(p).set_has_grad(True)
+    var opt = Adam[dtype]([ParamRef(p)], lr=1e-3, beta1=Scalar[S](beta1))
+    opt.step()
+    opt.lr = Scalar[S](large)
+    with assert_raises(contains="lr / (1 - beta1)"):
+        _ = opt.state_dict()
+    # The step that would apply it raises too.
+    with assert_raises(contains="lr / (1 - beta1)"):
+        opt.step()
+    assert_equal(opt._groups.exact_value(0, _LR), Float64(Scalar[S](1e-3)))
+    opt.lr = Scalar[S](1e-3)
+    opt.load_state_dict(opt.state_dict())
+    # A valid pending write lands in the snapshot without being applied.
+    opt.lr = 0.5
+    var state = opt.state_dict()
+    assert_equal(state.settings[_LR], Scalar[S](0.5))
+    assert_equal(state.exact[_LR], 0.5)
+    assert_equal(opt._groups.value(0, _LR), Scalar[S](1e-3))
+    var q = Parameter[dtype](p.value.clone())
+    var other = Adam[dtype]([ParamRef(q)])
+    other.load_state_dict(state)
+    assert_equal(other.lr, Scalar[S](0.5))
+    assert_equal(other.group(0).beta1, Scalar[S](beta1))
+    assert_equal(other.state_dict().steps[0], 1)
+
+
 def optimizer_state_test() raises:
     var results = TensorTestResults()
     if gpu_count():
@@ -1832,6 +2316,10 @@ def optimizer_state_test() raises:
     _attainable_coefficients()
     _check[DType.float32](results)
     _check[DType.bfloat16](results)
+    # lr * 2**24 and lr * 2 reach 2**128 and twice the largest float64.
+    _pending_lr[F32](1 - 2.0**-24, 2.0**104)
+    _pending_lr[DType.bfloat16](1 - 2.0**-24, 2.0**104)
+    _pending_lr[DType.float64](0.5, 1.7976931348623157e308)
     for device in [Device.cpu(), Device.gpu()]:
         if device.is_gpu() and gpu_count() == 0:
             continue
@@ -1853,6 +2341,16 @@ def optimizer_state_test() raises:
         _large_rmsprop[DType.bfloat16](device, False)
         _large_rmsprop[DType.bfloat16](device, True)
     var cpu = Device.cpu()
+    for device in [cpu, Device.gpu()]:
+        if device.is_gpu() and gpu_count() == 0:
+            continue
+        _adam_exact[F32](device)
+        _adam_exact[DType.bfloat16](device)
+    _adam_powers()
+    _adam_power_refinement()
+    if gpu_count():
+        _adam_devices()
+        _adam_power_devices()
     _adam_settings[F32](results, cpu, cpu)
     _adam_settings[DType.bfloat16](results, cpu, cpu)
     _adam_settings[DType.float64](results, cpu, cpu)

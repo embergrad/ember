@@ -161,7 +161,7 @@ in the optimizer. Every kind writes these entries.
 | `kind` | int64 `[]` | 0 SGD, 1 Adam (including AdamW), 2 RMSprop, 3 Adagrad |
 | `group_sizes` | int64 `[G]` | The number of consecutive parameters in each group |
 | `shape.{i}` | int64 `[ndim]` | The shape of parameter `i` |
-| `step.{i}` | int64 `[]` | The completed steps of parameter `i`, below |
+| `step.{i}` | int64 `[]` | The completed steps of parameter `i`, below 2**53 |
 
 Group settings use the names of `torch.optim`. Each setting is float64
 `[G]` unless the table says otherwise. Buffers are float32 arrays with the
@@ -202,11 +202,13 @@ Loading gives every parameter the shared step count and every SGD
 parameter step 0. These versions record no other settings, so each group
 keeps its current ones: Adam its `weight_decay` and
 `decoupled_weight_decay`, SGD its `momentum`, `dampening`, `weight_decay`
-and `nesterov`. SGD momentum starts fresh, with zero buffers. RMSprop
-state exists only in version 3. Checkpoints name the optimizer by its kind
-(`"SGD"`, `"Adam"` or `"RMSprop"`), as 0.5.2 did. Adam with
-`decoupled_weight_decay=True` and an AdamW class thus read each other's
-files.
+and `nesterov`. SGD momentum starts fresh, with zero buffers. SGD
+continues bit for bit as in 0.5.2. Adam loads the stored moments and steps
+exactly but continues with 0.5.3's rounding, which follows torch, not bit
+for bit as 0.5.2 would have. RMSprop state exists only in version 3.
+Checkpoints name the optimizer by its kind (`"SGD"`, `"Adam"` or
+`"RMSprop"`), as 0.5.2 did. Adam with `decoupled_weight_decay=True` and an
+AdamW class thus read each other's files.
 
 ## Mojo snapshots between steps
 

@@ -99,6 +99,15 @@ layer = nn.Linear(128, 10)
 np.testing.assert_allclose(layer(x), F.linear(x, layer.weight, layer.bias))
 ```
 
+## Moving from 0.5.2
+
+Adam now rounds as `torch.optim.Adam` does on the CPU, so its results
+differ from 0.5.2's in the last bits. 0.5.2 Adam states and checkpoints
+still load, but continue with the new rounding. Each parameter now counts
+its own steps, and only steps in which it has a gradient count toward its
+bias correction, as in PyTorch. See
+[optimizer state](../guide/save-load.md#optimizer-state-format).
+
 ## Training API
 
 | Name | What it is |
@@ -272,6 +281,33 @@ Adam groups also accept `betas`, `eps`, `weight_decay` and
 between steps or replays. `decoupled_weight_decay=True` gives the update
 of `torch.optim.AdamW`. It can change until the first step and is fixed
 after it.
+
+On every device, Adam rounds as torch does on the CPU, with its scalars
+computed in double from the settings as given. Three exceptions: Ember's
+float32 square root is correctly rounded, while torch's CPU one is
+sometimes one float32 step off. Ember's `beta**step` is correctly
+rounded, while torch's, from the C library's `pow`, is one double step
+off in rare cases. Only a power within a factor of 1 + 2**-1993 of a
+rounding midpoint could round otherwise: Ember tries 2048-bit bounds,
+then rounds down, one double step low, the same way on every device. No
+such power is known. Ember's square root of the second bias correction
+`1 - beta2**step` is correctly rounded, while torch takes the C
+library's `pow(x, 0.5)`, so a float32 update can differ by one float32
+step in rare cases. With `lr=1`, `betas=(0.0, 5.960464399823451e-08)` and
+a gradient of 0.75, the first step takes a parameter of 0 to -1.0 in
+Ember and to -1.0000001192092896 in torch. The CPU and the GPU give the
+same bits. The agreement ends after 16,777,216 (2**24) steps of a
+parameter: torch's default step counter is a float32, which stops
+counting there, so its bias corrections stay at that step. Ember counts
+on exactly, but a state loads only with step counts below 2**53, so a
+parameter that reaches 2**53 steps gives a state that cannot be loaded.
+
+Adam raises `ValueError` as soon as it gets settings whose step size
+`lr / (1 - beta1)` or decoupled factor `1 - lr * weight_decay` would not
+be finite in float32. Torch raises at the step instead, and lets the
+decay factor become `-inf`. Ember accepts a step size that rounds to the
+largest float32, below 2**128 - 2**103, while torch raises for any step
+size above the largest float32, 3.4028234663852886e38.
 
 ```python
 opt = ember.optim.Adam([

@@ -5,6 +5,7 @@ from std.collections import Set
 from std.math import isinf, isnan
 from std.memory import bitcast
 
+from ember.kernels.cpu.optim import _mul_rn
 from ember.nn.param import ParamRef
 from ember.tensor import Device, Tensor
 from ember.tensor._gpu import is_recording
@@ -17,6 +18,16 @@ kernels in `ember.kernels.gpu.train` read a row in this order."""
 comptime _BETA2 = 2
 comptime _EPS = 3
 comptime _WEIGHT_DECAY = 4
+comptime _ADAM_KEEP1 = 5
+"""The Adam columns of 1 - beta1 and 1 - beta2, the weights of the
+gradient in the averages. They are computed on the host from the Float64
+betas and rounded once, as torch rounds `1 - beta` from a Python float."""
+comptime _ADAM_KEEP2 = 6
+comptime _ADAM_EXACT = 5
+"""Adam's Float64 settings per group: lr, beta1, beta2, eps and
+weight_decay, in the order of the first device columns. Its bias
+corrections, step size and decoupled decay factor come from these, in
+Float64, as torch computes them in Python."""
 comptime _MOMENTUM = 1
 """SGD columns: momentum, dampening and the weight decay, after the
 learning rate. SGD has one flag per group, nesterov."""
@@ -95,8 +106,29 @@ struct AdamGroup[dtype: DType](Copyable, Movable):
         self.weight_decay = weight_decay
         self.decoupled_weight_decay = decoupled_weight_decay
 
+    def _exact(self) -> List[Float64]:
+        return [
+            Float64(self.lr),
+            Float64(self.beta1),
+            Float64(self.beta2),
+            Float64(self.eps),
+            Float64(self.weight_decay),
+        ]
+
     def _row(self) -> List[Scalar[Self.dtype]]:
-        return [self.lr, self.beta1, self.beta2, self.eps, self.weight_decay]
+        return _adam_row[Self.dtype](self._exact(), 0)
+
+
+def _adam_row[S: DType](exact: List[Float64], first: Int) -> List[Scalar[S]]:
+    """The device settings of an Adam group from its Float64 settings at
+    `first`: each rounded once, then 1 - beta1 and 1 - beta2 computed in
+    Float64 and rounded once."""
+    var row = List[Scalar[S]]()
+    for c in range(_ADAM_EXACT):
+        row.append(Scalar[S](exact[first + c]))
+    row.append(Scalar[S](1 - exact[first + _BETA1]))
+    row.append(Scalar[S](1 - exact[first + _BETA2]))
+    return row^
 
 
 struct SGDGroup[dtype: DType](Copyable, Movable):
@@ -230,10 +262,16 @@ def _layout(kind: Int) raises -> Tuple[Int, Int, Int]:
     if kind == _Kinds.SGD:
         return (5, 1, 0)
     if kind == _Kinds.ADAM:
-        return (5, 1, 0)
+        return (7, 1, 0)
     if kind == _Kinds.RMSPROP:
         return (6, 1, 0)
     raise Error("unsupported optimizer kind ", kind)
+
+
+def _exact_columns(kind: Int) -> Int:
+    """The Float64 settings per group of a kind: `_ADAM_EXACT` for Adam,
+    none for the others."""
+    return _ADAM_EXACT if kind == _Kinds.ADAM else 0
 
 
 def _zero_columns(kind: Int) -> List[Int]:
@@ -321,7 +359,9 @@ def _check_settings[
         var beta2 = values[first + _BETA2]
         var eps = values[first + _EPS]
         var decay = values[first + _WEIGHT_DECAY]
-        if not (beta1 >= 0 and beta1 < 1 and beta2 >= 0 and beta2 < 1):
+        # A beta just below 1 rounds to 1 in float32; `_check_exact`
+        # requires the Float64 beta below 1.
+        if not (beta1 >= 0 and beta1 <= 1 and beta2 >= 0 and beta2 <= 1):
             raise Error("Adam: expected betas in [0, 1)")
         if not (eps > 0) or isinf(eps):
             raise Error("Adam: expected a finite positive epsilon")
@@ -349,6 +389,64 @@ def _check_settings[
                 )
         if not _keep_matches(values[first + _ALPHA], values[first + _RMS_KEEP]):
             raise Error("RMSprop: expected the coefficient 1 - alpha")
+
+
+def _check_exact[
+    S: DType
+](
+    kind: Int,
+    values: List[Scalar[S]],
+    first: Int,
+    exact: List[Float64],
+    at: Int,
+    flags: List[Bool],
+    flag_at: Int,
+) raises:
+    """Raise unless the Float64 settings of one group, at `at`, are valid
+    and give its settings row at `first`: each rounds to its column, and
+    Adam's 1 - beta columns are 1 - beta in Float64, rounded once.
+
+    The scalars that Adam derives from them must also be finite in `S`.
+    The step size `lr / (1 - beta1**t)` is largest at t = 1: `beta1**t`
+    is at most beta1 for t >= 1, also after rounding, so the rounded
+    `1 - beta1**t` is at least `1 - beta1`. With decoupled decay (flag
+    `flag_at`), so must `1 - lr * weight_decay` be. The checks above
+    bound the others: 1 - beta lies in [2**-53, 1] and the square root of
+    `1 - beta2**t` in [2**-27, 1].
+    """
+    if kind != _Kinds.ADAM:
+        return
+    var lr = exact[at + _LR]
+    var beta1 = exact[at + _BETA1]
+    var beta2 = exact[at + _BETA2]
+    var eps = exact[at + _EPS]
+    var decay = exact[at + _WEIGHT_DECAY]
+    if not (lr >= 0) or isinf(lr):
+        raise Error("invalid learning rate")
+    if not (beta1 >= 0 and beta1 < 1 and beta2 >= 0 and beta2 < 1):
+        raise Error("Adam: expected betas in [0, 1)")
+    if not (eps > 0) or isinf(eps):
+        raise Error("Adam: expected a finite positive epsilon")
+    # The kernels skip the decay where the stored decay is 0, as torch
+    # skips it where the Python float is 0.
+    if (
+        not (decay >= 0)
+        or isinf(decay)
+        or (decay == 0) != (Scalar[S](decay) == 0)
+    ):
+        raise Error("Adam: expected a finite nonnegative weight decay")
+    var row = _adam_row[S](exact, at)
+    for c in range(len(row)):
+        if values[first + c] != row[c]:
+            raise Error("Adam: settings that differ from their Float64 values")
+    # As the step computes them, in Float64 and rounded once to `S`.
+    var step_size = Scalar[S](lr / (1 - beta1))
+    if isinf(step_size) or isnan(step_size):
+        raise Error("Adam: lr / (1 - beta1) overflows the state type")
+    if flags[flag_at]:
+        var factor = Scalar[S](1 - _mul_rn(lr, decay))
+        if isinf(factor) or isnan(factor):
+            raise Error("Adam: 1 - lr * weight_decay overflows the state type")
 
 
 def _next_up32(x: Float32) -> Float32:
@@ -481,8 +579,10 @@ struct OptimizerState[dtype: DType](Movable):
     """Optimizer settings and independent CPU buffers in parameter order.
 
     The settings form a table with one row per group. Column 0 is the
-    learning rate. Adam adds beta1, beta2, eps and weight_decay, and one
-    flag per group, decoupled_weight_decay. SGD adds momentum, dampening,
+    learning rate. Adam adds beta1, beta2, eps, weight_decay, 1 - beta1 and
+    1 - beta2, which the kernels use, and one flag per group,
+    decoupled_weight_decay; `exact` holds its first five settings in
+    Float64. SGD adds momentum, dampening,
     weight_decay and 1 - dampening, which the kernels use, and one flag per
     group, nesterov. RMSprop adds alpha, eps, weight_decay, momentum and
     1 - alpha, and one flag per group, centered. Each parameter has a step
@@ -516,6 +616,11 @@ struct OptimizerState[dtype: DType](Movable):
     var host: List[Scalar[Self.S]]
     """Row-major settings per group that only allocation uses. None of the
     current kinds has any."""
+    var exact: List[Float64]
+    """Row-major Float64 settings per group, as the caller gave them, from
+    which Adam computes its scalars as torch does in Python: lr, beta1,
+    beta2, eps and weight_decay. Each must round to its column of
+    `settings`. Empty for the other kinds."""
     var shapes: List[List[Int]]
     """Expected parameter shapes in order."""
     var steps: List[Int]
@@ -554,6 +659,7 @@ struct OptimizerState[dtype: DType](Movable):
         self.settings = List[Scalar[Self.S]]()
         self.flags = List[Bool]()
         self.host = List[Scalar[Self.S]]()
+        self.exact = List[Float64]()
         self.shapes = List[List[Int]]()
         for p in params:
             self.shapes.append(p.shape())
@@ -587,7 +693,7 @@ struct OptimizerState[dtype: DType](Movable):
         Raises:
             For other kinds, an invalid index or a short settings table.
         """
-        comptime columns = 5
+        comptime columns = 7
         if (
             self.kind != Self.ADAM
             or index < 0
@@ -741,6 +847,7 @@ struct OptimizerState[dtype: DType](Movable):
             or len(self.settings) != groups * layout[0]
             or len(self.flags) != groups * layout[1]
             or len(self.host) != groups * layout[2]
+            or len(self.exact) != groups * _exact_columns(kind)
         ):
             raise Error("optimizer state: invalid group layout")
         var total = 0
@@ -757,6 +864,15 @@ struct OptimizerState[dtype: DType](Movable):
                     kind,
                     self.settings,
                     g * layout[0],
+                    self.flags,
+                    g * layout[1],
+                )
+                _check_exact(
+                    kind,
+                    self.settings,
+                    g * layout[0],
+                    self.exact,
+                    g * _exact_columns(kind),
                     self.flags,
                     g * layout[1],
                 )
@@ -840,7 +956,9 @@ struct _Groups[dtype: DType](Movable):
     device values as a [groups, columns] tensor that the kernels read when
     they run, so a change applies on the next eager step and the next
     replay of a captured graph. With `device_slots`, each GPU also holds
-    the group index of every parameter as int32.
+    the group index of every parameter as int32. Kinds with Float64
+    settings (`_exact_columns`, Adam's) keep them on the host and, as a
+    [groups, exact_columns] tensor, on each GPU.
 
     The flags, the host values and whether the `_zero_columns` of the kind
     are zero are structural: they decide the kernel variant and which
@@ -856,8 +974,11 @@ struct _Groups[dtype: DType](Movable):
     var values: List[Scalar[Self.S]]
     var flags: List[Bool]
     var host: List[Scalar[Self.S]]
+    var exact: List[Float64]
+    var exact_columns: Int
     var slots: List[Int]
     var buffers: List[Tensor[Self.S]]
+    var exact_buffers: List[Tensor[DType.float64]]
     var slot_buffers: List[Tensor[DType.int32]]
     var device_slots: Bool
     var started: Bool
@@ -872,16 +993,19 @@ struct _Groups[dtype: DType](Movable):
         host: List[Scalar[Self.S]],
         *,
         device_slots: Bool = False,
+        exact: List[Float64] = List[Float64](),
     ) raises:
         if is_recording():
             raise Error("configure optimizer outside graph capture")
         var layout = _layout(kind)
         var groups = len(sizes)
+        var exact_columns = _exact_columns(kind)
         if (
             groups == 0
             or len(values) != groups * layout[0]
             or len(flags) != groups * layout[1]
             or len(host) != groups * layout[2]
+            or len(exact) != groups * exact_columns
         ):
             raise Error("expected one row of settings per group")
         self.kind = kind
@@ -890,8 +1014,11 @@ struct _Groups[dtype: DType](Movable):
         self.values = values.copy()
         self.flags = flags.copy()
         self.host = host.copy()
+        self.exact = exact.copy()
+        self.exact_columns = exact_columns
         self.slots = List[Int]()
         self.buffers = List[Tensor[Self.S]]()
+        self.exact_buffers = List[Tensor[DType.float64]]()
         self.slot_buffers = List[Tensor[DType.int32]]()
         self.device_slots = device_slots
         self.started = False
@@ -902,6 +1029,15 @@ struct _Groups[dtype: DType](Movable):
             remaining -= sizes[i]
             _check_settings(kind, values, i * self.columns)
             _check_flags(kind, values, i * self.columns, flags, i * layout[1])
+            _check_exact(
+                kind,
+                values,
+                i * self.columns,
+                exact,
+                i * exact_columns,
+                flags,
+                i * layout[1],
+            )
             for _ in range(sizes[i]):
                 self.slots.append(i)
         if remaining:
@@ -926,6 +1062,11 @@ struct _Groups[dtype: DType](Movable):
             for j in range(len(values)):
                 table.store(j, values[j])
             self.buffers.append(table.to(p.device()))
+            if exact_columns:
+                var wide = Tensor[DType.float64]([groups, exact_columns])
+                for j in range(len(exact)):
+                    wide.store(j, exact[j])
+                self.exact_buffers.append(wide.to(p.device()))
             if device_slots:
                 var slots = Tensor[DType.int32]([len(params)])
                 for j in range(len(params)):
@@ -942,6 +1083,13 @@ struct _Groups[dtype: DType](Movable):
     @always_inline
     def value(self, group: Int, column: Int) -> Scalar[Self.S]:
         return self.values[group * self.columns + column]
+
+    @always_inline
+    def exact_value(self, group: Int, column: Int) -> Float64:
+        return self.exact[group * self.exact_columns + column]
+
+    def exact_of(self, index: Int) -> List[Float64]:
+        return _part(self.exact, index * self.exact_columns, self.exact_columns)
 
     def device_index(self, device: Device) raises -> Int:
         for i in range(len(self.buffers)):
@@ -976,6 +1124,7 @@ struct _Groups[dtype: DType](Movable):
         row: List[Scalar[Self.S]],
         flags: List[Bool],
         host: List[Scalar[Self.S]],
+        exact: List[Float64] = List[Float64](),
     ) raises -> Bool:
         """Validate a group's new settings without changing anything.
 
@@ -997,10 +1146,12 @@ struct _Groups[dtype: DType](Movable):
             len(row) != self.columns
             or len(flags) != count
             or len(host) != host_count
+            or len(exact) != self.exact_columns
         ):
             raise Error("invalid optimizer group settings")
         _check_settings(self.kind, row, 0)
         _check_flags(self.kind, row, 0, flags, 0)
+        _check_exact(self.kind, row, 0, exact, 0, flags, 0)
         var structural = False
         for c in range(count):
             structural |= self.flags[index * count + c] != flags[c]
@@ -1020,6 +1171,7 @@ struct _Groups[dtype: DType](Movable):
         row: List[Scalar[Self.S]],
         flags: List[Bool],
         host: List[Scalar[Self.S]],
+        exact: List[Float64] = List[Float64](),
     ) raises -> Bool:
         """Validate a group's settings, then write the changes.
 
@@ -1027,7 +1179,7 @@ struct _Groups[dtype: DType](Movable):
             Whether a structural setting changed. Only possible before the
             first step; the caller then reallocates its buffers.
         """
-        var structural = self.structural(index, row, flags, host)
+        var structural = self.structural(index, row, flags, host, exact)
         var count = len(self.flags) // self.groups()
         var host_count = len(self.host) // self.groups()
         for c in range(self.columns):
@@ -1038,6 +1190,16 @@ struct _Groups[dtype: DType](Movable):
                 var cell = buf.slice(index, c, 1, 1)
                 cell.fill(row[c])
             self.values[k] = row[c]
+        for c in range(self.exact_columns):
+            var k = index * self.exact_columns + c
+            if bitcast[DType.uint64](self.exact[k]) == bitcast[DType.uint64](
+                exact[c]
+            ):
+                continue
+            for ref buf in self.exact_buffers:
+                var cell = buf.slice(index, c, 1, 1)
+                cell.fill(exact[c])
+            self.exact[k] = exact[c]
         for c in range(count):
             self.flags[index * count + c] = flags[c]
         for c in range(host_count):
@@ -1045,17 +1207,55 @@ struct _Groups[dtype: DType](Movable):
         return structural
 
     def change(mut self, index: Int, lr: Scalar[Self.S]) raises:
+        if self.exact_columns:
+            self.change_exact(index, Float64(lr))
+            return
         if not (lr >= 0) or isinf(lr):
             raise Error("invalid learning rate")
         var row = self.row(index)
         row[_LR] = lr
         _ = self.update(index, row, self.flags_of(index), self.host_of(index))
 
+    def change_exact(mut self, index: Int, lr: Float64) raises:
+        """Change a group's learning rate to a Float64 one, which Adam's
+        step size uses as it is."""
+        if not (lr >= 0) or isinf(lr):
+            raise Error("invalid learning rate")
+        var row = self.row(index)
+        var exact = self.exact_of(index)
+        row[_LR] = Scalar[Self.S](lr)
+        exact[_LR] = lr
+        _ = self.update(
+            index, row, self.flags_of(index), self.host_of(index), exact
+        )
+
+    def check_lr(self, lr: Float64) raises:
+        """Raise unless every group accepts the learning rate `lr`, without
+        changing anything, so that a change of all groups fails before
+        the first one changes."""
+        for g in range(self.groups()):
+            self.check_group_lr(g, lr)
+
+    def check_group_lr(self, index: Int, lr: Float64) raises:
+        """Raise unless group `index` accepts the learning rate `lr`, as
+        `change_exact` would, without changing anything."""
+        if not (lr >= 0) or isinf(lr):
+            raise Error("invalid learning rate")
+        var row = self.row(index)
+        var exact = self.exact_of(index)
+        row[_LR] = Scalar[Self.S](lr)
+        if self.exact_columns:
+            exact[_LR] = lr
+        _ = self.structural(
+            index, row, self.flags_of(index), self.host_of(index), exact
+        )
+
     def save(self, mut state: OptimizerState[Self.dtype]):
         state.group_sizes = self.sizes.copy()
         state.settings = self.values.copy()
         state.flags = self.flags.copy()
         state.host = self.host.copy()
+        state.exact = self.exact.copy()
 
     def restored(
         self,
@@ -1073,6 +1273,7 @@ struct _Groups[dtype: DType](Movable):
             state.flags,
             state.host,
             device_slots=self.device_slots,
+            exact=state.exact,
         )
         groups.started = True
         return groups^

@@ -182,3 +182,90 @@ def test_group_guards_and_flat_compatibility(kind):
     state = opt.state_dict()
     assert state["version"] == 3 and state["lr"].shape == (1,)
     assert state["group_sizes"].tolist() == [1]
+
+
+# Adam's step size lr / (1 - beta1**t), largest at t = 1, and its decoupled
+# factor 1 - lr * weight_decay are doubles rounded to float32. Doubles from
+# LIMIT up round to infinity. With beta1 = 1 - 2**-53, lr / (1 - beta1) is
+# lr * 2**53, exactly.
+LIMIT = 2.0**128 - 2.0**103
+BETA1 = 1 - 2.0**-53
+INSIDE, OUTSIDE = np.nextafter(LIMIT, 0) * 2.0**-53, LIMIT * 2.0**-53
+
+
+@pytest.mark.parametrize("device", ["cpu", GPU])
+def test_adam_overflow_boundary(device):
+    p, q = (ember.nn.Parameter([1.0], device=device) for _ in range(2))
+    with pytest.raises(ValueError, match="step size"):
+        ember.optim.Adam([p], lr=OUTSIDE, betas=(BETA1, 0.999))
+    with pytest.raises(ValueError, match="step size"):
+        ember.optim.Adam(
+            [{"params": p}, {"params": q, "lr": OUTSIDE, "betas": (BETA1, 0.9)}]
+        )
+    with pytest.raises(ValueError, match="decay factor"):
+        ember.optim.Adam([p], lr=1e30, weight_decay=1e10, decoupled_weight_decay=True)
+    # Coupled decay never forms 1 - lr * weight_decay.
+    ember.optim.Adam([q], lr=1e30, weight_decay=1e10)
+    opt = ember.optim.Adam([p], lr=INSIDE, betas=(BETA1, 0.999))
+    tape = ember.autograd.Tape()
+    tape.backward(tape.param(p).sum())
+    opt.step()
+    # The step size rounds to the largest float32, and the first moment
+    # is 2**-53 for a unit gradient.
+    expected = 1 - float(np.finfo(np.float32).max) * 2.0**-53
+    np.testing.assert_allclose(p.numpy(), [expected], rtol=1e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu", GPU])
+def test_adam_overflow_keeps_settings(device):
+    gradient = ember.Tensor([3.0], device=device)
+    tape = ember.autograd.Tape()
+
+    def build():
+        p, q = (ember.nn.Parameter([v], device=device) for v in (1.0, -2.0))
+        opt = ember.optim.Adam(
+            [
+                {"params": p, "lr": 1e30, "decoupled_weight_decay": True},
+                {"params": q, "betas": (BETA1, 0.9)},
+            ]
+        )
+
+        def step():
+            opt.zero_grad()
+            loss = tape.param(p) * tape.input(gradient) + tape.param(q)
+            tape.backward(loss.sum())
+            opt.step()
+            tape.reset()
+
+        return p, q, opt, step
+
+    def settings(opt):
+        return [{k: v for k, v in g.items() if k != "params"} for g in opt.param_groups]
+
+    p, q, opt, step = build()
+    first, second = opt.param_groups
+    before = settings(opt)
+
+    def rejected(change, match="finite in float32"):
+        with pytest.raises(ValueError, match=match):
+            change()
+        assert settings(opt) == before
+
+    rejected(lambda: first.__setitem__("weight_decay", 1e10))
+    rejected(lambda: first.__setitem__("betas", (BETA1, 0.9)))
+    # A replay reads the settings when it runs.
+    run = ember.capture(step).replay if device == "gpu" else step
+    # The first group alone accepts this rate.
+    rejected(lambda: setattr(opt, "lr", OUTSIDE))
+    rejected(lambda: second.__setitem__("lr", OUTSIDE))
+    state = opt.state_dict()
+    betas = state["betas"].copy()
+    betas[0, 0] = BETA1
+    rejected(lambda: opt.load_state_dict(dict(state, betas=betas)), "Adam settings")
+    run()
+    # The native settings are unchanged too: a new optimizer steps the same.
+    *fresh, _, fresh_step = build()
+    fresh_step()
+    for actual, expected in zip((p, q), fresh):
+        assert np.isfinite(actual.numpy()).all()
+        np.testing.assert_array_equal(actual.numpy(), expected.numpy())

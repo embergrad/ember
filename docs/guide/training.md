@@ -136,7 +136,34 @@ the parameter by `1 - lr * weight_decay` instead, as in `torch.optim.AdamW`.
 `set_group` can change the mode until the first step, a capture or a
 loaded state, and it is fixed after that. As in PyTorch, each parameter
 counts its own steps, and only steps in which it has a gradient count
-toward its bias correction.
+toward its bias correction. Adam rounds each operation as
+`torch.optim.Adam` does on the CPU, with a correctly rounded square root.
+It computes `1 - beta1`, `1 - beta2`, the bias corrections and the step
+size in Float64 from the settings as given: from Python, the float values;
+from Mojo, the `Scalar` values (float32 for a float32 or 16-bit model).
+`beta**step` is correctly rounded before the subtraction, so in rare cases
+it differs by one Float64 step from torch's, which comes from the C
+library's `pow`. Only a power within a factor of 1 + 2**-1993 of a
+rounding midpoint could round otherwise: Ember tries 2048-bit bounds,
+then rounds down, one Float64 step low, the same way on every device. No
+such power is known. The square root of the second bias correction
+`1 - beta2**step` is also correctly rounded, while torch takes the C
+library's `pow(x, 0.5)`, so a float32 update can differ by one float32
+step in rare cases: from Python, with `lr=1`, `betas=(0.0,
+5.960464399823451e-08)` and a gradient of 0.75, the first step takes a
+parameter of 0 to -1.0, and torch to -1.0000001192092896. The CPU and
+the GPU give the same bits, so a state resumes on either. The agreement
+with torch ends after step 2**24 of a parameter, where torch's float32
+step counter stops and its bias corrections with it. Ember keeps counting
+exactly, but a state loads only with step counts below 2**53, so a
+parameter that reaches 2**53 steps gives a snapshot that cannot be
+loaded. Settings whose step size `lr / (1 - beta1)` or decoupled factor
+`1 - lr * weight_decay` would not be finite in the state dtype raise when
+they are given, not at the step as in torch. A float32 step size that
+rounds to the largest float32 is accepted, while torch raises for any
+step size above it, 3.4028234663852886e38. In Mojo, a direct write to
+`opt.lr` is checked only by the next step or `state_dict()`, which raise
+if it is invalid; `set_lr` and `set_group_lr` check it at once.
 
 SGD takes `momentum`, `dampening`, `weight_decay` and `nesterov`, with the
 update of `torch.optim.SGD`, and `SGDGroup` for each group. Whether a

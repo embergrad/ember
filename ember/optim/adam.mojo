@@ -1,23 +1,25 @@
 """The Adam optimizer."""
 
-from std.math import sqrt
-from std.math import isinf
+from std.math import isinf, nan
 from std.sys import has_accelerator
 
 import ember._spark as spark
-from ember.kernels.cpu.optim import adam_update
+from ember.kernels.cpu.optim import _bias_correction, _mul_rn, adam_update
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
 from ember.optim.optimizer import Optimizer
 from ember.optim.state import (
     AdamGroup,
     OptimizerState,
+    _ADAM_KEEP1,
+    _ADAM_KEEP2,
     _BETA1,
     _BETA2,
     _EPS,
     _Groups,
     _LR,
     _WEIGHT_DECAY,
+    _adam_row,
     _independent,
 )
 from ember.tensor import Device, Tensor
@@ -52,6 +54,18 @@ struct Adam[dtype_: DType](Optimizer):
     rounds to 1, so `1 - beta2` would be 0. Load saved weights before
     creating the optimizer, or the next step overwrites them.
 
+    Each step rounds as `torch.optim.Adam` does on the CPU, except for a
+    correctly rounded square root (torch's float32 one is sometimes one
+    step off) and a correctly rounded `beta**t` (torch's, from the C
+    library's `pow`, is one Float64 step off in rare cases), and a
+    correctly rounded square root of the second bias correction (torch's
+    `pow(x, 0.5)` can move a float32 update by one step), with the
+    scalars that torch computes in Python, `1 - beta1`, `1 - beta2`, the
+    bias corrections, the step size and `1 - lr * weight_decay`, computed
+    in Float64 from the settings given.
+    With float32 settings, these are the float32 values: Python's
+    `ember.optim.Adam` passes its floats.
+
     Parameters:
         dtype_: The element type of the parameters.
     """
@@ -68,20 +82,26 @@ struct Adam[dtype_: DType](Optimizer):
     var params: List[ParamRef[Self.dtype]]
     """The parameters to update."""
     var lr: Scalar[Self.state_dtype]
-    """First group rate. Direct writes apply on the next eager step.
-    Use set_lr or set_group_lr to update existing captured graphs."""
-    var _defaults: AdamGroup[Self.state_dtype]
-    """The constructor's settings, which `set_groups(sizes, rates)` gives
-    each group. Read and change groups with `group` and `set_group`."""
+    """First group rate. Direct writes apply on the next eager step, and
+    are checked only there or by `state_dict`, which raise if the rate is
+    invalid. `set_lr` and `set_group_lr` check at once and also update
+    existing captured graphs."""
+    var _defaults: List[Float64]
+    """The constructor's settings, as `AdamGroup._exact` gives them, which
+    `set_groups(sizes, rates)` gives each group. Read and change groups
+    with `group` and `set_group`."""
+    var _decoupled: Bool
+    """The constructor's `decoupled_weight_decay`."""
     var _m: List[Tensor[Self.state_dtype]]
     var _v: List[Tensor[Self.state_dtype]]
     var _master: List[Tensor[Self.state_dtype]]
     var _steps: List[Int]
     """The step count of each parameter on the CPU."""
     var _counts: List[Tensor[DType.float64]]
-    """On the GPU used, [parameters, 4] Float64 values per parameter: the
-    step count, the step size, the square root of the second bias
-    correction and the decoupled decay factor, written by `adam_count`. A
+    """On the GPU used, [parameters, `gpu_train.ADAM_COUNT_COLUMNS`]
+    Float64 values per parameter: the step count, the step size, the
+    square root of the second bias correction, the decoupled decay factor
+    and the running powers of the betas, written by `adam_count`. A
     captured step must not take them from the host."""
 
     def __init__(
@@ -139,6 +159,7 @@ struct Adam[dtype_: DType](Optimizer):
             [decoupled_weight_decay],
             [],
             device_slots=True,
+            exact=defaults._exact(),
         )
         comptime S = Self.state_dtype
         self._m = List[Tensor[S]]()
@@ -160,7 +181,26 @@ struct Adam[dtype_: DType](Optimizer):
             )
         self.params = params^
         self.lr = lr
-        self._defaults = defaults^
+        self._defaults = defaults._exact()
+        self._decoupled = decoupled_weight_decay
+
+    @staticmethod
+    def _from_exact(
+        var params: List[ParamRef[Self.dtype]],
+        sizes: List[Int],
+        exact: List[Float64],
+        flags: List[Bool],
+    ) raises -> Self:
+        """The optimizer with groups of Float64 settings, as
+        `AdamGroup._exact` gives them, row after row. Python passes its
+        floats this way, so every scalar comes from them. The first group
+        is also the constructor's settings."""
+        var opt = Self(params^)
+        opt._configure(sizes, exact, flags)
+        for c in range(len(opt._defaults)):
+            opt._defaults[c] = exact[c]
+        opt._decoupled = flags[0]
+        return opt^
 
     def set_groups(
         mut self, sizes: List[Int], rates: List[Scalar[Self.state_dtype]]
@@ -178,12 +218,14 @@ struct Adam[dtype_: DType](Optimizer):
         """
         if len(sizes) != len(rates):
             raise Error("expected one learning rate per group")
-        var groups = List[AdamGroup[Self.state_dtype]]()
+        var exact = List[Float64]()
+        var flags = List[Bool]()
         for rate in rates:
-            var group = self._defaults.copy()
-            group.lr = rate
-            groups.append(group^)
-        self.set_groups(sizes, groups)
+            var row = self._defaults.copy()
+            row[_LR] = Float64(rate)
+            exact.extend(row^)
+            flags.append(self._decoupled)
+        self._configure(sizes, exact, flags)
 
     def set_groups(
         mut self,
@@ -201,15 +243,28 @@ struct Adam[dtype_: DType](Optimizer):
             For invalid groups or settings, after stepping, during capture
             or on allocation failure.
         """
-        if self._groups.started or not len(sizes):
-            raise Error("configure nonempty groups before the first step")
         if len(sizes) != len(groups):
             raise Error("expected one row of settings per group")
-        var values = List[Scalar[Self.state_dtype]]()
+        var exact = List[Float64]()
         var flags = List[Bool]()
         for ref g in groups:
-            values.extend(g._row())
+            exact.extend(g._exact())
             flags.append(g.decoupled_weight_decay)
+        self._configure(sizes, exact, flags)
+
+    def _configure(
+        mut self, sizes: List[Int], exact: List[Float64], flags: List[Bool]
+    ) raises:
+        """Replace the groups before the first step, from rows of Float64
+        settings."""
+        if self._groups.started or not len(sizes):
+            raise Error("configure nonempty groups before the first step")
+        var columns = len(self._defaults)
+        if len(exact) != len(sizes) * columns or len(flags) != len(sizes):
+            raise Error("expected one row of settings per group")
+        var values = List[Scalar[Self.state_dtype]]()
+        for g in range(len(sizes)):
+            values.extend(_adam_row[Self.state_dtype](exact, g * columns))
         var table = _Groups[Self.dtype](
             self.params,
             OptimizerState[Self.dtype].ADAM,
@@ -218,9 +273,10 @@ struct Adam[dtype_: DType](Optimizer):
             flags,
             [],
             device_slots=True,
+            exact=exact,
         )
         self._groups = table^
-        self.lr = groups[0].lr
+        self.lr = values[_LR]
 
     def group(self, index: Int) raises -> AdamGroup[Self.state_dtype]:
         """Get the settings of a group.
@@ -261,13 +317,23 @@ struct Adam[dtype_: DType](Optimizer):
             For invalid settings, during capture, for a changed decay mode
             after the first step or if a device update fails.
         """
+        self._set_group_exact(
+            index, group._exact(), group.decoupled_weight_decay
+        )
+
+    def _set_group_exact(
+        mut self, index: Int, exact: List[Float64], decoupled: Bool
+    ) raises:
+        """`set_group` with Float64 settings, as `AdamGroup._exact` gives
+        them."""
+        if len(exact) != len(self._defaults):
+            raise Error("invalid optimizer group settings")
+        var row = _adam_row[Self.state_dtype](exact, 0)
         # Adam's only structural setting, decoupled_weight_decay, selects
         # the kernel at each step and needs no reallocation.
-        _ = self._groups.update(
-            index, group._row(), [group.decoupled_weight_decay], []
-        )
+        _ = self._groups.update(index, row, [decoupled], [], exact)
         if index == 0:
-            self.lr = group.lr
+            self.lr = row[_LR]
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:
         """Get a group learning rate.
@@ -295,9 +361,13 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        self._groups.change(index, lr)
+        self._set_group_lr_exact(index, Float64(lr))
+
+    def _set_group_lr_exact(mut self, index: Int, lr: Float64) raises:
+        """`set_group_lr` with a Float64 rate, which the step size uses."""
+        self._groups.change_exact(index, lr)
         if index == 0:
-            self.lr = lr
+            self.lr = Scalar[Self.state_dtype](lr)
 
     def set_lr(mut self, lr: Scalar[Self.state_dtype]) raises:
         """Update all group rates between steps or graph replays.
@@ -308,6 +378,7 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
+        self._groups.check_lr(Float64(lr))
         for i in range(self._groups.groups()):
             self.set_group_lr(i, lr)
 
@@ -318,13 +389,20 @@ struct Adam[dtype_: DType](Optimizer):
             Independent CPU state in parameter order.
 
         Raises:
-            During capture or if a transfer fails.
+            During capture, if a transfer fails, or if a direct write to
+            `lr` that no step applied yet is invalid for the first group,
+            such as a rate whose step size would not be finite.
         """
         var state = OptimizerState[Self.dtype](
             self.params, kind=OptimizerState[Self.dtype].ADAM
         )
         self._groups.save(state)
-        state.settings[_LR] = self.lr
+        # A direct write to `lr` that no step applied yet. It must pass the
+        # checks of the step that would apply it, or the state cannot load.
+        if self.lr != self._groups.value(0, _LR):
+            self._groups.check_group_lr(0, Float64(self.lr))
+            state.settings[_LR] = self.lr
+            state.exact[_LR] = Float64(self.lr)
         state.steps = self._steps.copy()
         if len(self._counts):
             var counts = self._counts[0].cpu()
@@ -374,8 +452,13 @@ struct Adam[dtype_: DType](Optimizer):
             var counter = Tensor[DType.float64].zeros(
                 [len(self.params), columns], Device.cpu()
             )
+            # NaN as the beta of each power, in columns 6 and 9: the next
+            # step recomputes it.
+            var unknown = nan[DType.float64]()
             for i in range(len(self.params)):
                 counter.store(columns * i, Float64(state.steps[i]))
+                counter.store(columns * i + 6, unknown)
+                counter.store(columns * i + 9, unknown)
             counts.append(counter.to(self._counts[0].device()))
         self._counts = counts^
         self._m = moments^
@@ -416,15 +499,20 @@ struct Adam[dtype_: DType](Optimizer):
             p._value._mark_write()
             self._steps[i] += 1
             var slot = self._groups.slot(i)
-            var lr = self._groups.value(slot, _LR)
-            var beta1 = self._groups.value(slot, _BETA1)
-            var beta2 = self._groups.value(slot, _BETA2)
-            # The bias corrections in Float64, as torch computes them in
-            # Python.
-            var t = Float64(self._steps[i])
-            var correction1 = 1 - Float64(beta1) ** t
-            var correction2 = 1 - Float64(beta2) ** t
-            var decay = self._groups.value(slot, _WEIGHT_DECAY)
+            var lr = self._groups.exact_value(slot, _LR)
+            # The bias corrections and the factors in Float64, as torch
+            # computes them in Python, with beta**t correctly rounded as
+            # the GPU's `adam_count` rounds it.
+            var t = UInt64(self._steps[i])
+            var correction1 = _bias_correction(
+                self._groups.exact_value(slot, _BETA1), t
+            )
+            var correction2 = _bias_correction(
+                self._groups.exact_value(slot, _BETA2), t
+            )
+            var factor = 1 - _mul_rn(
+                lr, self._groups.exact_value(slot, _WEIGHT_DECAY)
+            )
             var master: MutPointer[Scalar[Self.state_dtype], MutAnyOrigin]
             comptime if Self.dtype != Self.state_dtype:
                 master = self._master[i]._gpu_ptr()
@@ -439,13 +527,14 @@ struct Adam[dtype_: DType](Optimizer):
                 self._m[i].unsafe_ptr(),
                 self._v[i].unsafe_ptr(),
                 p.size(),
-                beta1,
-                beta2,
+                self._groups.value(slot, _BETA2),
                 self._groups.value(slot, _EPS),
-                Scalar[Self.state_dtype](Float64(lr) / correction1),
-                Scalar[Self.state_dtype](sqrt(correction2)),
-                lr,
-                decay,
+                self._groups.value(slot, _ADAM_KEEP1),
+                self._groups.value(slot, _ADAM_KEEP2),
+                Scalar[Self.state_dtype](lr / correction1),
+                Scalar[Self.state_dtype](gpu_train._sqrt_rn(correction2)),
+                self._groups.value(slot, _WEIGHT_DECAY),
+                Scalar[Self.state_dtype](factor),
                 self._groups.flags[slot],
             )
 
@@ -489,8 +578,8 @@ struct Adam[dtype_: DType](Optimizer):
                         ctx,
                         counts,
                         self._groups.slot_buffers[0]._gpu_ptr(),
-                        settings,
-                        self._groups.columns,
+                        self._groups.exact_buffers[0]._gpu_ptr(),
+                        self._groups.exact_columns,
                         first,
                         size,
                         mask,

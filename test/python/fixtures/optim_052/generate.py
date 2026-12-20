@@ -1,9 +1,10 @@
 """Write the Ember 0.5.2 checkpoints and expected updates in this directory.
 
 test_optimizer_legacy.py loads them with the current Ember and checks that
-SGD and Adam continue bitwise as 0.5.2 continued. Each checkpoint holds the
-optimizer state dict that 0.5.2 wrote: version 1 for one group, version 2
-for two. Run from the repository root with the 0.5.2 release on the CPU:
+SGD continues bitwise as 0.5.2 continued and Adam as torch continues from
+the same state. Each checkpoint holds the optimizer state dict that 0.5.2
+wrote: version 1 for one group, version 2 for two. Run from the repository
+root with the 0.5.2 release on the CPU:
 
     CUDA_VISIBLE_DEVICES="" uv run --isolated --no-project \\
         --with ember-mojo==0.5.2 --with numpy \\

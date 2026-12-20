@@ -517,7 +517,7 @@ struct PyParameter(Movable, Writable):
     def formula_address(py_self: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].param._value
         _check_formula_tensor(t)
-        return PythonObject(Int(UnsafePointer(to=t)))
+        return PythonObject(Int(Pointer(to=t)))
 
     @staticmethod
     def has_grad(py_self: PythonObject) raises -> PythonObject:
@@ -684,7 +684,7 @@ struct PyTensor(Movable, Writable):
         if s.is_int:
             raise Error("ember.compile requires float32 tensors")
         _check_formula_tensor(s.f)
-        return PythonObject(Int(UnsafePointer(to=s.f)))
+        return PythonObject(Int(Pointer(to=s.f)))
 
     def __init__(out self, var x: Tensor[DType.float32]) raises:
         self.f = x^
@@ -1552,8 +1552,8 @@ def _on_runtime_thread(body: Some[def() raises]) raises:
         return
     var failed = False
     var message = String()
-    var failed_ptr = UnsafePointer(to=failed)
-    var message_ptr = UnsafePointer(to=message)
+    var failed_ptr = Pointer(to=failed)
+    var message_ptr = Pointer(to=message)
 
     def task(i: Int) {imm body, imm failed_ptr, imm message_ptr}:
         if i != 0:
@@ -1697,7 +1697,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         `ember.compile` builds: they record on this tape from their own
         shared library. It is valid while the Python object lives."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return PythonObject(Int(UnsafePointer(to=t)))
+        return PythonObject(Int(Pointer(to=t)))
 
     @staticmethod
     def input(
@@ -2110,7 +2110,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
             return PythonObject(None)
         # The backward pass frees outputs of operations, never an input, and
         # only an input holds a NumPy array: no Python object goes here.
-        var tape = UnsafePointer(to=t)
+        var tape = Pointer(to=t)
 
         def body() raises {imm tape, imm v}:
             tape[].backward(v)
@@ -2195,8 +2195,8 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         if not on_cpu or s.large < s.runtime_min:
             return _id(_run_layers(t, v, list, params))
         var out = Value(0, 0)
-        var tape = UnsafePointer(to=t)
-        var out_ptr = UnsafePointer(to=out)
+        var tape = Pointer(to=t)
+        var out_ptr = Pointer(to=out)
 
         def body() raises {imm tape, imm out_ptr, imm v, imm list, imm params}:
             out_ptr[] = _run_layers(tape[], v, list, params)

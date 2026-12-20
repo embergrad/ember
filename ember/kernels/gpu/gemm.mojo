@@ -2258,15 +2258,13 @@ def _choose_async[
     var sms = policy.sms
 
     @always_inline
-    @__parameter
-    def run[T: Tiles](splits: Int) raises:
+    def run[T: Tiles](splits: Int) raises {imm}:
         _launch[dtype, A, B, C, T, accumulate](
             ctx, c, a, b, ga, gb, gc, m, n, k, batches, splits
         )
 
     @always_inline
-    @__parameter
-    def ordered[T: Tiles](slices: Int) raises:
+    def ordered[T: Tiles](slices: Int) raises {imm}:
         _launch[dtype, A, B, C, T, accumulate](
             ctx, c, a, b, ga, gb, gc, m, n, k, batches, slices, True
         )
@@ -2359,8 +2357,7 @@ def _gather[
     var sms = policy.sms
 
     @always_inline
-    @__parameter
-    def run[T: Tiles]() raises:
+    def run[T: Tiles]() raises {imm}:
         _launch[dtype, A, B, C, T, accumulate](
             ctx,
             c,

@@ -34,8 +34,7 @@ def _measure(n: Int, c: Int, h: Int, w: Int, tape_mode: Bool = False) raises:
     var ctx = gpu_context(Device.gpu())
 
     @always_inline
-    @__parameter
-    def run(fused: Bool) raises -> Tensor[B]:
+    def run(fused: Bool) raises {imm} -> Tensor[B]:
         if tape_mode:
             var tape = ag.Tape[B]()
             var leaf = tape.leaf(x.view())

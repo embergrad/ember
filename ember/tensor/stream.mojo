@@ -34,7 +34,7 @@ struct _HostStorage(Movable):
     """Keep the pages and their registration together through the last copy."""
 
     var ptr: DataPointer[DType.uint8]
-    var _ctx: DeviceContext
+    var _ctx: DeviceContext[]
     var _registration: Optional[DeviceBuffer[DType.uint8]]
     var _owned: Optional[HostBuffer[DType.uint8]]
 
@@ -203,7 +203,7 @@ struct Event(Movable):
 struct Stream(Movable):
     """An indexed stream on a GPU. Handles with the same index share a queue."""
 
-    var _ctx: DeviceContext
+    var _ctx: DeviceContext[]
     var _device: Device
 
     def __init__(out self, device: Device, index: Int = 0) raises:

@@ -139,8 +139,7 @@ def compare(n: Int) raises:
     a[15] = Int64(dy.size)
 
     @always_inline
-    @__parameter
-    def run(which: Int) raises:
+    def run(which: Int) raises {imm}:
         if which == 0:
             _weight_grad_small[3, False](
                 ctx, dw._gpu_ptr(), x._gpu_ptr(), dy._gpu_ptr(), g, s

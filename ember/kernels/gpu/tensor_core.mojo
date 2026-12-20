@@ -596,8 +596,7 @@ def _gemm_mma_kernel[
         var step_b = Int64(BK * B.k_step(gb))
 
         @always_inline
-        @__parameter
-        def issue(i: Int):
+        def issue(i: Int) {imm, mut ra, mut rb, mut oa, mut ob}:
             """Start the copies of tile i into its stage, if it exists. Tiles
             are issued in order, so the offsets move one tile per call."""
             var st = i % S
@@ -1079,8 +1078,7 @@ def _gemm_mma16_kernel[
         var step_b = Int64(BK * B.k_step(gb))
 
         @always_inline
-        @__parameter
-        def issue(i: Int):
+        def issue(i: Int) {imm, mut oa, mut ob}:
             """Start the copies of tile i into its stage, if it exists. Tiles
             are issued in order, so the offsets move one tile per call."""
             var st = i % S
@@ -1480,8 +1478,7 @@ def choose_mma[
     var sms = policy.sms
 
     @always_inline
-    @__parameter
-    def run[T: MmaTiles](splits: Int) raises:
+    def run[T: MmaTiles](splits: Int) raises {imm}:
         launch_mma[A, B, C, T, accumulate](
             ctx, c, a, b, ga, gb, gc, m, n, k, batches, splits
         )

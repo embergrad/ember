@@ -53,9 +53,9 @@ comptime GpuMemory = ArcPointer[_GpuMemory]
 
 
 struct _Contexts(Movable):
-    var contexts: List[Optional[DeviceContext]]
-    var transfers: List[Optional[DeviceContext]]
-    var recording: Optional[DeviceContext]
+    var contexts: List[Optional[DeviceContext[]]]
+    var transfers: List[Optional[DeviceContext[]]]
+    var recording: Optional[DeviceContext[]]
     """The context that records a captured step, if one is being recorded."""
     var recording_gpu: Int
     """The GPU of `recording`."""
@@ -65,8 +65,8 @@ struct _Contexts(Movable):
     """The memory from before the current recording that its step uses."""
 
     def __init__(out self):
-        self.contexts = List[Optional[DeviceContext]]()
-        self.transfers = List[Optional[DeviceContext]]()
+        self.contexts = List[Optional[DeviceContext[]]]()
+        self.transfers = List[Optional[DeviceContext[]]]()
         self.recording = None
         self.recording_gpu = -1
         self.recordings = 0
@@ -80,7 +80,7 @@ def _new_contexts() -> _Contexts:
 comptime _CONTEXTS = _Global["ember_gpu_contexts", _new_contexts]
 
 
-def gpu_context(device: Device) raises -> DeviceContext:
+def gpu_context(device: Device) raises -> DeviceContext[]:
     """The context of a GPU, created on first use.
 
     Not thread-safe on first use: create GPU tensors from one thread first.
@@ -120,7 +120,7 @@ def gpu_context(device: Device) raises -> DeviceContext:
         return state[].contexts[device.index].value()
 
 
-def _transfer_context(device: Device, index: Int) raises -> DeviceContext:
+def _transfer_context(device: Device, index: Int) raises -> DeviceContext[]:
     # MAX 26.7 default contexts have one selectable stream. Each additional
     # context supplies an independent queue on the same physical GPU.
     var base = gpu_context(device)
@@ -205,7 +205,7 @@ def take_kept() raises -> List[GpuMemory]:
     return kept^
 
 
-def _set_recording(device: Device, var ctx: Optional[DeviceContext]) raises:
+def _set_recording(device: Device, var ctx: Optional[DeviceContext[]]) raises:
     """Make `gpu_context(device)` return `ctx` until the next call; None
     ends the recording. Internal: `capture` uses it."""
     var state = _CONTEXTS.get_or_create_ptr()

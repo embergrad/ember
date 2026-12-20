@@ -562,11 +562,9 @@ def check_graph_output(mut results: TensorTestResults) raises:
         'v1 [shape=box, style=filled, fillcolor="#fde2c8", penwidth=2,',
         ' label="fc.weight\\n[4, 3]"];',
     )
+    results.assert_close(Float64(kept_param in dot), 1, "dot: a kept parameter")
     results.assert_close(
-        Float64(dot.find(kept_param) >= 0), 1, "dot: a kept parameter"
-    )
-    results.assert_close(
-        Float64(dot.find("v0 -> n0;") >= 0 and dot.find("n2 -> v5;") >= 0),
+        Float64("v0 -> n0;" in dot and "n2 -> v5;" in dot),
         1,
         "dot: edges",
     )

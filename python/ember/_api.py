@@ -82,8 +82,11 @@ def gpu_count() -> int:
 
 def set_float32_matmul_precision(precision: str) -> None:
     """Set the precision of float32 matrix products and convolutions on the
-    GPU, as `torch.set_float32_matmul_precision`: "highest" (the default)
-    computes in float32, "high" and "medium" allow TF32 tensor cores."""
+    GPU, as `torch.set_float32_matmul_precision`.
+
+    :param precision: ``"highest"`` (the default) computes in float32;
+        ``"high"`` and ``"medium"`` allow TF32 tensor cores.
+    """
     _ext.set_float32_matmul_precision(str(precision))
 
 
@@ -141,7 +144,11 @@ class _Layout:
         return wrap(raw)
 
     def __getitem__(self, key):
-        """Select integers, slices, new axes and one optional ellipsis."""
+        """Select elements along one or more axes.
+
+        :param key: An index or tuple of integers, slices, new axes
+            (``None``) and at most one ellipsis.
+        """
         keys = key if isinstance(key, tuple) else (key,)
         missing = len(self.shape) - sum(
             k is not None and k is not Ellipsis for k in keys
@@ -170,17 +177,31 @@ class _Layout:
         return x
 
     def select(self, dim, index):
-        """Remove one axis by choosing an element along it."""
+        """Remove one axis by choosing an element along it.
+
+        :param dim: Axis to remove.
+        :param index: Position along that axis.
+        """
         return self._primitive("select", operator.index(dim), operator.index(index))
 
     def narrow(self, dim, start, length):
-        """Share a consecutive range of an axis."""
+        """Share a consecutive range of an axis.
+
+        :param dim: Axis to narrow.
+        :param start: First position to include.
+        :param length: Number of positions to keep.
+        """
         return self._primitive(
             "narrow", operator.index(dim), operator.index(start), operator.index(length)
         )
 
     def split(self, split_size, dim=0):
-        """Split into chunks, allowing a shorter last chunk."""
+        """Split into chunks, allowing a shorter last chunk.
+
+        :param split_size: Positive number of elements per chunk along the axis.
+        :param dim: Axis to split.
+        :return: Tuple of views in input order.
+        """
         size = operator.index(split_size)
         if size <= 0:
             raise ValueError("split_size must be positive")
@@ -190,11 +211,17 @@ class _Layout:
         )
 
     def __matmul__(self, other):
-        """Multiply matrices with broadcast batch axes and vector promotion."""
+        """Multiply matrices with broadcast batch axes and vector promotion.
+
+        :param other: Right operand of ``@``.
+        """
         return self._primitive("matmul", self._handle(other))
 
     def matmul(self, other):
-        """Multiply vectors or batches of matrices."""
+        """Multiply vectors or batches of matrices.
+
+        :param other: Right operand with compatible inner and batch dimensions.
+        """
         return self @ other
 
     def __neg__(self):
@@ -206,7 +233,12 @@ class _Layout:
         return self.abs()
 
     def clamp(self, min=None, max=None):
-        """Clip to inclusive lower and upper bounds."""
+        """Clip to inclusive lower and upper bounds.
+
+        :param min: Optional lower bound.
+        :param max: Optional upper bound.
+        :raises ValueError: If neither bound is supplied.
+        """
         if min is None and max is None:
             raise ValueError("clamp needs at least one bound")
         return self._primitive(
@@ -216,77 +248,127 @@ class _Layout:
         )
 
     def where(self, condition, other):
-        """Choose this value where the boolean condition is true."""
+        """Choose this value where the boolean condition is true.
+
+        :param condition: Boolean tensor selecting elements.
+        :param other: Operand to use where the condition is false.
+        """
         return self._primitive(
             "where", _mask(condition), self._handle(self._operand(other))
         )
 
     def masked_fill(self, mask, value):
-        """Replace masked elements with a scalar."""
+        """Replace masked elements with a scalar.
+
+        :param mask: Boolean tensor marking elements to replace.
+        :param value: Replacement scalar.
+        """
         return self._primitive("masked_fill", _mask(mask), float(value))
 
     def topk(self, k, dim=-1, largest=True):
-        """Return ordered extreme values and their int64 indices."""
+        """Return ordered extreme values and their int64 indices.
+
+        :param k: Number of elements to select.
+        :param dim: Axis to select along.
+        :param largest: Select the largest values if true, the smallest otherwise.
+        """
         return self._primitive(
             "topk", operator.index(k), operator.index(dim), bool(largest)
         )
 
     def sort(self, dim=-1, descending=False):
-        """Return stable sorted values and their int64 indices."""
+        """Return stable sorted values and their int64 indices.
+
+        :param dim: Axis to sort.
+        :param descending: Sort from largest to smallest if true.
+        """
         return self._primitive("sort", operator.index(dim), bool(descending))
 
     def __radd__(self, other):
-        """Apply add with a scalar on the left."""
+        """Apply add with a scalar on the left.
+
+        :param other: Scalar addend.
+        """
         if not isinstance(other, Real):
             return NotImplemented
         return self._operand(other) + self
 
     def __rsub__(self, other):
-        """Apply sub with a scalar on the left."""
+        """Apply sub with a scalar on the left.
+
+        :param other: Scalar to subtract each element from.
+        """
         if not isinstance(other, Real):
             return NotImplemented
         return self._operand(other) - self
 
     def __rmul__(self, other):
-        """Apply mul with a scalar on the left."""
+        """Apply mul with a scalar on the left.
+
+        :param other: Scalar multiplier.
+        """
         if not isinstance(other, Real):
             return NotImplemented
         return self._operand(other) * self
 
     def __rtruediv__(self, other):
-        """Apply truediv with a scalar on the left."""
+        """Apply truediv with a scalar on the left.
+
+        :param other: Scalar numerator.
+        """
         if not isinstance(other, Real):
             return NotImplemented
         return self._operand(other) / self
 
     def __rpow__(self, other):
-        """Apply pow with a scalar on the left."""
+        """Apply pow with a scalar on the left.
+
+        :param other: Scalar base.
+        """
         if not isinstance(other, Real):
             return NotImplemented
         return self._operand(other) ** self
 
     def __lt__(self, other):
-        """Compare elementwise and return a boolean tensor."""
+        """Compare elementwise and return a boolean tensor.
+
+        :param other: Right operand of ``<``.
+        """
         return self._primitive("lt", self._handle(self._operand(other)))
 
     def __le__(self, other):
-        """Compare elementwise and return a boolean tensor."""
+        """Compare elementwise and return a boolean tensor.
+
+        :param other: Right operand of ``<=``.
+        """
         return self._primitive("le", self._handle(self._operand(other)))
 
     def __gt__(self, other):
-        """Compare elementwise and return a boolean tensor."""
+        """Compare elementwise and return a boolean tensor.
+
+        :param other: Right operand of ``>``.
+        """
         return self._primitive("gt", self._handle(self._operand(other)))
 
     def __ge__(self, other):
-        """Compare elementwise and return a boolean tensor."""
+        """Compare elementwise and return a boolean tensor.
+
+        :param other: Right operand of ``>=``.
+        """
         return self._primitive("ge", self._handle(self._operand(other)))
 
     def __eq__(self, other):
-        """Compare elementwise and return a boolean tensor."""
+        """Compare elementwise and return a boolean tensor.
+
+        :param other: Right operand of ``==``.
+        """
         return self._primitive("equal", self._handle(self._operand(other)))
 
     def __ne__(self, other):
-        """Compare elementwise and return a boolean tensor."""
+        """Compare elementwise and return a boolean tensor.
+
+        :param other: Right operand of ``!=``.
+        """
         return self._primitive("not_equal", self._handle(self._operand(other)))
 
     def exp(
@@ -314,19 +396,33 @@ class _Layout:
         return self._primitive("abs")
 
     def tril(self, diagonal=0):
-        """Keep the lower triangle."""
+        """Keep the lower triangle.
+
+        :param diagonal: Last diagonal to keep, positive above the main diagonal.
+        """
         return self._primitive("tril", operator.index(diagonal))
 
     def triu(self, diagonal=0):
-        """Keep the upper triangle."""
+        """Keep the upper triangle.
+
+        :param diagonal: First diagonal to keep, positive above the main diagonal.
+        """
         return self._primitive("triu", operator.index(diagonal))
 
     def gather(self, dim, index):
-        """Read elements at matching integer indices."""
+        """Read elements at matching integer indices.
+
+        :param dim: Axis to index.
+        :param index: Integer tensor specifying a position per output element.
+        """
         return self._primitive("gather", operator.index(dim), index._t)
 
     def index_select(self, dim, index):
-        """Select along one axis using a vector of indices."""
+        """Select along one axis using a vector of indices.
+
+        :param dim: Axis to index.
+        :param index: One-dimensional integer tensor of positions to select.
+        """
         return self._primitive("index_select", operator.index(dim), index._t)
 
     def _new_shape(self, shape):
@@ -344,53 +440,95 @@ class _Layout:
         return dims
 
     def expand(self: _LayoutType, *shape) -> _LayoutType:
-        """Expand singleton axes as a shared view. Use -1 to keep a size."""
+        """Expand singleton axes as a shared view.
+
+        :param shape: Target sizes. Use -1 to keep a size.
+        """
         return self._transform("expand", *shape)
 
     def broadcast_to(self: _LayoutType, shape) -> _LayoutType:
-        """Share storage with a compatible explicit shape."""
+        """Share storage with a compatible explicit shape.
+
+        :param shape: Target sizes after broadcasting.
+        """
         return self._transform("broadcast_to", shape)
 
     def sum(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
-        """Sum over the given axes or all elements."""
+        """Sum over the given axes or all elements.
+
+        :param dim: Axis or axes to reduce, or ``None`` for all axes.
+        :param keepdim: Retain reduced axes with size one.
+        """
         return self._reduce("sum", _settings(dim, keepdim))
 
     def mean(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
-        """Average over the given axes or all elements."""
+        """Average over the given axes or all elements.
+
+        :param dim: Axis or axes to reduce, or ``None`` for all axes.
+        :param keepdim: Retain reduced axes with size one.
+        """
         return self._reduce("mean", _settings(dim, keepdim))
 
     def max(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
-        """Maximum values. Tied elements share gradients equally."""
+        """Maximum values. Tied elements share gradients equally.
+
+        :param dim: Axis or axes to reduce, or ``None`` for all axes.
+        :param keepdim: Retain reduced axes with size one.
+        """
         return self._reduce("max", _settings(dim, keepdim))
 
     def min(self: _LayoutType, dim=None, keepdim: bool = False) -> _LayoutType:
-        """Minimum values. Tied elements share gradients equally."""
+        """Minimum values. Tied elements share gradients equally.
+
+        :param dim: Axis or axes to reduce, or ``None`` for all axes.
+        :param keepdim: Retain reduced axes with size one.
+        """
         return self._reduce("min", _settings(dim, keepdim))
 
     def var(
         self: _LayoutType, dim=None, keepdim: bool = False, *, correction: int = 1
     ) -> _LayoutType:
-        """Variance with divisor N minus correction."""
+        """Variance with divisor N minus correction.
+
+        :param dim: Axis or axes to reduce, or ``None`` for all axes.
+        :param keepdim: Retain reduced axes with size one.
+        :param correction: Degrees of freedom to subtract from the count.
+        """
         return self._reduce("var", _settings(dim, keepdim, correction))
 
     def std(
         self: _LayoutType, dim=None, keepdim: bool = False, *, correction: int = 1
     ) -> _LayoutType:
-        """Standard deviation with divisor N minus correction."""
+        """Standard deviation with divisor N minus correction.
+
+        :param dim: Axis or axes to reduce, or ``None`` for all axes.
+        :param keepdim: Retain reduced axes with size one.
+        :param correction: Degrees of freedom to subtract from the count.
+        """
         return self._reduce("std", _settings(dim, keepdim, correction))
 
     def argmax(self: _LayoutType, dim=None, keepdim: bool = False) -> Tensor:
-        """First maximum index along one axis or in flattened order, as int32."""
+        """First maximum index along one axis or in flattened order, as int32.
+
+        :param dim: Axis to search, or ``None`` for flattened order.
+        :param keepdim: Retain reduced axes with size one.
+        """
         return self._reduce("argmax", _settings(dim, keepdim))
 
     def view(self: _LayoutType, *shape) -> _LayoutType:
-        """Share storage, optionally giving a contiguous tensor a new shape."""
+        """Share storage, optionally giving a contiguous tensor a new shape.
+
+        :param shape: Optional target sizes, with at most one -1 to infer.
+        """
         if not shape:
             return self._transform("alias")
         return self._transform("view", self._new_shape(shape))
 
     def reshape(self: _LayoutType, *shape) -> _LayoutType:
-        """Reshape with at most one inferred size. Tape values may share storage."""
+        """Reshape with at most one inferred size. Tape values may share storage.
+
+        :param shape: Target sizes preserving the element count. Use -1 to infer a size.
+        """
         return self._transform("reshape", self._new_shape(shape))
 
     def clone(self: _LayoutType) -> _LayoutType:
@@ -402,23 +540,42 @@ class _Layout:
         return self._transform("contiguous")
 
     def slice(self: _LayoutType, i: int, j: int, rows: int, cols: int) -> _LayoutType:
-        """Share a rectangle starting at row i and column j."""
+        """Share a rectangle starting at row i and column j.
+
+        :param i: First row.
+        :param j: First column.
+        :param rows: Number of rows.
+        :param cols: Number of columns.
+        """
         return self._transform("slice", i, j, rows, cols)
 
     def permute(self: _LayoutType, *dims) -> _LayoutType:
-        """Share storage with axes in the requested order."""
+        """Share storage with axes in the requested order.
+
+        :param dims: Permutation of the input axes.
+        """
         return self._transform("permute", *dims)
 
     def squeeze(self: _LayoutType, dim: int | None = None) -> _LayoutType:
-        """Share storage and remove singleton axes, optionally just one."""
+        """Share storage and remove singleton axes, optionally just one.
+
+        :param dim: Axis to squeeze, or ``None`` for all singleton axes.
+        """
         return self._transform("squeeze", [] if dim is None else [dim])
 
     def unsqueeze(self: _LayoutType, dim: int) -> _LayoutType:
-        """Share storage and insert a singleton dimension."""
+        """Share storage and insert a singleton dimension.
+
+        :param dim: Position of the inserted axis.
+        """
         return self._transform("unsqueeze", operator.index(dim))
 
     def transpose(self: _LayoutType, dim0: int, dim1: int) -> _LayoutType:
-        """Return an independent contiguous copy with two axes swapped."""
+        """Return an independent contiguous copy with two axes swapped.
+
+        :param dim0: First axis to swap.
+        :param dim1: Second axis to swap.
+        """
         return self._transform("transpose", dim0, dim1)
 
     @property
@@ -436,6 +593,10 @@ class Tensor(_Layout):
     `Tensor(array, device="gpu")` copies an array there; integer arrays
     default to int32. Use dtype="int64" for wide labels. On a tape, `tape.input(tensor)` uses it
     without a copy.
+
+    :param data: Array-like data to copy.
+    :param device: Destination CPU or GPU.
+    :param dtype: Optional element type, inferred from the data if omitted.
     """
 
     __slots__ = ("_t", "_shape", "_dtype")
@@ -457,7 +618,12 @@ class Tensor(_Layout):
 
     @staticmethod
     def zeros(shape, dtype: str = "float32", device: str = "cpu") -> Tensor:
-        """A tensor of zeros; `dtype` is "float32", "int32", "int64" or "bool"."""
+        """A tensor of zeros.
+
+        :param shape: Length or sequence of axis sizes.
+        :param dtype: ``"float32"``, ``"int32"``, ``"int64"`` or ``"bool"``.
+        :param device: Device on which to allocate the tensor.
+        """
         dtype = _dtype(dtype)
         shape = (shape,) if isinstance(shape, int) else tuple(shape)
         return Tensor(_ext.tensor_zeros(list(shape), dtype, _device(device)))
@@ -492,7 +658,11 @@ class Tensor(_Layout):
         return self._t.item()
 
     def to(self, device=None, *, dtype=None) -> Tensor:
-        """Move to a device and optionally convert the element type."""
+        """Move to a device and optionally convert the element type.
+
+        :param device: Destination device, or ``None`` to stay on this device.
+        :param dtype: Target element type, or ``None`` to keep the current type.
+        """
         x = self if device is None else Tensor(self._t.to(_device(device)))
         return (
             x
@@ -501,11 +671,17 @@ class Tensor(_Layout):
         )
 
     def cast(self, dtype) -> Tensor:
-        """Convert elements on the current device."""
+        """Convert elements on the current device.
+
+        :param dtype: Target element type.
+        """
         return self.to(dtype=dtype)
 
     def stride(self, dim: int | None = None) -> tuple | int:
-        """Element steps for all dimensions or one selected dimension."""
+        """Element steps for all dimensions or one selected dimension.
+
+        :param dim: Axis to inspect, or ``None`` for all axes.
+        """
         strides = tuple(self._t.strides())
         return strides if dim is None else strides[operator.index(dim)]
 
@@ -521,7 +697,10 @@ class Tensor(_Layout):
         return Tensor(self._t.reduce(op, settings))
 
     def sum_to_shape(self, shape) -> Tensor:
-        """Sum over axes introduced or repeated by broadcasting."""
+        """Sum over axes introduced or repeated by broadcasting.
+
+        :param shape: Original shape before broadcasting.
+        """
         return self._reduce("sum_to_shape", _settings(shape, False))
 
     def _binary(self, op, other):
@@ -531,23 +710,38 @@ class Tensor(_Layout):
         return Tensor(self._t.binary(op, other._t))
 
     def __add__(self, other: Tensor) -> Tensor:
-        """`x + y` on broadcastable float32 tensors."""
+        """`x + y` on broadcastable float32 tensors.
+
+        :param other: Right addend.
+        """
         return self._binary("add", other)
 
     def __sub__(self, other: Tensor) -> Tensor:
-        """`x - y` on broadcastable float32 tensors."""
+        """`x - y` on broadcastable float32 tensors.
+
+        :param other: Operand to subtract.
+        """
         return self._binary("sub", other)
 
     def __mul__(self, other: Tensor) -> Tensor:
-        """`x * y` on broadcastable float32 tensors."""
+        """`x * y` on broadcastable float32 tensors.
+
+        :param other: Elementwise multiplier.
+        """
         return self._binary("mul", other)
 
     def __truediv__(self, other: Tensor) -> Tensor:
-        """`x / y` on broadcastable float32 tensors."""
+        """`x / y` on broadcastable float32 tensors.
+
+        :param other: Elementwise divisor.
+        """
         return self._binary("div", other)
 
     def __pow__(self, other: Tensor) -> Tensor:
-        """`x ** y` on broadcastable float32 tensors."""
+        """`x ** y` on broadcastable float32 tensors.
+
+        :param other: Elementwise exponent.
+        """
         return self._binary("pow", other)
 
     def _transform(self, op, *dims):
@@ -560,6 +754,8 @@ class Tensor(_Layout):
         A copy between the host and a GPU waits until it is done. In a
         captured step, a copy from a `Value` on the same GPU is recorded
         with the step: the way to keep the loss of each replay.
+
+        :param src: Array, tensor or tape value with the same shape.
         """
         if isinstance(src, Value):
             src._tape._check(src)
@@ -585,7 +781,11 @@ class StepGraph:
     GPU work with one call and returns without waiting.
 
     The graph keeps the memory of the tensors that the step uses: a replay
-    is valid after the model, the optimizer and the tape are gone."""
+    is valid after the model, the optimizer and the tape are gone.
+
+    :param graph: Native graph recorded by ``capture``.
+    :param device: GPU on which the step was recorded.
+    """
 
     __slots__ = ("_g", "device")
 
@@ -618,6 +818,11 @@ def capture(step, device: str = "gpu") -> StepGraph:
       Scalars passed to compiled formulas keep their captured values.
     - `step` cannot copy between the host and the GPU: `numpy()`, `item()`
       and arrays as inputs raise an error while it is recorded.
+
+    :param step: Function without arguments to record.
+    :param device: GPU on which to record the step.
+    :return: Graph ready to replay.
+    :raises ValueError: If the device is not a GPU.
     """
     d = _device(device)
     if not d.startswith("gpu"):
@@ -643,6 +848,11 @@ def run(fn, *args, **kwargs):
     `signal.signal`, does not work inside `fn`. A call of `run` inside
     `fn`, or while another thread uses `run`, calls `fn` directly. Other
     Python threads run Ember's CPU kernels serially during the callback.
+
+    :param fn: Callable to run.
+    :param args: Positional arguments for the callable.
+    :param kwargs: Keyword arguments for the callable.
+    :return: The callable's result.
     """
     if not _run_lock.acquire(blocking=False):
         return fn(*args, **kwargs)
@@ -726,6 +936,8 @@ class Tape:
     float32 and are rounded as they enter the tape, products accumulate in
     float32, parameter gradients are widened to float32 for the optimizer,
     and `Value.numpy` returns float32.
+
+    :param dtype: Computation type, ``"float32"`` or ``"bfloat16"``.
     """
 
     def __init__(self, dtype: str = "float32") -> None:
@@ -743,6 +955,9 @@ class Tape:
         A float32 C-contiguous array is used without a copy, so it must not
         change until `reset`. Other arrays are converted first. A float32
         `Tensor` is used without a copy, on its device.
+
+        :param array: Input array or float32 tensor.
+        :param name: Optional name on the tape.
         """
         if isinstance(array, Tensor):
             self._arrays.append(array)
@@ -752,16 +967,27 @@ class Tape:
         return Value(self, self._tape.input(a, name))
 
     def leaf(self, array, name: str = "") -> Value:
-        """Add a copy of `array` as a value that gets a gradient."""
+        """Add a copy of `array` as a value that gets a gradient.
+
+        :param array: Data to copy into the leaf.
+        :param name: Optional name on the tape.
+        """
         return Value(self, self._tape.leaf(_f32(array), name))
 
     def param(self, p: Parameter, name: str = "") -> Value:
         """Add a parameter. Its gradient goes into the parameter, where an
-        optimizer reads it."""
+        optimizer reads it.
+
+        :param p: Parameter to record.
+        :param name: Name on the tape, defaulting to the parameter's name.
+        """
         return Value(self, self._tape.param(p._p, name or p.name))
 
     def backward(self, loss: Value) -> None:
-        """Calculate the gradients of a scalar `loss`."""
+        """Calculate the gradients of a scalar `loss`.
+
+        :param loss: Scalar value on this tape to differentiate.
+        """
         self._check(loss)
         self._tape.backward(loss._id)
 
@@ -808,7 +1034,11 @@ class Tape:
 
 
 class Value(_Layout):
-    """A tensor on a tape. Operations on values are recorded for `backward`."""
+    """A tensor on a tape. Operations on values are recorded for `backward`.
+
+    :param tape: Tape that owns the value.
+    :param id: Identifier of the value on the current tape step.
+    """
 
     __slots__ = ("_id", "_step", "_tape")
 
@@ -910,23 +1140,38 @@ class Value(_Layout):
         return self.reshape(self.shape[0], -1)
 
     def __add__(self, other: Value) -> Value:
-        """`x + y` for broadcastable values on one tape."""
+        """`x + y` for broadcastable values on one tape.
+
+        :param other: Right addend.
+        """
         return self._op2("add", other)
 
     def __sub__(self, other):
-        """Subtract a scalar or broadcastable value."""
+        """Subtract a scalar or broadcastable value.
+
+        :param other: Operand to subtract.
+        """
         return self._op2("sub", other)
 
     def __truediv__(self, other):
-        """Divide by a scalar or broadcastable value."""
+        """Divide by a scalar or broadcastable value.
+
+        :param other: Elementwise divisor.
+        """
         return self._op2("div", other)
 
     def __pow__(self, other):
-        """Raise each element to a scalar or broadcastable exponent."""
+        """Raise each element to a scalar or broadcastable exponent.
+
+        :param other: Elementwise exponent.
+        """
         return self._op2("pow", other)
 
     def __mul__(self, other: Value) -> Value:
-        """`x * y`, element by element, for two values of one shape."""
+        """`x * y`, element by element, for two values of one shape.
+
+        :param other: Multiplier on the same tape.
+        """
         return self._op2("mul", other)
 
     def __repr__(self) -> str:
@@ -941,26 +1186,39 @@ class Value(_Layout):
 
 
 def relu(x):
-    """max(0, x) of a Value or an array."""
+    """max(0, x) of a Value or an array.
+
+    :param x: Tape value or array to transform elementwise.
+    """
     if isinstance(x, (Value, _Sym)):
         return x.relu()
     return _ext.relu(_f32(x))
 
 
 def relu_(x: Value) -> Value:
-    """ReLU in place on a tape: saves the memory of one activation."""
+    """ReLU in place on a tape: saves the memory of one activation.
+
+    :param x: Tape value to overwrite.
+    :return: Value to use in place of the input.
+    """
     return x.relu_()
 
 
 def sigmoid(x):
-    """The sigmoid of a Value or an array."""
+    """The sigmoid of a Value or an array.
+
+    :param x: Tape value or array to transform elementwise.
+    """
     if isinstance(x, (Value, _Sym)):
         return x.sigmoid()
     return _ext.sigmoid(_f32(x))
 
 
 def tanh(x):
-    """The tanh of a Value or an array."""
+    """The tanh of a Value or an array.
+
+    :param x: Tape value or array to transform elementwise.
+    """
     if isinstance(x, (Value, _Sym)):
         return x.tanh()
     return _ext.tanh(_f32(x))
@@ -980,6 +1238,10 @@ def linear(x, weight, bias=None):
 
     On a Value, `weight` and `bias` are Parameters or Values; on an array,
     they are arrays or Parameters.
+
+    :param x: Input batch.
+    :param weight: Matrix with one row per output feature.
+    :param bias: Optional offset per output feature.
     """
     if isinstance(x, Value):
         t = x._tape
@@ -1000,7 +1262,14 @@ def linear(x, weight, bias=None):
 
 
 def conv2d(x, weight, bias=None, stride: int = 1, padding: int = 0):
-    """A 2D convolution of NCHW images, as `torch.nn.functional.conv2d`."""
+    """A 2D convolution of NCHW images, as `torch.nn.functional.conv2d`.
+
+    :param x: Batch of NCHW images.
+    :param weight: Filters indexed by output channel, input channel, row and column.
+    :param bias: Optional offset per output channel.
+    :param stride: Step between adjacent windows along each spatial axis.
+    :param padding: Zero padding on each side.
+    """
     if isinstance(x, Value):
         t = x._tape
         w = _as_value(t, weight)
@@ -1016,7 +1285,11 @@ def conv2d(x, weight, bias=None, stride: int = 1, padding: int = 0):
 
 def max_pool2d(x, kernel: int, stride: int | None = None):
     """Max pooling of NCHW images over square windows, without padding.
-    `stride` defaults to `kernel`."""
+
+    :param x: Batch of NCHW images.
+    :param kernel: Side length of the pooling window.
+    :param stride: Step between windows, defaulting to ``kernel``.
+    """
     if kernel <= 0 or (stride is not None and stride <= 0):
         raise ValueError("max_pool2d requires positive kernel and stride")
     s = kernel if stride is None else stride
@@ -1031,7 +1304,12 @@ def cross_entropy(logits, labels):
     as `torch.nn.functional.cross_entropy`. On arrays it returns a float.
 
     On a GPU, labels in an int32 or int64 `Tensor` there stay on the GPU; an array of
-    labels is copied there at each call, which a captured step cannot do."""
+    labels is copied there at each call, which a captured step cannot do.
+
+    :param logits: Scores of shape (n, classes).
+    :param labels: Vector of n integer class indices.
+    :return: Scalar tape value for taped logits, or a float for arrays.
+    """
     if isinstance(labels, Tensor):
         if not isinstance(logits, Value):
             raise TypeError("labels in a Tensor need logits on a tape")
@@ -1051,8 +1329,12 @@ def cross_entropy(logits, labels):
 
 
 def mse_loss(prediction, target):
-    """The mean squared error. On a Value, `target` may be an array or a
-    Value; on arrays it returns a float."""
+    """The mean squared error.
+
+    :param prediction: Predicted array or tape value.
+    :param target: Matching array, or a tensor or value for a taped prediction.
+    :return: Scalar tape value for a taped prediction, or a float for arrays.
+    """
     if isinstance(prediction, Value):
         if not isinstance(target, Value):
             if not isinstance(target, Tensor) and prediction.device != "cpu":
@@ -1067,7 +1349,10 @@ def mse_loss(prediction, target):
 
 
 def seed(value: int) -> None:
-    """Seed the random numbers that initialize new layers."""
+    """Seed the random numbers that initialize new layers.
+
+    :param value: Integer seed for the shared random stream.
+    """
     _ext.seed(int(value))
 
 
@@ -1087,7 +1372,10 @@ def _validate_rng_state(state):
 
 
 def set_rng_state(state: np.ndarray) -> None:
-    """Restore a get_rng_state() snapshot between random operations."""
+    """Restore a get_rng_state() snapshot between random operations.
+
+    :param state: Snapshot of 11 uint32 Philox words, including the cache index.
+    """
     _validate_rng_state(state)
     _ext.set_rng_state(state.tolist())
 
@@ -1099,7 +1387,12 @@ def set_rng_state(state: np.ndarray) -> None:
 
 class Parameter:
     """A trainable float32 tensor and its gradient, shared between a layer,
-    the tapes it is used on and an optimizer."""
+    the tapes it is used on and an optimizer.
+
+    :param data: Initial parameter values.
+    :param name: Optional name used when recording the parameter on a tape.
+    :param device: Device on which to store the parameter.
+    """
 
     def __init__(self, data, name: str = "", device: str = "cpu") -> None:
         self._p = (
@@ -1151,12 +1444,20 @@ class Parameter:
         return bool(self._p.trainable())
 
     def requires_grad_(self, enabled: bool = True) -> Parameter:
-        """Freeze or unfreeze between steps. Freezing clears accumulated gradients."""
+        """Freeze or unfreeze between steps. Freezing clears accumulated gradients.
+
+        :param enabled: Track gradients if true, freeze otherwise.
+        :return: This parameter.
+        """
         self._p.set_trainable(bool(enabled))
         return self
 
     def assign(self, array) -> None:
-        """Overwrite the data with an array of the same shape."""
+        """Overwrite the data with an array of the same shape.
+
+        :param array: Replacement parameter values.
+        :raises ValueError: If the shapes differ.
+        """
         a = _f32(array)
         if a.shape != self.shape:
             raise ValueError(
@@ -1178,15 +1479,25 @@ class Module:
     def forward(self, x):
         """The output for `x`. A `Value` is recorded on its tape and gives
         a `Value`; an array runs directly and gives an array. A subclass
-        writes this method; call the module itself, `model(x)`, to use it."""
+        writes this method; call the module itself, `model(x)`, to use it.
+
+        :param x: Input array or tape value.
+        """
         raise NotImplementedError
 
     def __call__(self, x):
-        """`model(x)`: the same as `forward(x)`."""
+        """`model(x)`: the same as `forward(x)`.
+
+        :param x: Input passed to ``forward``.
+        """
         return self.forward(x)
 
     def requires_grad_(self, enabled: bool = True) -> Module:
-        """Set gradient tracking on every parameter between steps."""
+        """Set gradient tracking on every parameter between steps.
+
+        :param enabled: Track gradients if true, freeze otherwise.
+        :return: This module.
+        """
         for parameter in self.parameters():
             parameter.requires_grad_(enabled)
         return self
@@ -1262,7 +1573,12 @@ class Module:
     def register_buffer(
         self, name: str, tensor: Tensor, persistent: bool = True
     ) -> None:
-        """Attach a non-parameter tensor. Nonpersistent buffers move but are not saved."""
+        """Attach a non-parameter tensor. Nonpersistent buffers move but are not saved.
+
+        :param name: Attribute name for the buffer.
+        :param tensor: Contiguous tensor to register.
+        :param persistent: Include the buffer in the module state.
+        """
         if (
             not isinstance(name, str)
             or not name.isidentifier()
@@ -1289,7 +1605,11 @@ class Module:
         return [v for _, v in self.named_buffers()]
 
     def train(self, mode: bool = True) -> Module:
-        """Set `training` recursively. Gradient recording is independent of this flag."""
+        """Set `training` recursively. Gradient recording is independent of this flag.
+
+        :param mode: Use training mode if true, evaluation mode otherwise.
+        :return: This module.
+        """
         if type(mode) is not bool:
             raise TypeError("training mode must be a bool")
         for _, module in self.named_modules():
@@ -1305,6 +1625,10 @@ class Module:
 
         Only float32 master weights are supported. Integer and boolean buffers
         keep their dtype. Use a bfloat16 tape for mixed-precision computation.
+
+        :param device: Destination device, or ``None`` to keep the current devices.
+        :param dtype: Optional master weight type, restricted to float32.
+        :return: This module.
         """
         if dtype is not None and _dtype(dtype) != "float32":
             raise TypeError("modules require float32 master weights")
@@ -1381,8 +1705,9 @@ class Module:
     def state_dict(self, *, named: bool = False) -> dict[str, np.ndarray]:
         """Copy weights and persistent buffers to host arrays.
 
-        Pass `named=True` for dotted paths. The default keeps the positional
-        `p0`, `p1`, … keys and prefixes buffer paths with `buffer.`.
+        :param named: Use dotted paths if true. The default keeps the positional
+            ``p0``, ``p1``, … keys and prefixes buffer paths with ``buffer.``.
+        :return: Mapping from keys to independent arrays.
         """
         return {k: v.numpy() for k, v in self._state(named).items()}
 
@@ -1422,8 +1747,9 @@ class Module:
     def load_state_dict(self, state: dict, *, named: bool | None = None) -> None:
         """Validate all keys, shapes and dtypes before restoring in place.
 
-        By default positional keys are tried first, then dotted names. Set
-        `named=True` to require dotted names, including for fields named `p0`.
+        :param state: Mapping from keys to weight and buffer arrays.
+        :param named: By default positional keys are tried first, then dotted names.
+            Set ``True`` to require dotted names, including for fields named ``p0``.
         """
         for obj, value in self._validate_state_dict(state, named=named):
             if isinstance(obj, Parameter):
@@ -1436,7 +1762,13 @@ class Linear(Module):
     """y = x @ weight.T + bias, as `torch.nn.Linear`. The weight is
     [out_features, in_features], Xavier-uniform; the bias is zero. The
     weights are drawn on the CPU and copied to `device`, so a seed gives the
-    same model on every device."""
+    same model on every device.
+
+    :param in_features: Number of input features.
+    :param out_features: Number of output features.
+    :param bias: Include a trainable bias.
+    :param device: Device on which to store the parameters.
+    """
 
     def __init__(
         self,
@@ -1461,7 +1793,16 @@ class Linear(Module):
 
 class Conv2d(Module):
     """A 2D convolution over NCHW images, as `torch.nn.Conv2d` with square
-    kernels. He-uniform weights, a zero bias."""
+    kernels. He-uniform weights, a zero bias.
+
+    :param in_channels: Number of input channels.
+    :param out_channels: Number of output channels.
+    :param kernel_size: Side length of each square kernel.
+    :param stride: Step between windows along each spatial axis.
+    :param padding: Zero padding on each side.
+    :param bias: Include a trainable bias per output channel.
+    :param device: Device on which to store the parameters.
+    """
 
     def __init__(
         self,
@@ -1498,7 +1839,10 @@ class Conv2d(Module):
 
 
 class ReLU(Module):
-    """max(0, x). With `inplace=True` it overwrites its input on a tape."""
+    """max(0, x).
+
+    :param inplace: Overwrite the input on a tape if true.
+    """
 
     def __init__(self, inplace: bool = False) -> None:
         self.inplace = inplace
@@ -1534,7 +1878,11 @@ class Tanh(Module):
 
 class MaxPool2d(Module):
     """Max pooling of NCHW images over square windows, without padding, as
-    `torch.nn.MaxPool2d`. `stride` defaults to `kernel_size`."""
+    `torch.nn.MaxPool2d`.
+
+    :param kernel_size: Side length of the pooling window.
+    :param stride: Step between windows, defaulting to ``kernel_size``.
+    """
 
     def __init__(self, kernel_size: int, stride: int | None = None) -> None:
         if kernel_size <= 0 or (stride is not None and stride <= 0):
@@ -1614,7 +1962,10 @@ def _chain(x, row: list[tuple[Module, tuple]]):
 
 
 class Sequential(Module):
-    """Modules applied one after another."""
+    """Modules applied one after another.
+
+    :param modules: Layers in execution order.
+    """
 
     def __init__(self, *modules: Module) -> None:
         self.modules = list(modules)
@@ -1637,7 +1988,10 @@ class Sequential(Module):
         return _chain(x, row)
 
     def __getitem__(self, i: int) -> Module:
-        """`model[i]`: the module at position `i`."""
+        """`model[i]`: the module at position `i`.
+
+        :param i: Zero-based position, or a negative index from the end.
+        """
         return self.modules[i]
 
     def __len__(self) -> int:
@@ -1669,9 +2023,11 @@ def _params(params: Iterable[Parameter]) -> list:
 def clip_grad_norm_(parameters: Iterable[Parameter], max_norm: float) -> Tensor:
     """Clip the global L2 gradient norm in place and return its original value.
 
-    The result is a scalar float32 tensor on the parameters' device. Parameters
-    without a gradient are skipped. Pass a nonempty collection on one device
-    and a finite nonnegative limit. Call after backward and before step.
+    Parameters without a gradient are skipped. Call after backward and before step.
+
+    :param parameters: Nonempty collection of parameters on one device.
+    :param max_norm: Finite nonnegative limit on the global L2 norm.
+    :return: Original norm as a scalar float32 tensor on the parameters' device.
     """
     return Tensor(_ext.clip_grad_norm_(_params(parameters), float(max_norm)))
 
@@ -1679,8 +2035,10 @@ def clip_grad_norm_(parameters: Iterable[Parameter], max_norm: float) -> Tensor:
 def clip_grad_value_(parameters: Iterable[Parameter], clip_value: float) -> None:
     """Clamp each gradient in place to the range [-clip_value, clip_value].
 
-    The limit must be finite and nonnegative. Parameters without gradients
-    are skipped. Call after backward and before step.
+    Parameters without gradients are skipped. Call after backward and before step.
+
+    :param parameters: Nonempty collection of parameters to clip.
+    :param clip_value: Finite nonnegative limit on each gradient's magnitude.
     """
     _ext.clip_grad_value_(_params(parameters), float(clip_value))
 
@@ -2214,6 +2572,8 @@ class _Optimizer:
         buffers (for Adam exp_avg and exp_avg_sq, for SGD with momentum
         momentum_buffer, for RMSprop square_avg and as the settings need
         momentum_buffer and grad_avg, for Adagrad sum) of each parameter.
+
+        :return: A version 3 snapshot keyed by setting and parameter slot.
         """
         groups = self._settings
         state = {
@@ -2247,6 +2607,10 @@ class _Optimizer:
         fresh.
         Recapture training graphs after restoring a checkpoint. Changing
         group settings alone does not require recapture.
+
+        :param state: Optimizer snapshot returned by ``state_dict``.
+        :type state: dict[str, np.ndarray]
+        :raises ValueError: If the state is invalid or incompatible.
         """
         settings, steps, buffers = self._validate_state_dict(state)
         self._restore(settings, steps, buffers)
@@ -2266,13 +2630,20 @@ class _Optimizer:
 class SGD(_Optimizer):
     """Stochastic gradient descent, with the update of torch.optim.SGD.
 
-    Pass parameters or groups such as [{"params": weights}, {"params": biases,
-    "lr": 0.01}]. Groups take optional "lr", "momentum", "dampening",
-    "weight_decay" and "nesterov" overrides of the optimizer's arguments.
-    Without momentum or weight decay, p -= lr * grad. A group's nesterov,
+    Without momentum or weight decay, ``p -= lr * grad``. A group's nesterov,
     and whether its momentum is 0, can change until the first step and are
-    fixed after it. Every group with nesterov needs a momentum and zero
-    dampening.
+    fixed after it.
+
+    :param params: Parameters or groups such as ``[{"params": weights},
+        {"params": biases, "lr": 0.01}]``. Each group can override the
+        remaining arguments.
+    :param lr: Learning rate.
+    :param momentum: Momentum factor. Zero disables momentum.
+    :param dampening: Dampening of the gradient contribution to momentum
+        after the first update.
+    :param weight_decay: Coefficient of the parameter added to the gradient.
+    :param nesterov: Use Nesterov momentum. Each group that enables it
+        needs positive momentum and zero dampening.
     """
 
     _keys = ("lr", "momentum", "dampening", "weight_decay", "nesterov")
@@ -2323,29 +2694,37 @@ class SGD(_Optimizer):
 class Adam(_Optimizer):
     """Adam, with the defaults and the update of torch.optim.Adam.
 
-    Pass parameters or groups with "params" and optional "lr", "betas",
-    "eps", "weight_decay" and "decoupled_weight_decay" overrides. Each
-    parameter counts the steps in which it had a gradient, as in torch.
-    weight_decay adds weight_decay * p to the gradient; with
-    decoupled_weight_decay=True it scales p by 1 - lr * weight_decay
-    instead, as torch.optim.AdamW. A group's decoupled_weight_decay can
-    change until the first step and is fixed after it. On every device the
-    update rounds as torch's does on the CPU, with 1 - beta, the bias
-    corrections and the step size computed in double from these floats,
-    except that Ember's float32 square root, beta**step and the square root
-    of the second bias correction are correctly rounded. torch's beta**step,
+    Each parameter counts the steps in which it had a gradient, as in torch.
+    On every device the update rounds as torch's does on the CPU, with
+    ``1 - beta``, the bias corrections and the step size computed in double
+    from these floats,
+    except that Ember's float32 square root, ``beta**step`` and the square root
+    of the second bias correction are correctly rounded. torch's ``beta**step``,
     from the C library's pow, is one double step off in rare cases, and
-    torch takes that square root as pow(x, 0.5), so a float32 update can
-    differ by one float32 step in rare cases. Only a beta**step within a
-    factor of 1 + 2**-1993 of a rounding midpoint could round otherwise:
+    torch takes that square root as ``pow(x, 0.5)``, so a float32 update can
+    differ by one float32 step in rare cases. Only a ``beta**step`` within a
+    factor of ``1 + 2**-1993`` of a rounding midpoint could round otherwise:
     Ember then rounds down, one double step low, the same way on every
     device; no such power is known.
-    torch's float32 step counter stops at 2**24 and its bias corrections
+
+    torch's float32 step counter stops at ``2**24`` and its bias corrections
     with it; Ember counts on, but a state loads only with step counts
-    below 2**53. Settings whose step size lr / (1 - beta1) or decoupled factor
-    1 - lr * weight_decay would not be finite in float32 raise ValueError
-    when given; torch raises at the step instead, and for any step size
-    above the largest float32, which Ember accepts when it rounds to it.
+    below ``2**53``.
+
+    :param params: Parameters or groups with ``"params"`` and optional
+        overrides of the remaining arguments.
+    :param lr: Learning rate.
+    :param betas: Decay rates for the first and second moments, each in [0, 1).
+    :param eps: Positive constant added to the denominator.
+    :param weight_decay: Adds ``weight_decay * p`` to the gradient unless
+        decay is decoupled.
+    :param decoupled_weight_decay: Scale ``p`` by ``1 - lr * weight_decay``
+        instead, as torch.optim.AdamW. A group's decoupled_weight_decay can
+        change until the first step and is fixed after it.
+    :raises ValueError: When given settings whose step size ``lr / (1 - beta1)``
+        or decoupled factor ``1 - lr * weight_decay`` would not be finite in
+        float32. torch raises at the step instead, and for any step size
+        above the largest float32, which Ember accepts when it rounds to it.
     """
 
     _kind = 1
@@ -2406,14 +2785,23 @@ class AdamW(Adam):
     """AdamW, with the defaults and the update of torch.optim.AdamW.
 
     This is Adam with decoupled_weight_decay=True and a default weight_decay
-    of 0.01: each step scales p by 1 - lr * weight_decay before the Adam
+    of 0.01: each step scales ``p`` by ``1 - lr * weight_decay`` before the Adam
     update, and rounds as Adam does. The constructor takes no
     decoupled_weight_decay, as torch's does not, but a group may still set
-    "decoupled_weight_decay": False, as in torch. load_state_dict and
+    ``"decoupled_weight_decay": False``, as in torch. load_state_dict and
     checkpoint loads set decoupled_weight_decay=True on every group, as
     torch.optim.AdamW does when it loads a state. States and checkpoints
     name the kind Adam, so Adam and AdamW read each other's; an Adam loads
     an AdamW state with its decoupled_weight_decay unchanged.
+
+    :param params: Parameters or groups with ``"params"`` and optional
+        overrides of the remaining arguments and ``decoupled_weight_decay``.
+    :param lr: Learning rate.
+    :param betas: Decay rates for the first and second moments, each in [0, 1).
+    :param eps: Positive constant added to the denominator.
+    :param weight_decay: Weight decay coefficient, decoupled by default.
+    :raises ValueError: If the step size ``lr / (1 - beta1)`` or decoupled
+        factor ``1 - lr * weight_decay`` would not be finite in float32.
     """
 
     def __init__(
@@ -2443,13 +2831,21 @@ class AdamW(Adam):
 class RMSprop(_Optimizer):
     """RMSprop, with the defaults and the update of torch.optim.RMSprop.
 
-    Pass parameters or groups with "params" and optional "lr", "alpha",
-    "eps", "weight_decay", "momentum" and "centered" overrides. Each
-    parameter keeps square_avg, the running mean of its squared gradient,
+    Each parameter keeps square_avg, the running mean of its squared gradient,
     with momentum a momentum_buffer and when centered grad_avg, the
     running mean of its gradient. Each parameter counts the steps in which
     it had a gradient, as in torch. A group's centered, and whether its
     momentum is 0, can change until the first step and are fixed after it.
+
+    :param params: Parameters or groups with ``"params"`` and optional
+        overrides of the remaining arguments.
+    :param lr: Learning rate.
+    :param alpha: Smoothing factor for the running averages.
+    :param eps: Constant added after the square root in the denominator.
+    :param weight_decay: Coefficient of the parameter added to the gradient.
+    :param momentum: Momentum factor. Zero disables momentum.
+    :param centered: Subtract the squared running mean of the gradient
+        from the running mean of its square before taking the square root.
     """
 
     _kind = 2
@@ -2504,18 +2900,24 @@ class RMSprop(_Optimizer):
 class Adagrad(_Optimizer):
     """Adagrad, with the defaults and the update of torch.optim.Adagrad.
 
-    Pass parameters or groups with "params" and optional "lr", "lr_decay",
-    "weight_decay", "eps" and "initial_accumulator_value" overrides. Each
-    parameter keeps sum, the sum of its squared gradients, which starts at
+    Each parameter keeps sum, the sum of its squared gradients, which starts at
     initial_accumulator_value, and counts the steps in which it had a
     gradient, as in torch. Step t of a parameter uses the learning rate
-    lr / (1 + (t - 1) * lr_decay), computed in double from these floats as
+    ``lr / (1 + (t - 1) * lr_decay)``, computed in double from these floats as
     torch computes it. On every device the update rounds as torch's does
     on the CPU, except that Ember's float32 square root is correctly
-    rounded. A group's initial_accumulator_value applies to its own
-    parameters (torch gives every parameter the optimizer's) and can
-    change until the first step, which refills their sums; it is fixed
-    after it.
+    rounded.
+
+    :param params: Parameters or groups with ``"params"`` and optional
+        overrides of the remaining arguments.
+    :param lr: Learning rate before decay.
+    :param lr_decay: Learning rate decay per parameter step.
+    :param weight_decay: Coefficient of the parameter added to the gradient.
+    :param initial_accumulator_value: Starting sum of squared gradients.
+        A group's value applies to its own parameters (torch gives every
+        parameter the optimizer's) and can change until the first step,
+        which refills their sums; it is fixed after it.
+    :param eps: Constant added after the square root in the denominator.
     """
 
     _kind = 3
@@ -2585,48 +2987,92 @@ def _factory(op, shape, device, value=0):
 
 
 def ones(shape, *, device="cpu", dtype="float32"):
-    """Create a tensor filled with ones."""
+    """Create a tensor filled with ones.
+
+    :param shape: Length or sequence of axis sizes.
+    :param device: Destination device.
+    :param dtype: Element type.
+    :rtype: Tensor
+    """
     return full(shape, 1, device=device, dtype=dtype)
 
 
 def full(shape, fill_value, *, device="cpu", dtype="float32"):
-    """Create a constant tensor with the requested shape."""
+    """Create a constant tensor with the requested shape.
+
+    :param shape: Length or sequence of axis sizes.
+    :param fill_value: Scalar to repeat.
+    :param device: Destination device.
+    :param dtype: Element type.
+    :rtype: Tensor
+    """
     if _dtype(dtype) != "float32":
         return Tensor(np.full(shape, fill_value, dtype=dtype), device, dtype=dtype)
     return _factory("full", shape, device, float(fill_value))
 
 
 def zeros_like(x):
-    """Allocate zeros with the same shape, dtype and device as a tensor."""
+    """Allocate zeros with the same shape, dtype and device as a tensor.
+
+    :param x: Tensor to match.
+    :rtype: Tensor
+    """
     return Tensor.zeros(x.shape, x.dtype, x.device)
 
 
 def arange(start, stop=None, step=1, *, device="cpu", dtype="int64"):
-    """Create an integer range with an exclusive stop."""
+    """Create an integer range with an exclusive stop.
+
+    :param start: First integer, or the exclusive stop if passed alone.
+    :param stop: Exclusive end. If omitted, the range starts at zero.
+    :param step: Increment between successive integers.
+    :param device: Destination device.
+    :param dtype: Output element type.
+    :rtype: Tensor
+    """
     if stop is None:
         start, stop = 0, start
     return _factory("arange", (start, stop, step), device).cast(dtype)
 
 
 def rand(shape, *, device="cpu"):
-    """Sample uniform float32 values on the host and move to the device."""
+    """Sample uniform float32 values on the host and move to the device.
+
+    :param shape: Length or sequence of axis sizes.
+    :param device: Destination device.
+    :rtype: Tensor
+    """
     return _factory("rand", shape, device)
 
 
 def randn(shape, *, device="cpu"):
-    """Sample standard normal float32 values using the layer RNG."""
+    """Sample standard normal float32 values using the layer RNG.
+
+    :param shape: Length or sequence of axis sizes.
+    :param device: Destination device.
+    :rtype: Tensor
+    """
     return _factory("randn", shape, device)
 
 
 def where(condition, x, y):
-    """Choose between two broadcastable operands using a boolean tensor."""
+    """Choose between two broadcastable operands using a boolean tensor.
+
+    :param condition: Boolean tensor selecting elements.
+    :param x: Operand to use where the condition is true.
+    :param y: Operand to use where the condition is false.
+    """
     if isinstance(x, Real) and isinstance(y, _Layout):
         x = y._operand(x)
     return x.where(condition, y)
 
 
 def cat(tensors, dim=0):
-    """Concatenate along an existing dimension."""
+    """Concatenate along an existing dimension.
+
+    :param tensors: Nonempty sequence with matching sizes on the other axes.
+    :param dim: Axis along which to concatenate.
+    """
     xs = tuple(tensors)
     if not xs:
         raise ValueError("cat requires at least one input")
@@ -2636,12 +3082,21 @@ def cat(tensors, dim=0):
 
 
 def stack(tensors, dim=0):
-    """Join equal shapes along a new dimension."""
+    """Join equal shapes along a new dimension.
+
+    :param tensors: Nonempty sequence of inputs of the same shape.
+    :param dim: Position of the new axis.
+    """
     return cat([v.unsqueeze(dim) for v in tensors], dim)
 
 
 def one_hot(indices, num_classes=-1):
-    """Encode integer labels with a final int64 class axis."""
+    """Encode integer labels with a final int64 class axis.
+
+    :param indices: Integer tensor of class labels.
+    :param num_classes: Size of the class axis, or -1 to infer it from the labels.
+    :rtype: Tensor
+    """
     if not isinstance(indices, Tensor):
         raise TypeError("expected an integer tensor")
     return indices._primitive("one_hot", operator.index(num_classes))
@@ -2650,71 +3105,129 @@ def one_hot(indices, num_classes=-1):
 def exp(
     x,
 ):
-    """Compute the exponential."""
+    """Compute the exponential.
+
+    :param x: Tensor or tape value to transform elementwise.
+    """
     return x.exp()
 
 
 def log(
     x,
 ):
-    """Compute the natural logarithm."""
+    """Compute the natural logarithm.
+
+    :param x: Tensor or tape value to transform elementwise.
+    """
     return x.log()
 
 
 def sqrt(
     x,
 ):
-    """Take the square root."""
+    """Take the square root.
+
+    :param x: Tensor or tape value to transform elementwise.
+    """
     return x.sqrt()
 
 
 def abs(
     x,
 ):
-    """Take the absolute value."""
+    """Take the absolute value.
+
+    :param x: Tensor or tape value to transform elementwise.
+    """
     return x.abs()
 
 
 def tril(x, diagonal=0):
-    """Keep the lower triangle."""
+    """Keep the lower triangle.
+
+    :param x: Tensor or tape value with matrix axes last.
+    :param diagonal: Last diagonal to keep, positive above the main diagonal.
+    """
     return x.tril(diagonal)
 
 
 def triu(x, diagonal=0):
-    """Keep the upper triangle."""
+    """Keep the upper triangle.
+
+    :param x: Tensor or tape value with matrix axes last.
+    :param diagonal: First diagonal to keep, positive above the main diagonal.
+    """
     return x.triu(diagonal)
 
 
 def gather(x, dim, index):
-    """Read elements at matching integer indices."""
+    """Read elements at matching integer indices.
+
+    :param x: Tensor or tape value to read.
+    :param dim: Axis to index.
+    :param index: Integer tensor specifying a position per output element.
+    """
     return x.gather(dim, index)
 
 
 def index_select(x, dim, index):
-    """Select along one axis using a vector of indices."""
+    """Select along one axis using a vector of indices.
+
+    :param x: Tensor or tape value to read.
+    :param dim: Axis to index.
+    :param index: One-dimensional integer tensor of positions to select.
+    """
     return x.index_select(dim, index)
 
 
 def clamp(x, min=None, max=None):
-    """Clip to inclusive bounds."""
+    """Clip to inclusive bounds.
+
+    :param x: Tensor or tape value to clip.
+    :param min: Optional lower bound.
+    :param max: Optional upper bound.
+    :raises ValueError: If neither bound is supplied.
+    """
     return x.clamp(min, max)
 
 
 def split(x, split_size, dim=0):
-    """Split along an axis."""
+    """Split along an axis.
+
+    :param x: Tensor or tape value to split.
+    :param split_size: Positive chunk size. The last chunk may be shorter.
+    :param dim: Axis to split.
+    :return: Tuple of views in input order.
+    """
     return x.split(split_size, dim)
 
 
 def topk(x, k, dim=-1, largest=True):
-    """Return ordered extreme values and indices."""
+    """Return ordered extreme values and indices.
+
+    :param x: Tensor or tape value to search.
+    :param k: Number of elements to select.
+    :param dim: Axis to select along.
+    :param largest: Select the largest values if true, the smallest otherwise.
+    """
     return x.topk(k, dim, largest)
 
 
 def sort(x, dim=-1, descending=False):
-    """Return sorted values and indices."""
+    """Return sorted values and indices.
+
+    :param x: Tensor or tape value to sort.
+    :param dim: Axis to sort.
+    :param descending: Sort from largest to smallest if true.
+    """
     return x.sort(dim, descending)
 
 
 def masked_fill(x, mask, value):
-    """Replace masked elements with a scalar."""
+    """Replace masked elements with a scalar.
+
+    :param x: Tensor or tape value to fill.
+    :param mask: Boolean tensor marking elements to replace.
+    :param value: Replacement scalar.
+    """
     return x.masked_fill(mask, value)

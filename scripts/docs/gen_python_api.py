@@ -104,7 +104,7 @@ def callable_doc(name, node, fn):
     return dict(entry, signature=signature, name=node.name)
 
 
-def methods(cls):
+def methods(cls, defs):
     for node in cls.body:
         if not isinstance(node, ast.FunctionDef) or node.name in (
             "__init__",
@@ -116,6 +116,8 @@ def methods(cls):
         if any(ast.unparse(d) == f"{node.name}.setter" for d in node.decorator_list):
             continue
         yield node
+    for base in cls.bases:
+        yield from methods(defs[ast.unparse(base)], defs)
 
 
 class Source:
@@ -160,15 +162,15 @@ class Source:
             else {}
         )
         obj["attributes"] = list(attrs)
-        # Public methods of private mixins belong to the class that exposes them.
-        members = {f.name: f for f in methods(node)}
         for base in node.bases:
             parent = self.defs[ast.unparse(base)]
             if not parent.name.startswith("_"):
                 obj["base"] = parent.name
-            for f in methods(parent):
-                if f.name not in members or not ast.get_docstring(members[f.name]):
-                    members[f.name] = f
+        # Prefer the nearest documented override, including inherited mixin methods.
+        members = {}
+        for f in methods(node, self.defs):
+            if f.name not in members or not ast.get_docstring(members[f.name]):
+                members[f.name] = f
         obj["functions"] = []
         for method in members.values():
             item = callable_doc(method.name, method, method)

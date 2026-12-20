@@ -3,11 +3,20 @@
 import ast
 import unittest
 
-from gen_api import symbol_page
-from gen_python_api import callable_doc
+from gen_api import ROOT, symbol_page
+from gen_python_api import Source, callable_doc
 
 
 class ReferenceTest(unittest.TestCase):
+    def test_adamw_inherits_optimizer_methods_through_adam(self):
+        src = Source(ROOT / "python/ember")
+        adamw = src.entry("optim.AdamW")
+        self.assertEqual(adamw["base"], "Adam")
+        members = [m["name"] for m in adamw["functions"]]
+        self.assertIn("step", members)
+        self.assertIn("param_groups", members)
+        self.assertIn("load_state_dict", members)
+
     def test_shared_layout(self):
         fn = ast.parse('''
 def scale(x, *, factor: float = 1) -> float:

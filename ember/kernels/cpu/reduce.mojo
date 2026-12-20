@@ -160,8 +160,7 @@ def _sum_block[
     comptime w = simd_width_of[F64]()
 
     @always_inline
-    @__parameter
-    def term[width: Int](i: Int) -> SIMD[F64, width]:
+    def term[width: Int](i: Int) {imm} -> SIMD[F64, width]:
         var x = src.unsafe_load[width=width](i).cast[F64]()
         comptime if squared:
             var d = x - target.unsafe_load[width=width](i).cast[F64]()

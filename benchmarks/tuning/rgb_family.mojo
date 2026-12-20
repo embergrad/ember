@@ -41,8 +41,7 @@ def check(n: Int, h: Int, w: Int, o: Int) raises:
         for flag in range(2):
 
             @always_inline
-            @__parameter
-            def run(choice: Int) raises:
+            def run(choice: Int) raises {imm}:
                 _rgb_trial(
                     ctx,
                     s,

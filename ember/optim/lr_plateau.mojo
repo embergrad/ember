@@ -202,7 +202,8 @@ struct ReduceLROnPlateau(Movable):
             self._eps,
             best,
         ]
-        values.extend(self._floors)
+        for floor in self._floors:
+            values.append(floor)
         return values^
 
     def state_dict(

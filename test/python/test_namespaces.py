@@ -26,6 +26,7 @@ def test_training_namespaces():
         "LinearLR",
         "CosineAnnealingLR",
         "LambdaLR",
+        "ReduceLROnPlateau",
         "CosineAnnealingWarmRestarts",
     ]
     for name in schedules.__all__:

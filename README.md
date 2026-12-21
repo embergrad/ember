@@ -14,13 +14,20 @@ for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
 Requires **Mojo 1.3.0** and MAX 26.8.0 (pinned in `pyproject.toml`) and Linux or macOS.
 On Windows, use WSL. Ember 0.5.3 was the last release for Mojo 1.2.0.
 
-0.5.4-alpha.1 (`pip install ember-mojo==0.5.4a1`) changes only the toolchain.
-It reads and writes the same checkpoints and saved files as 0.5.3, and
-learning-rate schedulers come in stable 0.5.4. A native Mojo program that
-loads triton through Python, for example with a torch optimizer's `step()`,
-crashes under Mojo 1.3.0 unless it sets `sys.modules['triton'] = None` before
-importing torch. Python programs are not affected. See
-[Moving to 0.5.4](docs/project/moving-to-0.5.4.md).
+0.5.4 adds ten learning-rate schedulers in Mojo and Python: `StepLR`,
+`MultiStepLR`, `ExponentialLR`, `LinearLR`, `CosineAnnealingLR`,
+`CosineAnnealingWarmRestarts`, `LambdaLR`, `ReduceLROnPlateau`, `SequentialLR`
+and `OneCycleLR`, which also cycles momentum. They compute rates on the host,
+also update captured CUDA graphs, and match PyTorch 2.15.0's rates on the same
+machine. Checkpoints and saved files are unchanged; a scheduler saves its own
+state with `state_dict(step=...)`. Unlike PyTorch, only warm restarts take
+`step(epoch)`, and a scheduler resumes from saved state, not `last_epoch`.
+
+Coming from 0.5.3, 0.5.4 also moves to Mojo 1.3.0 and MAX 26.8.0. A native
+Mojo program that loads triton through Python, for example with a torch
+optimizer's `step()`, crashes under Mojo 1.3.0 unless it sets
+`sys.modules['triton'] = None` before importing torch. Python programs are not
+affected. See [Moving to 0.5.4](docs/project/moving-to-0.5.4.md).
 
 ## From Python
 

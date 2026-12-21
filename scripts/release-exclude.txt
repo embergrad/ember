@@ -1,0 +1,68 @@
+# Commits left out of CHANGELOG.md and the release notes (scripts/release.py).
+# Full hashes, one per line; '#' starts a comment. Keep commits that tell users
+# what changed; list handoffs, review fixups of unreleased code, tests and tooling.
+
+# 0.5.4: planning, release tooling and the skip gate
+eef7c131481056d0c1b1a11eb164afad761ffb28  # Clarify scheduler transitions and training regressions for 0.5.4 throu
+c284f71d1aad6783970ed439090999828032ee47  # Fail test runs that skip required GPU, torch or fault-injection covera
+a9474c967508dc7f85a115268072fd51cd839863  # Leave commits listed in scripts/release-exclude.txt out of the changel
+b47dc857d6030b70a8615bd93288f8c9c4feed80  # List the LambdaLR, plateau and SequentialLR fault-injection tests as f
+85d0960960e55b298f6df9df464f6c21e0a5897f  # List the OneCycleLR fault-injection test as a flagged-build skip
+
+# 0.5.4: StepLR skeleton handoff and review fixups (StepLR is named in the notes commit)
+ed3b3f53ca99d705763a092adbf04cc6a213e373  # Add two-group StepLR and paired scheduler state on Mojo 1.2 and 1.3
+4fd053a3fb376416ba00aa03a586adbffb92b87e  # Cover StepLR boundaries, resume, interrupted enqueues and graph lifeti
+eb4bf3a51ebabfe5db2573f0f7032015af9354d3  # Report rate checks through the native suite and document snapshot fiel
+01a35851736dc8cb5a12ddfeae8bd8cfddbbd163  # Preserve scheduled doubles on narrow group edits and validate direct r
+df38530058eaf0b0401c1701b4e0e64ed45c6a4c  # Define the owned SequentialLR child variant and restrict composition t
+7708ca70ce4309b0a0fb87c9dd83902a55c57360  # Validate and apply tick zero before publishing native scheduler bases
+006d67b5a4e49b04ab6515f5b5125dd88ce05154  # Keep direct group zero edits pending and trace only scheduled device w
+182bc34fcdcb5f4a2cbd481fa7e4d7f16f5ffe7c  # Stage scheduler history with the tick and recover interrupted restores
+c5c8410e2f7fd491ef620d3715d676f9405bc4f8  # Expose optimizer enqueue fault injection only in test builds
+c0c69af6619af6d04b1dcc7b86091e7455f479c3  # Round-trip integer and floating history with staged Python and Mojo pr
+013bad4bd7b2fc0a3e54ddad1d3a9d905a22af98  # Compile out native optimizer fault injection and document tick-zero re
+
+# 0.5.4: registrations (each class has its own feature commit)
+d832d6d48c2aaf22c3d61040e45a883829ea4d73  # Register MultiStepLR in Mojo and Python
+7756a7faf04572f4b8a3ff3a0dfa7819c6b90e52  # Register ExponentialLR in Mojo and Python
+4c44e7e5645426acc043a2ec4f23548795345650  # Register LinearLR in Mojo and Python
+6dee038dfef4788494c6ee67dd23d9e3ee17c724  # Register CosineAnnealingLR in Mojo and Python
+39a5a80dc7800cabc93e1a59cadc81b1b5aa51b8  # Register CosineAnnealingWarmRestarts in Mojo and Python
+fa7b4a51785a4b03ed38eab27101755217a8a29c  # Register LambdaLR in Mojo and Python
+31b5ae959a3efb58d146942853db8b017a61f4dd  # Register ReduceLROnPlateau in Mojo and Python
+c44480e0eaab5e6eb6649c8aa4c2210994efe524  # Register SequentialLR in Mojo and Python
+4753afca49bfc63376746f83f36130ef6e33c476  # Register OneCycleLR in Mojo and Python
+
+# 0.5.4: scheduler family fixups, refactors and tests
+dd96de99899315a96cc8490c116374fa1cb01b7a  # Commit native LambdaLR initialization as a single transition
+d85e1215e344cc70071546cfc15f06b8f1d459f4  # Check plateau input validation and LambdaLR epoch progression
+6bc8bb5f43101ac5fa9d6c849fe18757b97c4e28  # Pack plateau floors without consuming the scheduler list
+1952aad68b98e225d7035032f660c939fa47aa05  # Use shared scheduler construction, recovery and native history vectors
+8710aea80901f8f6128d5efdbd2e334f5c98430c  # Round-trip plateau history through the shared progress and snapshot ho
+790026ccdfe5b6f265a38e747c040e85e730f33e  # Stage warm restart phases across sequence switches, recovery and resum
+5dc2fccb977d309801ac034e009c59007af1b195  # Dispatch through concrete variant arms on stock Mojo
+fc2d4082add0643144a250357f59c47d35e259fb  # Tie each borrowed schedule to the lifetime of its child variant
+204b9ff82d5c2830c5e81d6d9f8eadcd9ff293a2  # Borrow move-only children by index when snapshotting
+e4c5c2bb539371a9392d9bcb7c6613a8309ee112  # Reject ticks beyond v1 counters before callbacks and gate injected rep
+3567e84692d9cdde55bf78d24304dd35ed5687f7  # Pair OneCycleLR history with live optimizer settings across restore an
+a9d4b17b7dd580a65b275a0626d84e67e8114e9f  # Use growable lists for OneCycleLR phase endpoints and rows
+c0df75c04b4270b9cc15c0fe8b7e2ce8b8753816  # Reject OneCycle momentum buffer changes before initialization and docu
+2f4dc56c9736b6b5fad30496bbfec716dca9205a  # Keep chain progress in the shared scheduler snapshot and restore path
+e8888d732531cfe8033375163e4cfc824ac7d42e  # Borrow chain scheduler cores with the enclosing scheduler origin
+4320a416450c354aa6df4047304e7495b9d60d2a  # Restore fractional jumps on either side of rounded restart boundaries
+81195d020f3740d2c8c71027c64217113d4ccf12  # Reject chain ticks that would overflow the scheduler snapshot counter
+915811d92f0833eabb7470744779f791158b0cc0  # Run restart enqueue failure recovery only with the optimizer test hook
+3d003ad45a9353cd6a16ead754f84303f7f5829e  # Use the shared native test flag for scheduler recovery cases
+88e0564cdf1c73face49eea55ba2fced3e3c3b76  # Gate OneCycle replay fault injection on the Mojo 1.3 optimizer test bu
+38c990ca813801ef187ebd0db0fc5212dbe571b4  # Canonicalize MultiStepLR milestones for order-independent snapshot res
+7ba32800700fe8e712b9cfa789526d1b07bd7f0e  # Use Mojo 1.3 Int.max in scheduler bounds and overflow tests
+bb6e80716445ce9ff3f910f39b657297ec3e471d  # Check both ticks around each OneCycle phase end for zero momentum
+b4c46d7f305a79bc08bef3b7c164f8759f1f76db  # Resume LambdaLR across callback layouts and guard SequentialLR dispatc
+
+# 0.5.4: parity and overhead harness
+6323620b28f201a0462c877ea0d08698d91484d5  # Generate portable StepLR reference rates with torch 2.15.0
+f2c07f978c45905852b342003d2bc2312da8cdf7  # Compare StepLR with matched manual writes and gate paired wall overhea
+39c1fd333dff6e26513f7647f27fec33a78e6fc4  # Share the timing loop through the schedulable optimizer trait
+1e63a698048563e59b7bc8fddc7e068a4bbcfeb6  # Check rates and actual optimizer updates at torch scheduler boundaries
+41255c1ef214d97ea913b0d99490cdc5785d2372  # Store torch 2.15 StepLR rates used before each of eleven updates
+a8f9408b319d3fa0b9b8ce911be134e0e6ec2938  # Distinguish asynchronous CUDA fills from kernels and reject in-step co

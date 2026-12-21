@@ -40,6 +40,7 @@ FAULT_TESTS = {
     "test_lr_lambda.py::test_no_callback_on_recovery",
     "test_lr_plateau.py::test_failed_write_stages_history",
     "test_lr_sequential.py::test_failed_switch_preserves_both_children",
+    "test_lr_onecycle.py::test_final_enqueue_failure_is_not_an_invalid_extrapolation",
 }
 
 # Reviewed skips that are expected in every run, as (test, reason) patterns.

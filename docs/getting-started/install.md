@@ -5,8 +5,10 @@ your program imports it from the repository root with `-I .`.
 
 ## Requirements
 
-- **Official Mojo 1.2.0 and MAX 26.7.0.** `pyproject.toml` pins both versions
-  for development and releases. No experimental patches are required.
+- **Official Mojo 1.3.0 and MAX 26.8.0.** `pyproject.toml` pins both versions
+  for development and releases. No experimental patches are required. Mojo
+  1.2.0 is no longer supported; Ember 0.5.3 was its last release. See
+  [Moving to 0.5.4](../project/moving-to-0.5.4.md).
 - **Linux or macOS.** Mojo does not run directly on Windows. On Windows, use WSL 2 with
   Ubuntu.
 - **[uv](https://docs.astral.sh/uv/)** to install Mojo and the Python packages.

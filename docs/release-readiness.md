@@ -20,8 +20,9 @@ tracks progress. The release step updates the package version and lockfile.
 
 ## Candidate checks
 
-1. Use the official Mojo 1.2.0 toolchain. Check the operation manifest
-   and gradient coverage with `uv run python test/check_operations.py`.
+1. Use the official Mojo 1.3.0 and MAX 26.8.0 toolchain. Check the
+   operation manifest and gradient coverage with
+   `uv run python test/check_operations.py`.
    Inspect missing and skipped cases alongside the passing tests.
 2. Run `make test` and `make test-python`. Repeat the installed-wheel
    checkpoint and module tests with a visible GPU and with

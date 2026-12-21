@@ -40,7 +40,8 @@ Version 1.0 promises three things:
 
 ### Development rules
 
-- Keep the official Mojo 1.2.0 toolchain supported. The custom SDK is optional.
+- Keep the official Mojo 1.3.0 and MAX 26.8.0 toolchain supported. The custom
+  SDK is optional. Ember 0.5.3 was the last release for Mojo 1.2.0.
 - Align the Python and Mojo APIs with each other and with PyTorch's naming
   and behavior. Document differences and test numerical agreement.
 - Preserve existing checkpoints. Test loading earlier saves and resuming

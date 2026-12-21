@@ -141,9 +141,11 @@ See [autograd design](autograd/design.md#how-mojo-affects-the-design) and
 
 ## Local toolchain investigation
 
-**Development and release baseline.** Use official Mojo 1.2.0 and
-MAX 26.7.0 for development, CI, release builds and published benchmarks.
-No custom compiler or library is required.
+**Development and release baseline.** From Ember 0.5.4-alpha.1, use
+official Mojo 1.3.0 and MAX 26.8.0 for development, CI, release builds and
+published benchmarks. Ember 0.5.3 was the last release for Mojo 1.2.0 and
+MAX 26.7.0. No custom compiler or library is required. The experiments
+below used the 1.2.0 toolchain.
 
 **Stable-source experiments.** The [public 1.2.0 tag](https://github.com/modular/modular/tree/527d069ee11a41ac5320af1f9402db0a66b2b868)
 yielded a CPU-only compiler in our build. The [six patches on the fork](https://github.com/nico-byte/modular/tree/0d89f5ee9ba97db9f101825f61e8910805f71a15)
@@ -338,6 +340,9 @@ includes both callback fixes. The default `ember-build` and Python paths
 use generated overloads on official Mojo 1.2.0. Activating the .5 SDK
 for a command selects the generic implementation. The dev2 snapshot is
 also recognized. Installing the SDK alone leaves the default unchanged.
+These steps apply to Ember 0.5.3. From 0.5.4-alpha.1, Ember requires Mojo
+1.3.0, selects generated overloads with every SDK and rejects
+`EMBER_MAP_BACKEND=generic` until an SDK for 1.3.0 is supported.
 Before creating a new generic source tree, Ember checks the active
 driver version and runs the two-count inference example above.
 

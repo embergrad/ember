@@ -7,8 +7,9 @@ experiments separate from changes to core defaults.
 ## Code and compatibility
 
 - Use Linux or WSL for NVIDIA work. Run commands from the repository root with
-  `uv`. Keep official Mojo 1.2.0 and MAX 26.7.0 working. The custom SDK is
-  optional. Test it separately and preserve the stock generated map fallback.
+  `uv`. Keep official Mojo 1.3.0 and MAX 26.8.0 working; Mojo 1.2.0 support
+  ended with 0.5.3. The custom SDK is optional. Test it separately and
+  preserve the stock generated map fallback.
 - Implement native operations in `ember/`. Validate shapes, dtypes, devices and
   aliasing before writes or launches. Preserve view lifetimes, graph replay
   and asynchronous execution. Avoid hidden GPU synchronization or host copies.
@@ -38,7 +39,7 @@ frozen snapshot per repository, revision and toolchain, with its own
 
 ```bash
 ember-queue submit --by Port --title "ported 1.2 CPU native" \
-  --worktree /mnt/c/dev/mojo-torch-mojo13-port --rev HEAD --toolchain stock-1.2.0 \
+  --worktree /mnt/c/dev/mojo-torch-mojo13-port --rev HEAD --toolchain stock-1.3.0 \
   --gpu masked -- 'cd test && uv run python run.py --filter optimizer_state'
 ember-queue status            # queue, or `status ID` for one record
 ember-queue log ID -n 80      # results in ~/.local/state/ember/results/ID/

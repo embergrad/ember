@@ -11,7 +11,9 @@ for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
 
 **Documentation: [nico-byte.github.io/ember](https://nico-byte.github.io/ember/)**
 
-Requires **Mojo 1.2.0** (pinned in `pyproject.toml`) and Linux or macOS. On Windows, use WSL.
+Requires **Mojo 1.3.0** and MAX 26.8.0 (pinned in `pyproject.toml`) and Linux or macOS.
+On Windows, use WSL. Ember 0.5.3 was the last release for Mojo 1.2.0. See
+[Moving to 0.5.4](docs/project/moving-to-0.5.4.md).
 
 ## From Python
 

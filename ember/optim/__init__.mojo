@@ -1,11 +1,15 @@
 """Optimizers that update parameters from their gradients.
 """
 
+from std.utils import Variant
+
 from .optimizer import Optimizer
 from .sgd import SGD
 from .adam import Adam, AdamW
 from .rmsprop import RMSprop
 from .adagrad import Adagrad
+from .lr_scheduler import StepLR
+from .lr_state import SchedulerState
 from .state import (
     AdagradGroup,
     AdamGroup,
@@ -13,3 +17,10 @@ from .state import (
     RMSpropGroup,
     SGDGroup,
 )
+
+
+comptime LRScheduler = Variant[StepLR]
+"""An owned child of SequentialLR. Only epoch schedules (kinds 1–6 and 9)
+belong here. Plateau needs a metric, OneCycle owns the update budget and
+SequentialLR cannot itself be nested.
+"""

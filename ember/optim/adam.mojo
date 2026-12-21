@@ -7,7 +7,6 @@ import ember._spark as spark
 from ember.kernels.cpu.optim import _bias_correction, _mul_rn, adam_update
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
-from ember.optim.optimizer import Optimizer
 from ember.optim.state import (
     AdamGroup,
     OptimizerState,
@@ -17,6 +16,8 @@ from ember.optim.state import (
     _BETA2,
     _EPS,
     _Groups,
+    _Rows,
+    _Schedulable,
     _LR,
     _WEIGHT_DECAY,
     _adam_row,
@@ -26,7 +27,7 @@ from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
 
-struct Adam[dtype_: DType](Optimizer):
+struct Adam[dtype_: DType](_Schedulable):
     """Adam (Kingma and Ba, 2015), with the update of `torch.optim.Adam`.
 
     It keeps two running averages per parameter: the mean of the gradient
@@ -252,13 +253,18 @@ struct Adam[dtype_: DType](Optimizer):
             flags.append(g.decoupled_weight_decay)
         self._configure(sizes, exact, flags)
 
+    def _table(ref self) -> ref[self] _Groups[Self.dtype]:
+        return Pointer(to=self._groups).unsafe_origin_cast[origin_of(self)]()[]
+
+    def _mirror(ref self) -> ref[self] Scalar[Self.state_dtype]:
+        return Pointer(to=self.lr).unsafe_origin_cast[origin_of(self)]()[]
+
     def _configure(
         mut self, sizes: List[Int], exact: List[Float64], flags: List[Bool]
     ) raises:
         """Replace the groups before the first step, from rows of Float64
         settings."""
-        if self._groups.started or not len(sizes):
-            raise Error("configure nonempty groups before the first step")
+        self._groups.configurable(sizes)
         var columns = len(self._defaults)
         if len(exact) != len(sizes) * columns or len(flags) != len(sizes):
             raise Error("expected one row of settings per group")
@@ -275,7 +281,7 @@ struct Adam[dtype_: DType](Optimizer):
             device_slots=True,
             exact=exact,
         )
-        self._groups = table^
+        self._groups.replace(table^)
         self.lr = values[_LR]
 
     def group(self, index: Int) raises -> AdamGroup[Self.state_dtype]:
@@ -317,9 +323,9 @@ struct Adam[dtype_: DType](Optimizer):
             For invalid settings, during capture, for a changed decay mode
             after the first step or if a device update fails.
         """
-        self._set_group_exact(
-            index, group._exact(), group.decoupled_weight_decay
-        )
+        var exact = group._exact()
+        exact[_LR] = self._edited_lr(index, group.lr)
+        self._set_group_exact(index, exact, group.decoupled_weight_decay)
 
     def _set_group_exact(
         mut self, index: Int, exact: List[Float64], decoupled: Bool
@@ -329,11 +335,11 @@ struct Adam[dtype_: DType](Optimizer):
         if len(exact) != len(self._defaults):
             raise Error("invalid optimizer group settings")
         var row = _adam_row[Self.state_dtype](exact, 0)
-        # Adam's only structural setting, decoupled_weight_decay, selects
-        # the kernel at each step and needs no reallocation.
-        _ = self._groups.update(index, row, [decoupled], [], exact)
-        if index == 0:
-            self.lr = row[_LR]
+        self._set_row_exact(index, row, [decoupled], [], exact, exact[_LR])
+
+    def _rebuild(mut self, var rows: _Rows[Self.state_dtype]) raises:
+        var sizes = self._groups.sizes.copy()
+        self._configure(sizes, rows.exact, rows.flags)
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:
         """Get a group learning rate.
@@ -361,13 +367,7 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        self._set_group_lr_exact(index, Float64(lr))
-
-    def _set_group_lr_exact(mut self, index: Int, lr: Float64) raises:
-        """`set_group_lr` with a Float64 rate, which the step size uses."""
-        self._groups.change_exact(index, lr)
-        if index == 0:
-            self.lr = Scalar[Self.state_dtype](lr)
+        self.set_group_lr_exact(index, Float64(lr))
 
     def set_lr(mut self, lr: Scalar[Self.state_dtype]) raises:
         """Update all group rates between steps or graph replays.
@@ -378,9 +378,7 @@ struct Adam[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        self._groups.check_lr(Float64(lr))
-        for i in range(self._groups.groups()):
-            self.set_group_lr(i, lr)
+        self._broadcast(Float64(lr))
 
     def state_dict(self) raises -> OptimizerState[Self.dtype]:
         """Snapshot settings and buffers at a step boundary.
@@ -465,7 +463,7 @@ struct Adam[dtype_: DType](Optimizer):
         self._v = variances^
         self._steps = state.steps.copy()
         self._master = masters^
-        self._groups = restored^
+        self._groups.replace(restored^, restore=True)
         self.lr = state.settings[_LR]
 
     def step(mut self) raises:
@@ -487,8 +485,8 @@ struct Adam[dtype_: DType](Optimizer):
     @always_inline
     def _step(mut self) raises:
         if self.lr != self._groups.value(0, _LR):
-            self._groups.change(0, self.lr)
-        self._groups.started = True
+            self.set_group_lr(0, self.lr)
+        self._groups.begin_step()
         if len(self._counts) > 0:
             self._step_gpu()
 

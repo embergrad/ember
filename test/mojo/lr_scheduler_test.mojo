@@ -1,0 +1,437 @@
+"""Scheduler transitions, paired resume and optimizer graph lifetime."""
+
+from std.sys import size_of
+from std.testing import assert_equal, assert_raises, assert_true
+
+from ember import gpu_count
+from ember.nn import Parameter, ParamRef
+from ember.optim import (
+    Adagrad,
+    Adam,
+    AdamW,
+    LRScheduler,
+    Optimizer,
+    RMSprop,
+    SGD,
+    SchedulerState,
+    StepLR,
+)
+from ember.optim.lr_scheduler import _Progress, _Schedule, _step_rates
+from ember.optim.state import _FillFailure, _OPTIM_TEST
+from ember.tensor import Device, StepGraph, Tensor, capture
+from test.utils.test_results import TensorTestResults
+
+comptime F32 = DType.float32
+
+
+def _parameter(device: Device) raises -> Parameter[F32]:
+    var p = Parameter[F32](Tensor[F32].zeros([1], device))
+    p.grad.fill(1)
+    ParamRef(p).set_has_grad(True)
+    return p^
+
+
+def _children() raises:
+    var p = _parameter(Device.cpu())
+    var opt = SGD[F32]([ParamRef(p)], lr=0.25)
+    var children = List[LRScheduler]()
+    children.append(LRScheduler(StepLR(opt, 1, 0.5)))
+    children.append(LRScheduler(StepLR(opt, 2)))
+    assert_true(children[0].isa[StepLR]())
+    children[0][StepLR].step(opt)
+    assert_equal(children[0][StepLR].last_epoch, 1)
+    assert_equal(children[1][StepLR].last_epoch, 0)
+    assert_equal(opt.group_lr_exact(0), Float64(0.125))
+
+
+def _chain(device: Device, replay: Bool, mut results: TensorTestResults) raises:
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var opt = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.1)
+    assert_equal(opt.group_lr_exact(0), Float64(Float32(0.1)))
+    opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
+    opt.set_group_lr_exact(0, 0.1)
+    var s = StepLR(opt, step_size=2, gamma=0.9)
+    var other = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.1)
+    other.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
+    with assert_raises():
+        s.step(other)
+    var copy = s.get_last_lr()
+    copy[0] = 42
+    assert_equal(s.get_last_lr()[0], Float64(0.1))
+    var graph = Optional[StepGraph]()
+    if replay:
+
+        def update() raises {mut opt}:
+            opt.step()
+
+        graph = capture(device, update)
+    var a = Float64(0.1)
+    var b = Float64(0.25)
+    var x = Float32(0)
+    var y = Float32(0)
+    for t in range(7):
+        if t == 1:
+            opt.set_group_lr_exact(1, 0.123456789)
+            b = 0.123456789
+        if replay:
+            graph.value().replay()
+        else:
+            opt.step()
+        x -= Float32(a)
+        y -= Float32(b)
+        results.assert_close(
+            Float64(p.value.cpu().load(0)),
+            Float64(x),
+            "first rate",
+            rtol=0,
+            atol=0,
+        )
+        results.assert_close(
+            Float64(q.value.cpu().load(0)),
+            Float64(y),
+            "second rate",
+            rtol=0,
+            atol=0,
+        )
+        s.step(opt)
+        if t % 2:
+            a *= 0.9
+            b *= 0.9
+        assert_equal(s.last_epoch, t + 1)
+        assert_true(s.get_last_lr() == [a, b])
+    assert_equal(a, Float64(0.07290000000000002))
+    opt.lr = 0.5
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.45))
+    var current = s.get_last_lr()
+    var bases = opt._groups.bases.copy()
+    var proposed = _step_rates(6, 2, 0.9, bases, current, explicit=True)
+    assert_true(
+        proposed == _step_rates(6, 2, 0.9, bases, current, explicit=True)
+    )
+    assert_true(s.get_last_lr() == current)
+    s._advance(opt, 6, True)
+    assert_true(s.get_last_lr() == proposed)
+    assert_equal(proposed[0], Float64(0.0729))
+    var group = opt.group(0)
+    group.weight_decay = 0.125
+    opt.set_group(0, group)
+    assert_equal(opt.group_lr_exact(0), proposed[0])
+    var zero = StepLR(opt, 1, 0.0)
+    opt.lr = -1
+    with assert_raises():
+        zero.step(opt)
+    assert_equal(zero.last_epoch, 0)
+    assert_true(zero.get_last_lr() == proposed)
+
+
+def _resume(device: Device) raises:
+    var p = _parameter(device)
+    var opt = SGD[F32]([ParamRef(p)], lr=0.1, momentum=0.5)
+    opt.set_group_lr_exact(0, 0.1)
+    var s = StepLR(opt, 2, 0.9)
+    opt.step()
+    s.step(opt)
+    opt.set_group_lr_exact(0, 0.10000000000000002)
+    var saved = opt.state_dict()
+    var state = s.state_dict(opt, step=17)
+    var q = _parameter(device)
+    q.value.copy_from(p.value)
+    var fresh = SGD[F32]([ParamRef(q)], lr=0.2)
+    var resumed = StepLR(fresh, 2, 0.9)
+    fresh.load_state_dict(saved)
+    with assert_raises():
+        resumed.load_state_dict(fresh, state, step=18)
+    assert_equal(resumed.last_epoch, 0)
+    resumed.load_state_dict(fresh, state, step=17)
+    assert_equal(fresh.group_lr_exact(0), Float64(0.10000000000000002))
+    assert_equal(resumed.get_last_lr()[0], Float64(0.1))
+    for _ in range(2):
+        opt.step()
+        fresh.step()
+        s.step(opt)
+        resumed.step(fresh)
+        assert_equal(p.value.cpu().load(0), q.value.cpu().load(0))
+        assert_true(s.get_last_lr() == resumed.get_last_lr())
+        assert_equal(
+            opt.state_dict().buffer("momentum_buffer", 0).load(0),
+            fresh.state_dict().buffer("momentum_buffer", 0).load(0),
+        )
+
+
+def _validate(device: Device) raises:
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var opt = Adam[F32]([ParamRef(p), ParamRef(q)])
+    opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
+    var before = opt._groups.exact.copy()
+    opt.lr = 0.125
+    comptime if _OPTIM_TEST:
+        opt._groups._fail_after = 1
+    with assert_raises(contains="betas"):
+        _ = _Schedule(opt, [0.4, 0.3], [0.7, 1.0], [0.2, 0.15])
+    assert_true(before == opt._groups.exact)
+    assert_equal(opt.lr, Float32(0.125))
+    assert_equal(len(opt._groups.bases), 0)
+    comptime if _OPTIM_TEST:
+        assert_equal(opt._groups._fail_after.count[0], 1)
+        opt._groups._fail_after = -1
+    var initial = _Schedule(opt, [0.4, 0.3], [0.7, 0.0], [0.2, 0.15])
+    assert_true(initial.progress.rates == [Float64(0.4), Float64(0.3)])
+    assert_true(opt._groups.bases == [Float64(0.2), Float64(0.15)])
+    assert_equal(opt._groups.exact[1], Float64(0.7))
+    assert_equal(opt._groups.exact[2], before[2])
+    assert_equal(opt._groups.values[5], Float32(0.3))
+    before = opt._groups.exact.copy()
+    with assert_raises():
+        _ = _Schedule(opt, [0.5, -0.2], [], [0.15, 0.1])
+    assert_true(before == opt._groups.exact)
+    assert_true(opt._groups.bases == [Float64(0.2), Float64(0.15)])
+    var sgd = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.1)
+    sgd.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
+    sgd._set_rates([0.1, 0.2], [0.8, 0.9])
+    sgd.step()
+    with assert_raises():
+        sgd._set_rates([0.4, 0.3], [0.7, 0.0])
+    assert_equal(sgd.group_lr_exact(0), Float64(0.1))
+    assert_equal(sgd.group(0).momentum, Float32(0.8))
+
+
+def _other_group(device: Device) raises:
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var opt = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.25)
+    opt.set_groups([1, 1], [Float32(0.25), Float32(0.125)])
+    opt.lr = -1
+    opt.set_group_lr(1, 0.5)
+    var group = opt.group(1)
+    group.momentum = 0.5
+    opt.set_group(1, group)
+    assert_equal(opt.lr, Float32(-1))
+    assert_equal(opt._groups.rate(0), Float64(0.25))
+    with assert_raises():
+        opt.step()
+    opt.lr = 0.25
+    if device == Device.gpu():
+        var graph = _capture(opt)
+        opt.lr = 0.75
+        comptime if _OPTIM_TEST:
+            opt._groups._fail_after = 1
+            with assert_raises(contains="injected"):
+                opt.set_group_lr_exact(1, 0.125)
+            opt.recover()
+        else:
+            opt.set_group_lr_exact(1, 0.125)
+        assert_equal(opt.lr, Float32(0.75))
+        graph.replay()
+        assert_equal(p.value.cpu().load(0), Float32(-0.25))
+        opt.step()
+        assert_equal(p.value.cpu().load(0), Float32(-1))
+
+
+def _history_and_restore(device: Device) raises:
+    var p = _parameter(device)
+    var opt = SGD[F32]([ParamRef(p)], lr=0.25)
+    var schedule = _Schedule(opt)
+    if _OPTIM_TEST and device.is_gpu():
+        opt._groups._fail_after = 1
+        with assert_raises(contains="injected"):
+            schedule.apply(opt, _Progress(1, 2, [0.5], [3, 4], [0.875]))
+        assert_equal(len(schedule.progress.integers), 0)
+        assert_equal(len(schedule.progress.floats), 0)
+        schedule.recover(opt)
+    else:
+        schedule.apply(opt, _Progress(1, 2, [0.5], [3, 4], [0.875]))
+    var history = schedule.snapshot(
+        opt,
+        9,
+        SchedulerState.PLATEAU,
+        schedule.progress.integers.copy(),
+        schedule.progress.floats.copy(),
+    )
+    var q = _parameter(device)
+    var fresh = SGD[F32]([ParamRef(q)], lr=0.125)
+    var resumed = _Schedule(fresh)
+    fresh.load_state_dict(opt.state_dict())
+    history._check(fresh, 9, SchedulerState.PLATEAU)
+    resumed.restore(
+        fresh,
+        history,
+        _Progress(
+            history.last_epoch,
+            history.calls,
+            history.last.copy(),
+            history.integers.copy(),
+            history.floats.copy(),
+        ),
+    )
+    history.integers[0] = 0
+    assert_true(resumed.progress.integers == [3, 4])
+    assert_equal(resumed.progress.floats[0], Float64(0.875))
+    assert_equal(resumed.progress.epoch, 1)
+    assert_equal(fresh.group_lr_exact(0), Float64(0.5))
+    if not _OPTIM_TEST or not device.is_gpu():
+        return
+
+    var s = StepLR(opt, 1, 0.5)
+    var saved = opt.state_dict()
+    opt.lr = 0.75
+    var state = s.state_dict(opt, step=3)
+    opt._groups._fail_after = 1
+    with assert_raises(contains="injected"):
+        s.step(opt)
+    opt.load_state_dict(saved)
+    # The direct edit matches the snapshot but differs from the device row.
+    opt.lr = 0.75
+    opt._groups._fail_after = 1
+    with assert_raises(contains="injected"):
+        s.load_state_dict(opt, state, step=3)
+    with assert_raises():
+        s.recover(opt)
+    opt.recover()
+    assert_equal(s.last_epoch, 0)
+    assert_equal(opt._groups.rate(0), Float64(0.75))
+    s.load_state_dict(opt, state, step=3)
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.375))
+
+
+def _failure(after: Int) raises:
+    var device = Device.gpu()
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var opt = Adam[F32]([ParamRef(p), ParamRef(q)])
+    opt.set_groups([1, 1], [Float32(0.5), Float32(0.25)])
+    var s = StepLR(opt, 1, 0.5)
+
+    def step() raises {mut opt}:
+        opt.step()
+
+    var graph = capture(device, step)
+    opt._groups._fail_after = after
+    with assert_raises(contains="injected"):
+        _ = _Schedule(opt, [0.2, 0.1], [], [0.2, 0.1])
+    assert_true(opt._groups.bases == [Float64(0.5), Float64(0.25)])
+    assert_equal(opt.lr, Float32(0.5))
+    with assert_raises(contains="incomplete"):
+        graph.replay()
+    opt.recover()
+    assert_equal(opt.group_lr_exact(1), Float64(0.1))
+    opt._set_rates([0.5, 0.25], [])
+    opt._groups._fail_after = after
+    with assert_raises(contains="injected"):
+        s.step(opt)
+    assert_equal(s.last_epoch, 0)
+    assert_equal(opt.lr, Float32(0.5))
+    with assert_raises():
+        opt.step()
+    with assert_raises():
+        opt.set_lr(0.3)
+    with assert_raises():
+        opt.recover()
+    with assert_raises():
+        _ = opt.state_dict()
+    with assert_raises():
+        _ = s.state_dict(opt, step=0)
+    with assert_raises():
+        s.step(opt)
+    with assert_raises(contains="incomplete"):
+        graph.replay()
+    s.recover(opt)
+    assert_equal(s.last_epoch, 1)
+    assert_true(s.get_last_lr() == [Float64(0.25), Float64(0.125)])
+    graph.replay()
+    assert_true(abs(p.value.cpu().load(0) + 0.25) < 1e-6)
+    assert_true(abs(q.value.cpu().load(0) + 0.125) < 1e-6)
+
+
+def _capture(mut opt: Some[Optimizer]) raises -> StepGraph:
+    def step() raises {mut opt}:
+        opt.step()
+
+    return capture(Device.gpu(), step)
+
+
+def _dropped(p: Parameter[F32]) raises -> StepGraph:
+    var opt = SGD[F32]([ParamRef(p)], lr=0.25)
+    return _capture(opt)
+
+
+def _graphs() raises:
+    var device = Device.gpu()
+    var p = _parameter(device)
+    var result = Tensor[F32].zeros([1], device)
+
+    def infer() raises {imm p, mut result}:
+        result.copy_from(p.value)
+
+    var inference = capture(device, infer)
+    var sgd = SGD[F32]([ParamRef(p)], lr=0.25)
+    var rms = RMSprop[F32]([ParamRef(p)])
+    var adam = Adam[F32]([ParamRef(p)])
+    var adamw = AdamW[F32]([ParamRef(p)])
+    var ada = Adagrad[F32]([ParamRef(p)])
+    var graphs = [
+        _capture(sgd),
+        _capture(rms),
+        _capture(adam),
+        _capture(adamw),
+        _capture(ada),
+    ]
+    var saved = sgd.state_dict()
+    sgd.load_state_dict(saved)
+    sgd.set_lr(0.125)
+    saved = rms.state_dict()
+    rms.load_state_dict(saved)
+    rms.set_lr(0.125)
+    saved = adam.state_dict()
+    adam.load_state_dict(saved)
+    adam.set_lr(0.125)
+    saved = adamw.state_dict()
+    adamw.load_state_dict(saved)
+    adamw.set_lr(0.125)
+    saved = ada.state_dict()
+    ada.load_state_dict(saved)
+    ada.set_lr(0.125)
+    for i in range(len(graphs)):
+        with assert_raises(contains="recapture"):
+            graphs[i].replay()
+    var held = _dropped(p)
+    held.replay()
+    inference.replay()
+    assert_equal(result.cpu().load(0), Float32(-0.25))
+
+
+def lr_scheduler_test() raises:
+    comptime assert size_of[_FillFailure]() == Int(_OPTIM_TEST) * size_of[Int]()
+    print("scheduler GPU count:", gpu_count())
+    var results = TensorTestResults()
+    _children()
+    _chain(Device.cpu(), False, results)
+    _resume(Device.cpu())
+    _validate(Device.cpu())
+    _other_group(Device.cpu())
+    _history_and_restore(Device.cpu())
+    if gpu_count():
+        _chain(Device.gpu(), False, results)
+        _chain(Device.gpu(), True, results)
+        _resume(Device.gpu())
+        _validate(Device.gpu())
+        _other_group(Device.gpu())
+        _history_and_restore(Device.gpu())
+        comptime if _OPTIM_TEST:
+            _failure(1)
+            _failure(2)
+        else:
+            print("Skipped enqueue failures (requires -D EMBER_OPTIM_TEST=1)")
+        _graphs()
+    else:
+        print("Skipped scheduler replay and enqueue failures (no GPU)")
+    results.print_summary()
+    if results.failed:
+        raise Error("unexpected StepLR update")
+
+
+def main() raises:
+    lr_scheduler_test()

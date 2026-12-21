@@ -29,8 +29,8 @@ for batch in ...:
 A replay repeats the GPU work of the recording, and nothing else:
 
 - The host code of the body runs once, at the capture. Decisions it takes
-  are fixed then: the shapes, which kernels run, the learning rate passed
-  to a kernel. The tape's bookkeeping does not run again.
+  are fixed then: the shapes and which kernels run. Optimizer kernels
+  read live group settings. The tape's bookkeeping does not run again.
 - Every kernel reads and writes the same addresses at every replay. Inputs
   must be tensors that exist before the capture and that you overwrite in
   place (`copy_from`) between replays; read results from such tensors too.
@@ -52,7 +52,9 @@ from max.gpu.host import DeviceGraph, DeviceGraphBuilder
 import ember._spark as spark
 from ember.tensor._gpu import (
     GpuMemory,
+    _RecordedOptimizer,
     _set_recording,
+    _take_optimizers,
     gpu_context,
     is_recording,
     take_kept,
@@ -75,12 +77,14 @@ struct StepGraph(Movable):
     var _kept: List[GpuMemory]
     """The memory from before the recording that the step reads or
     writes."""
+    var _optimizers: List[_RecordedOptimizer]
 
     def __init__(
         out self,
         var graph: DeviceGraph,
         device: Device,
         var kept: List[GpuMemory],
+        var optimizers: List[_RecordedOptimizer],
     ):
         """Wrap a recorded graph. Internal: use `capture`.
 
@@ -88,10 +92,12 @@ struct StepGraph(Movable):
             graph: The instantiated graph.
             device: Its GPU.
             kept: The memory from before the recording that the step uses.
+            optimizers: The generations of recorded optimizer steps.
         """
         self._graph = graph^
         self.device = device
         self._kept = kept^
+        self._optimizers = optimizers^
 
     def replay(self) raises:
         """Queue the recorded step on the GPU and return without waiting.
@@ -100,8 +106,15 @@ struct StepGraph(Movable):
         the host, runs after it.
 
         Raises:
-            An error if the driver rejects the graph.
+            An error before submission if a recorded optimizer was restored
+            or has an incomplete update, or if the driver rejects the graph.
         """
+        for ref entry in self._optimizers:
+            if entry[0][].generation() != entry[1]:
+                raise Error(
+                    "optimizer state replaced: recapture the training graph"
+                )
+            entry[0][].check()
         spark.push[spark.GRAPH_REPLAY]()
         try:
             self._graph.replay()
@@ -156,5 +169,6 @@ def capture(device: Device, body: Some[def() raises]) raises -> StepGraph:
             graph = DeviceGraph.create(ctx, build)
         except e:
             _ = take_kept()
+            _ = _take_optimizers()
             raise e^
-        return StepGraph(graph^, device, take_kept())
+        return StepGraph(graph^, device, take_kept(), _take_optimizers())

@@ -3,12 +3,15 @@ and the group settings they hold."""
 
 from std.collections import Set
 from std.math import isinf, isnan
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
+from std.sys.defines import get_defined_int
 
+import ember._spark as spark
 from ember.kernels.cpu.optim import _mul_rn
 from ember.nn.param import ParamRef
+from ember.optim.optimizer import Optimizer
 from ember.tensor import Device, Tensor
-from ember.tensor._gpu import is_recording
+from ember.tensor._gpu import _OptimizerGuard, _record_optimizer, is_recording
 
 comptime _LR = 0
 """The column of the learning rate, first in every settings row."""
@@ -1098,6 +1101,34 @@ def _independent[
     return t.to(device)
 
 
+@fieldwise_init
+struct _Rows[S: DType](Movable):
+    """Complete proposed host mirrors. The live mirrors never hold a prefix
+    of an update, even when a device write fails."""
+
+    var values: List[Scalar[Self.S]]
+    var flags: List[Bool]
+    var host: List[Scalar[Self.S]]
+    var exact: List[Float64]
+    var rates: List[Float64]
+    """Only for SGD and RMSprop. The other kinds use `exact`."""
+    var mirror: Bool
+    """Only a write to group zero supersedes a pending direct `lr` edit."""
+
+
+comptime _OPTIM_TEST = get_defined_int["EMBER_OPTIM_TEST", 0]() == 1
+
+
+struct _FillFailure(Movable):
+    # Mojo cannot conditionally declare fields. Use zero bytes in stock
+    # builds while retaining the tests' `_fail_after = n` syntax.
+    var count: Array[Int, Int(_OPTIM_TEST)]
+
+    @implicit
+    def __init__(out self, n: Int):
+        self.count = Array[Int, Int(_OPTIM_TEST)](fill=n)
+
+
 struct _Groups[dtype: DType](Movable):
     """A fixed partition of the parameters into groups and their settings.
 
@@ -1132,6 +1163,13 @@ struct _Groups[dtype: DType](Movable):
     var slot_buffers: List[Tensor[DType.int32]]
     var device_slots: Bool
     var started: Bool
+    var replay_guard: ArcPointer[_OptimizerGuard]
+    var bases: List[Float64]
+    var rates: List[Float64]
+    var pending: Optional[_Rows[Self.S]]
+    var pending_owner: Optional[ArcPointer[Int]]
+    var _fail_after: _FillFailure
+    """Test hook: fail after this many device fills, once."""
 
     def __init__(
         out self,
@@ -1172,8 +1210,16 @@ struct _Groups[dtype: DType](Movable):
         self.slot_buffers = List[Tensor[DType.int32]]()
         self.device_slots = device_slots
         self.started = False
+        self.replay_guard = ArcPointer(_OptimizerGuard(0, 0))
+        self.bases = List[Float64]()
+        self.rates = List[Float64]()
+        self.pending = None
+        self.pending_owner = None
+        self._fail_after = -1
         var remaining = len(params)
         for i in range(groups):
+            if not exact_columns:
+                self.rates.append(Float64(self.value(i, _LR)))
             if sizes[i] <= 0 or sizes[i] > remaining:
                 raise Error("invalid group size")
             remaining -= sizes[i]
@@ -1224,6 +1270,33 @@ struct _Groups[dtype: DType](Movable):
                     slots.store(j, Int32(self.slots[j]))
                 self.slot_buffers.append(slots.to(p.device()))
 
+    def replace(mut self, var table: Self, *, restore: Bool = False):
+        if not restore:
+            table.bases = self.bases.copy()
+        table.replay_guard = self.replay_guard
+        self = table^
+        self.replay_guard[].replaced()
+
+    def begin_step(mut self) raises:
+        _record_optimizer(self.replay_guard)
+        self.started = True
+
+    def writable(self) raises:
+        self.replay_guard[].check()
+        if is_recording():
+            raise Error("change optimizer settings outside graph capture")
+
+    def configurable(self, sizes: List[Int]) raises:
+        self.writable()
+        if (
+            self.started
+            or not len(sizes)
+            or (len(self.bases) and self.sizes != sizes)
+        ):
+            raise Error(
+                "configure nonempty groups before scheduling or stepping"
+            )
+
     @always_inline
     def slot(self, i: Int) -> Int:
         return self.slots[i]
@@ -1238,6 +1311,13 @@ struct _Groups[dtype: DType](Movable):
     @always_inline
     def exact_value(self, group: Int, column: Int) -> Float64:
         return self.exact[group * self.exact_columns + column]
+
+    def rate(self, index: Int) raises -> Float64:
+        if index < 0 or index >= self.groups():
+            raise Error("invalid optimizer group index")
+        if self.exact_columns:
+            return self.exact_value(index, _LR)
+        return self.rates[index]
 
     def exact_of(self, index: Int) -> List[Float64]:
         return _part(self.exact, index * self.exact_columns, self.exact_columns)
@@ -1287,8 +1367,7 @@ struct _Groups[dtype: DType](Movable):
             For invalid settings, during capture, or for a structural
             change after the first step.
         """
-        if is_recording():
-            raise Error("change optimizer settings outside graph capture")
+        self.writable()
         if index < 0 or index >= self.groups():
             raise Error("invalid optimizer group index")
         var count = len(self.flags) // self.groups()
@@ -1317,76 +1396,151 @@ struct _Groups[dtype: DType](Movable):
             )
         return structural
 
-    def update(
-        mut self,
-        index: Int,
-        row: List[Scalar[Self.S]],
-        flags: List[Bool],
-        host: List[Scalar[Self.S]],
-        exact: List[Float64] = List[Float64](),
-    ) raises -> Bool:
-        """Validate a group's settings, then write the changes.
-
-        Returns:
-            Whether a structural setting changed. Only possible before the
-            first step; the caller then reallocates its buffers.
-        """
-        var structural = self.structural(index, row, flags, host, exact)
-        var count = len(self.flags) // self.groups()
-        var host_count = len(self.host) // self.groups()
-        for c in range(self.columns):
-            var k = index * self.columns + c
-            if self.values[k] == row[c]:
-                continue
-            for ref buf in self.buffers:
-                var cell = buf.slice(index, c, 1, 1)
-                cell.fill(row[c])
-            self.values[k] = row[c]
-        for c in range(self.exact_columns):
-            var k = index * self.exact_columns + c
-            if bitcast[DType.uint64](self.exact[k]) == bitcast[DType.uint64](
-                exact[c]
-            ):
-                continue
-            for ref buf in self.exact_buffers:
-                var cell = buf.slice(index, c, 1, 1)
-                cell.fill(exact[c])
-            self.exact[k] = exact[c]
-        for c in range(count):
-            self.flags[index * count + c] = flags[c]
-        for c in range(host_count):
-            self.host[index * host_count + c] = host[c]
-        return structural
-
-    def change(mut self, index: Int, lr: Scalar[Self.S]) raises:
-        if self.exact_columns:
-            self.change_exact(index, Float64(lr))
-            return
-        if not (lr >= 0) or isinf(lr):
-            raise Error("invalid learning rate")
-        var row = self.row(index)
-        row[_LR] = lr
-        _ = self.update(index, row, self.flags_of(index), self.host_of(index))
-
-    def change_exact(mut self, index: Int, lr: Float64) raises:
-        """Change a group's learning rate to a Float64 one, which Adam's
-        step size and Adagrad's step rate use as it is."""
-        if not (lr >= 0) or isinf(lr):
-            raise Error("invalid learning rate")
-        var row = self.row(index)
-        var exact = self.exact_of(index)
-        row[_LR] = Scalar[Self.S](lr)
-        exact[_LR] = lr
-        _ = self.update(
-            index, row, self.flags_of(index), self.host_of(index), exact
+    def stage(self) raises -> _Rows[Self.S]:
+        self.writable()
+        return _Rows[Self.S](
+            self.values.copy(),
+            self.flags.copy(),
+            self.host.copy(),
+            self.exact.copy(),
+            self.rates.copy(),
+            False,
         )
 
-    def check_lr(self, lr: Float64) raises:
-        """Raise unless every group accepts the learning rate `lr`, without
-        changing anything, so that a change of all groups fails before
-        the first one changes."""
-        for g in range(self.groups()):
-            self.check_group_lr(g, lr)
+    def change_exact(self, mut rows: _Rows[Self.S], i: Int, lr: Float64) raises:
+        if i < 0 or i >= self.groups() or not (lr >= 0) or isinf(lr):
+            raise Error("invalid group or learning rate")
+        rows.mirror |= i == 0
+        rows.values[i * self.columns] = Scalar[Self.S](lr)
+        if self.exact_columns:
+            rows.exact[i * self.exact_columns] = lr
+        else:
+            rows.rates[i] = lr
+
+    def validate(self, rows: _Rows[Self.S]) raises -> Bool:
+        var rebuild = False
+        var flags = len(self.flags) // self.groups()
+        var host = len(self.host) // self.groups()
+        for i in range(self.groups()):
+            var row = _part(rows.values, i * self.columns, self.columns)
+            var changed = self.structural(
+                i,
+                row,
+                _part(rows.flags, i * flags, flags),
+                _part(rows.host, i * host, host),
+                _part(rows.exact, i * self.exact_columns, self.exact_columns),
+            )
+            # Changing Nesterov or Adam's decay mode needs no new storage.
+            if changed and self.kind != _Kinds.ADAM:
+                rebuild |= self.kind != _Kinds.SGD or (
+                    (row[_MOMENTUM] == 0) != (self.value(i, _MOMENTUM) == 0)
+                )
+        return rebuild
+
+    def _write[
+        D: DType
+    ](
+        self,
+        tables: List[Tensor[D]],
+        before: List[Scalar[D]],
+        after: List[Scalar[D]],
+        i: Int,
+        width: Int,
+        force: Bool,
+        mut remaining: _FillFailure,
+        scheduled: Bool,
+        mut tracing: Bool,
+    ) raises:
+        comptime Bits = DType.uint64 if D == DType.float64 else DType.uint32
+        for c in range(width):
+            var k = i * width + c
+            if not force and bitcast[Bits](before[k]) == bitcast[Bits](
+                after[k]
+            ):
+                continue
+            for ref buf in tables:
+                var cell = buf.slice(i, c, 1, 1)
+                comptime if spark.ENABLED:
+                    if scheduled and not tracing:
+                        spark.push[17]()
+                        tracing = True
+                cell.fill(after[k])
+                comptime if _OPTIM_TEST:
+                    if remaining.count[0] > 0:
+                        remaining.count[0] -= 1
+                        if not remaining.count[0]:
+                            raise Error("injected optimizer write failure")
+
+    def update(
+        mut self,
+        var rows: _Rows[Self.S],
+        owner: Optional[ArcPointer[Int]],
+        *,
+        force: Bool = False,
+    ) raises:
+        """Publish validated mirrors only after all devices accept the writes.
+        """
+        var remaining = _FillFailure(-1)
+        comptime if _OPTIM_TEST:
+            swap(remaining, self._fail_after)
+        var tracing = False
+        try:
+            try:
+                for i in range(self.groups()):
+                    self._write(
+                        self.buffers,
+                        self.values,
+                        rows.values,
+                        i,
+                        self.columns,
+                        force,
+                        remaining,
+                        Bool(owner),
+                        tracing,
+                    )
+                    self._write(
+                        self.exact_buffers,
+                        self.exact,
+                        rows.exact,
+                        i,
+                        self.exact_columns,
+                        force,
+                        remaining,
+                        Bool(owner),
+                        tracing,
+                    )
+            finally:
+                if tracing:
+                    spark.pop()
+        except e:
+            self.replay_guard[].mark(True)
+            self.pending = rows^
+            self.pending_owner = owner
+            raise e^
+        swap(self.values, rows.values)
+        swap(self.exact, rows.exact)
+        swap(self.flags, rows.flags)
+        swap(self.host, rows.host)
+        swap(self.rates, rows.rates)
+        if force:
+            self.pending_owner = None
+            self.replay_guard[].mark(False)
+
+    def recover(mut self, owner: Optional[ArcPointer[Int]]) raises -> Bool:
+        if (
+            is_recording()
+            or not self.pending
+            or Bool(owner) != Bool(self.pending_owner)
+        ):
+            raise Error("no matching incomplete update outside capture")
+        if owner and Int(owner.value().ptr()) != Int(
+            self.pending_owner.value().ptr()
+        ):
+            raise Error("recover with the scheduler that initiated the update")
+        var rows = self.pending.take()
+        var mirror = rows.mirror
+        self.update(rows^, owner, force=True)
+        return mirror
 
     def check_group_lr(self, index: Int, lr: Float64) raises:
         """Raise unless group `index` accepts the learning rate `lr`, as
@@ -1402,7 +1556,8 @@ struct _Groups[dtype: DType](Movable):
             index, row, self.flags_of(index), self.host_of(index), exact
         )
 
-    def save(self, mut state: OptimizerState[Self.dtype]):
+    def save(self, mut state: OptimizerState[Self.dtype]) raises:
+        self.replay_guard[].check()
         state.group_sizes = self.sizes.copy()
         state.settings = self.values.copy()
         state.flags = self.flags.copy()
@@ -1429,3 +1584,164 @@ struct _Groups[dtype: DType](Movable):
         )
         groups.started = True
         return groups^
+
+
+trait _Schedulable(Optimizer):
+    """Internal access to Ember's fixed tables. Third-party optimizers need
+    only implement the original `Optimizer` trait."""
+
+    def _table(ref self) -> ref[self] _Groups[Self.dtype]:
+        ...
+
+    def _mirror(ref self) -> ref[self] Scalar[_Groups[Self.dtype].S]:
+        ...
+
+    def _rebuild(mut self, var rows: _Rows[_Groups[Self.dtype].S]) raises:
+        ...
+
+    def group_lr_exact(self, index: Int) raises -> Float64:
+        """Return a group's host rate, including a pending direct write to `lr`.
+
+        Args:
+            index: Zero-based group index.
+
+        Returns:
+            The Float64 learning rate used for scheduling.
+
+        Raises:
+            For an invalid group index.
+        """
+        if index == 0 and self._mirror() != self._table().value(0, _LR):
+            return Float64(self._mirror())
+        return self._table().rate(index)
+
+    def _rates(self) raises -> List[Float64]:
+        self._table().writable()
+        if self._mirror() != self._table().value(0, _LR):
+            # Validate a pending direct edit before a decay can mask it.
+            self._table().check_group_lr(0, Float64(self._mirror()))
+        var rates = List[Float64]()
+        for i in range(self._table().groups()):
+            rates.append(self.group_lr_exact(i))
+        return rates^
+
+    def _edited_lr(
+        self, index: Int, lr: Scalar[_Groups[Self.dtype].S]
+    ) raises -> Float64:
+        # Editing another setting through group() must not round a scheduled
+        # rate. Use set_group_lr_exact for edits hidden by the narrow type.
+        var current = self.group_lr_exact(index)
+        return current if lr == type_of(lr)(current) else Float64(lr)
+
+    def _apply(
+        mut self,
+        var rows: _Rows[_Groups[Self.dtype].S],
+        owner: Optional[ArcPointer[Int]] = None,
+    ) raises:
+        var mirror = rows.mirror
+        if self._table().validate(rows):
+            var previous = self._mirror()
+            self._rebuild(rows^)
+            if not mirror:
+                self._mirror() = previous
+        else:
+            self._table().update(rows^, owner)
+            if mirror:
+                self._mirror() = self._table().value(0, _LR)
+
+    def _set_row_exact(
+        mut self,
+        i: Int,
+        row: List[Scalar[_Groups[Self.dtype].S]],
+        flags: List[Bool],
+        host: List[Scalar[_Groups[Self.dtype].S]],
+        exact: List[Float64],
+        lr: Float64,
+    ) raises:
+        ref table = self._table()
+        var rows = table.stage()
+        _ = table.structural(i, row, flags, host, exact)
+        for c in range(len(row)):
+            rows.values[i * len(row) + c] = row[c]
+        for c in range(len(flags)):
+            rows.flags[i * len(flags) + c] = flags[c]
+        for c in range(len(host)):
+            rows.host[i * len(host) + c] = host[c]
+        for c in range(len(exact)):
+            rows.exact[i * len(exact) + c] = exact[c]
+        table.change_exact(rows, i, lr)
+        self._apply(rows^)
+
+    def _set_rates(
+        mut self,
+        rates: List[Float64],
+        momentum: List[Float64],
+        owner: Optional[ArcPointer[Int]] = None,
+    ) raises:
+        ref table = self._table()
+        var rows = table.stage()
+        if len(rates) != table.groups() or (
+            len(momentum) and len(momentum) != table.groups()
+        ):
+            raise Error("expected one setting per group")
+        comptime S = _Groups[Self.dtype].S
+        for i in range(len(rates)):
+            table.change_exact(rows, i, rates[i])
+            if not len(momentum):
+                continue
+            var m = momentum[i]
+            var start = i * table.columns
+            if table.kind == _Kinds.ADAM:
+                rows.exact[i * table.exact_columns + _BETA1] = m
+                rows.values[start + _BETA1] = Scalar[S](m)
+                rows.values[start + _ADAM_KEEP1] = Scalar[S](1 - m)
+            elif table.kind == _Kinds.ADAGRAD:
+                raise Error("Adagrad does not support momentum")
+            else:
+                if (m == 0) != (Scalar[S](m) == 0):
+                    raise Error("momentum underflows the state type")
+                var col = (
+                    _MOMENTUM if table.kind == _Kinds.SGD else _RMS_MOMENTUM
+                )
+                rows.values[start + col] = Scalar[S](m)
+        self._apply(rows^, owner)
+
+    def set_group_lr_exact(mut self, index: Int, lr: Float64) raises:
+        """Seed a group without first rounding the rate to the state dtype.
+
+        Args:
+            index: Zero-based group index.
+            lr: Finite nonnegative rate.
+
+        Raises:
+            For invalid settings, during capture or on device failure.
+        """
+        var rows = self._table().stage()
+        self._table().change_exact(rows, index, lr)
+        self._apply(rows^)
+
+    def _broadcast(mut self, lr: Float64) raises:
+        self._set_rates(
+            List[Float64](length=self._table().groups(), fill=lr), []
+        )
+
+    def _recover(mut self, owner: Optional[ArcPointer[Int]]) raises:
+        if self._table().recover(owner):
+            self._mirror() = self._table().value(0, _LR)
+
+    def recover(mut self) raises:
+        """Finish a settings write interrupted during a manual edit, scheduler
+        construction or scheduler restore. For a failed tick use the
+        scheduler's `recover`.
+
+        After failed construction, recovery applies the tick-zero rates
+        without creating a scheduler. Reset the original rates or restore
+        the optimizer before constructing again to avoid applying tick zero
+        twice. After a failed scheduler restore, retry the scheduler load.
+        After a delayed device error, restore every optimizer on that GPU
+        and recapture instead.
+
+        Raises:
+            During capture, without an optimizer-owned write, or on a failed retry.
+        """
+        self._recover(None)

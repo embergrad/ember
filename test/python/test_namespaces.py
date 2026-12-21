@@ -8,6 +8,7 @@ from ember import nn
 from ember.autograd import Tape, Value
 from ember.nn import Linear
 from ember.optim import Adam, AdamW
+from ember.optim.lr_scheduler import StepLR
 
 
 def test_training_namespaces():
@@ -16,6 +17,9 @@ def test_training_namespaces():
     assert Tape is ember.autograd.Tape and Value is ember.autograd.Value
     assert Adam is ember.optim.Adam and AdamW is ember.optim.AdamW
     assert issubclass(AdamW, Adam)
+    assert StepLR is ember.optim.lr_scheduler.StepLR
+    assert "StepLR" in ember.optim.lr_scheduler.__all__
+    assert not hasattr(ember.optim, "StepLR")
     for module in (ember, nn, F, ember.optim, ember.autograd, ember.gpu, ember.data):
         for name in module.__all__:
             assert hasattr(module, name)

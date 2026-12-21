@@ -18,10 +18,11 @@ function's GPU work as a `StepGraph`.
 """
 
 from std.ffi import OwnedDLHandle, external_call
-from std.memory import unsafe_memcpy
+from std.memory import ArcPointer, unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
+from std.sys.defines import get_defined_int
 from max.algorithm import parallelize
 
 from ember import Tensor, matmul_into, matmul_nt_into
@@ -59,7 +60,7 @@ from ember.optim import (
     SGD,
     SGDGroup,
 )
-from ember.optim.state import _RMS_KEEP, _SGD_KEEP, _adam_row
+from ember.optim.state import _RMS_KEEP, _SGD_KEEP, _Schedulable, _adam_row
 
 comptime F32 = DType.float32
 comptime BF16 = DType.bfloat16
@@ -165,9 +166,14 @@ def PyInit__ext() abi("C") -> PythonObject:
         )
         _register_tape[F32](m, "Tape")
         _register_tape[BF16](m, "TapeBF16")
-        _ = (
+        comptime test_optim = get_defined_int["EMBER_OPTIM_TEST", 0]() == 1
+        ref sgd = (
             m.add_type[PySGD]("SGD")
             .def_method[PySGD.snapshot]("snapshot")
+            .def_method[PySGD.rates]("rates")
+            .def_method[PySGD.schedule]("schedule")
+            .def_method[PySGD.incomplete]("incomplete")
+            .def_method[PySGD.recover]("recover")
             .def_method[PySGD.restore]("restore")
             .def_method[PySGD.set_lr]("set_lr")
             .def_method[PySGD.set_group_lr]("set_group_lr")
@@ -175,9 +181,15 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
         )
-        _ = (
+        comptime if test_optim:
+            _ = sgd.def_method[PySGD.fail_after]("_fail_after")
+        ref adam = (
             m.add_type[PyAdam]("Adam")
             .def_method[PyAdam.snapshot]("snapshot")
+            .def_method[PyAdam.rates]("rates")
+            .def_method[PyAdam.schedule]("schedule")
+            .def_method[PyAdam.incomplete]("incomplete")
+            .def_method[PyAdam.recover]("recover")
             .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.set_group_lr]("set_group_lr")
@@ -185,9 +197,15 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
         )
-        _ = (
+        comptime if test_optim:
+            _ = adam.def_method[PyAdam.fail_after]("_fail_after")
+        ref rms = (
             m.add_type[PyRMSprop]("RMSprop")
             .def_method[PyRMSprop.snapshot]("snapshot")
+            .def_method[PyRMSprop.rates]("rates")
+            .def_method[PyRMSprop.schedule]("schedule")
+            .def_method[PyRMSprop.incomplete]("incomplete")
+            .def_method[PyRMSprop.recover]("recover")
             .def_method[PyRMSprop.restore]("restore")
             .def_method[PyRMSprop.set_lr]("set_lr")
             .def_method[PyRMSprop.set_group_lr]("set_group_lr")
@@ -195,9 +213,15 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyRMSprop.step]("step")
             .def_method[PyRMSprop.zero_grad]("zero_grad")
         )
-        _ = (
+        comptime if test_optim:
+            _ = rms.def_method[PyRMSprop.fail_after]("_fail_after")
+        ref adagrad = (
             m.add_type[PyAdagrad]("Adagrad")
             .def_method[PyAdagrad.snapshot]("snapshot")
+            .def_method[PyAdagrad.rates]("rates")
+            .def_method[PyAdagrad.schedule]("schedule")
+            .def_method[PyAdagrad.incomplete]("incomplete")
+            .def_method[PyAdagrad.recover]("recover")
             .def_method[PyAdagrad.restore]("restore")
             .def_method[PyAdagrad.set_lr]("set_lr")
             .def_method[PyAdagrad.set_group_lr]("set_group_lr")
@@ -205,6 +229,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdagrad.step]("step")
             .def_method[PyAdagrad.zero_grad]("zero_grad")
         )
+        comptime if test_optim:
+            _ = adagrad.def_method[PyAdagrad.fail_after]("_fail_after")
         return m.finalize()
     except e:
         abort(String("ember: cannot create the _ext module: ", e))
@@ -2366,8 +2392,86 @@ def _snapshot(state: OptimizerState[F32]) raises -> PythonObject:
     return out
 
 
-struct PySGD(Movable, Writable):
-    var opt: SGD[F32]
+def _rates_from_rows(rows: PythonObject) raises -> List[Float64]:
+    var rates = List[Float64]()
+    for row in rows:
+        rates.append(Float64(py=row[0]))
+    return rates^
+
+
+trait _PyOptimizer(Deinitable, Movable, Writable):
+    comptime Native: _Schedulable
+
+    def _native(ref self) -> ref[self] Self.Native:
+        ...
+
+    @staticmethod
+    def set_lr(
+        py_self: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[]._native()._broadcast(
+            Float64(py=rate)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def set_group_lr(
+        py_self: PythonObject, index: PythonObject, rate: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[]._native().set_group_lr_exact(
+            Int(py=index), Float64(py=rate)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def rates(py_self: PythonObject) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[]._native()
+        var result = Python.list()
+        for rate in opt._rates():
+            result.append(rate)
+        return result
+
+    @staticmethod
+    def schedule(
+        py_self: PythonObject, rates: PythonObject, momentum: PythonObject
+    ) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[]._native()
+        var values = List[Float64]()
+        var factors = List[Float64]()
+        for rate in rates:
+            values.append(Float64(py=rate))
+        for m in momentum:
+            factors.append(Float64(py=m))
+        opt._set_rates(values, factors, ArcPointer(Int(0)))
+        return PythonObject(None)
+
+    @staticmethod
+    def incomplete(py_self: PythonObject) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[]._native()
+        return PythonObject(Bool(opt._table().pending))
+
+    @staticmethod
+    def recover(py_self: PythonObject) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[]._native()
+        var owner = opt._table().pending_owner
+        opt._recover(owner)
+        return PythonObject(None)
+
+    @staticmethod
+    def fail_after(
+        py_self: PythonObject, n: PythonObject
+    ) raises -> PythonObject:
+        ref opt = py_self.downcast_value_ptr[Self]()[]._native()
+        opt._table()._fail_after = Int(py=n)
+        return PythonObject(None)
+
+
+struct PySGD(_PyOptimizer):
+    comptime Native = SGD[F32]
+    var opt: Self.Native
+
+    def _native(ref self) -> ref[self] Self.Native:
+        return Pointer(to=self.opt).unsafe_origin_cast[origin_of(self)]()[]
 
     def __init__(out self, var opt: SGD[F32]):
         self.opt = opt^
@@ -2393,6 +2497,7 @@ struct PySGD(Movable, Writable):
         )
         state.group_sizes = _ints(sizes)
         _sgd_rows(rows, state.settings, state.flags)
+        var rates = _rates_from_rows(rows)
         state.steps = _ints(steps)
         for i in range(len(opt.params)):
             if not (buffers[i] is None):
@@ -2400,15 +2505,7 @@ struct PySGD(Movable, Writable):
                     "momentum_buffer", i, from_numpy[F32](buffers[i])
                 )
         opt.load_state_dict(state)
-        return PythonObject(None)
-
-    @staticmethod
-    def set_lr(
-        py_self: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_lr(
-            Float32(Float64(py=rate))
-        )
+        opt._groups.rates = rates^
         return PythonObject(None)
 
     @staticmethod
@@ -2418,17 +2515,8 @@ struct PySGD(Movable, Writable):
         var values = List[Float32]()
         var flags = List[Bool]()
         _sgd_rows(Python.list(row), values, flags)
-        py_self.downcast_value_ptr[Self]()[].opt._set_row(
-            Int(py=index), values, flags[0]
-        )
-        return PythonObject(None)
-
-    @staticmethod
-    def set_group_lr(
-        py_self: PythonObject, index: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_group_lr(
-            Int(py=index), Float32(Float64(py=rate))
+        py_self.downcast_value_ptr[Self]()[].opt._set_row_exact(
+            Int(py=index), values, flags, [], [], Float64(py=row[0])
         )
         return PythonObject(None)
 
@@ -2449,8 +2537,12 @@ struct PySGD(Movable, Writable):
         return PythonObject(None)
 
 
-struct PyAdam(Movable, Writable):
-    var opt: Adam[F32]
+struct PyAdam(_PyOptimizer):
+    comptime Native = Adam[F32]
+    var opt: Self.Native
+
+    def _native(ref self) -> ref[self] Self.Native:
+        return Pointer(to=self.opt).unsafe_origin_cast[origin_of(self)]()[]
 
     def __init__(out self, var opt: Adam[F32]):
         self.opt = opt^
@@ -2493,13 +2585,6 @@ struct PyAdam(Movable, Writable):
         writer.write("Adam")
 
     @staticmethod
-    def set_lr(py_self: PythonObject, lr: PythonObject) raises -> PythonObject:
-        ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        for i in range(opt._groups.groups()):
-            opt._set_group_lr_exact(i, Float64(py=lr))
-        return PythonObject(None)
-
-    @staticmethod
     def set_group(
         py_self: PythonObject, index: PythonObject, row: PythonObject
     ) raises -> PythonObject:
@@ -2508,15 +2593,6 @@ struct PyAdam(Movable, Writable):
         _adam_rows(Python.list(row), exact, flags)
         py_self.downcast_value_ptr[Self]()[].opt._set_group_exact(
             Int(py=index), exact, flags[0]
-        )
-        return PythonObject(None)
-
-    @staticmethod
-    def set_group_lr(
-        py_self: PythonObject, index: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt._set_group_lr_exact(
-            Int(py=index), Float64(py=rate)
         )
         return PythonObject(None)
 
@@ -2531,8 +2607,12 @@ struct PyAdam(Movable, Writable):
         return PythonObject(None)
 
 
-struct PyRMSprop(Movable, Writable):
-    var opt: RMSprop[F32]
+struct PyRMSprop(_PyOptimizer):
+    comptime Native = RMSprop[F32]
+    var opt: Self.Native
+
+    def _native(ref self) -> ref[self] Self.Native:
+        return Pointer(to=self.opt).unsafe_origin_cast[origin_of(self)]()[]
 
     def __init__(out self, var opt: RMSprop[F32]):
         self.opt = opt^
@@ -2558,6 +2638,7 @@ struct PyRMSprop(Movable, Writable):
         )
         state.group_sizes = _ints(sizes)
         _rmsprop_rows(rows, state.settings, state.flags)
+        var rates = _rates_from_rows(rows)
         state.steps = _ints(steps)
         var names = state.names.copy()
         for i in range(len(opt.params)):
@@ -2566,15 +2647,7 @@ struct PyRMSprop(Movable, Writable):
                 if not (x is None):
                     state.set_buffer(names[k], i, from_numpy[F32](x))
         opt.load_state_dict(state)
-        return PythonObject(None)
-
-    @staticmethod
-    def set_lr(
-        py_self: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_lr(
-            Float32(Float64(py=rate))
-        )
+        opt._groups.rates = rates^
         return PythonObject(None)
 
     @staticmethod
@@ -2584,17 +2657,8 @@ struct PyRMSprop(Movable, Writable):
         var values = List[Float32]()
         var flags = List[Bool]()
         _rmsprop_rows(Python.list(row), values, flags)
-        py_self.downcast_value_ptr[Self]()[].opt._set_row(
-            Int(py=index), values, flags[0]
-        )
-        return PythonObject(None)
-
-    @staticmethod
-    def set_group_lr(
-        py_self: PythonObject, index: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt.set_group_lr(
-            Int(py=index), Float32(Float64(py=rate))
+        py_self.downcast_value_ptr[Self]()[].opt._set_row_exact(
+            Int(py=index), values, flags, [], [], Float64(py=row[0])
         )
         return PythonObject(None)
 
@@ -2624,13 +2688,11 @@ def sgd(
     var values = List[Float32]()
     var flags = List[Bool]()
     _sgd_rows(rows, values, flags)
-    return PythonObject(
-        alloc=PySGD(
-            SGD[F32]._from_rows(
-                _param_list(params), _ints(sizes), values, flags
-            )
-        )
+    var opt = SGD[F32]._from_rows(
+        _param_list(params), _ints(sizes), values, flags
     )
+    opt._groups.rates = _rates_from_rows(rows)
+    return PythonObject(alloc=PySGD(opt^))
 
 
 def adam(
@@ -2660,13 +2722,11 @@ def rmsprop(
     var values = List[Float32]()
     var flags = List[Bool]()
     _rmsprop_rows(rows, values, flags)
-    return PythonObject(
-        alloc=PyRMSprop(
-            RMSprop[F32]._from_rows(
-                _param_list(params), _ints(sizes), values, flags
-            )
-        )
+    var opt = RMSprop[F32]._from_rows(
+        _param_list(params), _ints(sizes), values, flags
     )
+    opt._groups.rates = _rates_from_rows(rows)
+    return PythonObject(alloc=PyRMSprop(opt^))
 
 
 def _adagrad_rows(
@@ -2695,8 +2755,12 @@ def _adagrad_rows(
         exact.append(lr_decay)
 
 
-struct PyAdagrad(Movable, Writable):
-    var opt: Adagrad[F32]
+struct PyAdagrad(_PyOptimizer):
+    comptime Native = Adagrad[F32]
+    var opt: Self.Native
+
+    def _native(ref self) -> ref[self] Self.Native:
+        return Pointer(to=self.opt).unsafe_origin_cast[origin_of(self)]()[]
 
     def __init__(out self, var opt: Adagrad[F32]):
         self.opt = opt^
@@ -2728,15 +2792,6 @@ struct PyAdagrad(Movable, Writable):
         return PythonObject(None)
 
     @staticmethod
-    def set_lr(
-        py_self: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        ref opt = py_self.downcast_value_ptr[Self]()[].opt
-        for i in range(opt._groups.groups()):
-            opt._set_group_lr_exact(i, Float64(py=rate))
-        return PythonObject(None)
-
-    @staticmethod
     def set_group(
         py_self: PythonObject, index: PythonObject, row: PythonObject
     ) raises -> PythonObject:
@@ -2744,17 +2799,8 @@ struct PyAdagrad(Movable, Writable):
         var host = List[Float32]()
         var exact = List[Float64]()
         _adagrad_rows(Python.list(row), values, host, exact)
-        py_self.downcast_value_ptr[Self]()[].opt._set_row(
-            Int(py=index), values, host, exact
-        )
-        return PythonObject(None)
-
-    @staticmethod
-    def set_group_lr(
-        py_self: PythonObject, index: PythonObject, rate: PythonObject
-    ) raises -> PythonObject:
-        py_self.downcast_value_ptr[Self]()[].opt._set_group_lr_exact(
-            Int(py=index), Float64(py=rate)
+        py_self.downcast_value_ptr[Self]()[].opt._set_row_exact(
+            Int(py=index), values, [], host, exact, exact[0]
         )
         return PythonObject(None)
 

@@ -8,13 +8,14 @@ from ember.kernels.cpu.adagrad import adagrad_update
 from ember.kernels.cpu.optim import _mul_rn
 import ember.kernels.gpu.adagrad as gpu_adagrad
 from ember.nn.param import ParamRef
-from ember.optim.optimizer import Optimizer
 from ember.optim.state import (
     AdagradGroup,
     OptimizerState,
     _ADAGRAD_EPS,
     _ADAGRAD_WEIGHT_DECAY,
     _Groups,
+    _Rows,
+    _Schedulable,
     _LR,
     _LR_DECAY,
     _independent,
@@ -23,7 +24,7 @@ from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
 
-struct Adagrad[dtype_: DType](Optimizer):
+struct Adagrad[dtype_: DType](_Schedulable):
     """Adagrad (Duchi et al., 2011), with the update of `torch.optim.Adagrad`.
 
     ```mojo
@@ -193,12 +194,8 @@ struct Adagrad[dtype_: DType](Optimizer):
         self,
         groups: _Groups[Self.dtype],
         initial: List[Scalar[Self.state_dtype]],
-        index: Int = -1,
     ) raises -> List[Tensor[Self.state_dtype]]:
-        """The sums for the partition of `groups` before the first step:
-        new ones, filled with `initial` of their group, for the parameters
-        in group `index`, or in every group for -1, and the current ones
-        elsewhere.
+        """Stage sums filled with each group's initial value before stepping.
 
         Nothing of `self` changes, so a failure, as of an allocation or a
         fill, leaves the optimizer as it was, and a retry stages again.
@@ -207,9 +204,6 @@ struct Adagrad[dtype_: DType](Optimizer):
         var made = 0
         for i in range(len(self.params)):
             var slot = groups.slot(i)
-            if index != -1 and slot != index:
-                sums.append(self._sum[i].view())
-                continue
             ref p = self.params[i]
             var acc = Tensor[Self.state_dtype].zeros(p.shape(), p.device())
             made += 1
@@ -219,6 +213,12 @@ struct Adagrad[dtype_: DType](Optimizer):
                 acc.fill(initial[slot])
             sums.append(acc^)
         return sums^
+
+    def _table(ref self) -> ref[self] _Groups[Self.dtype]:
+        return Pointer(to=self._groups).unsafe_origin_cast[origin_of(self)]()[]
+
+    def _mirror(ref self) -> ref[self] Scalar[Self.state_dtype]:
+        return Pointer(to=self.lr).unsafe_origin_cast[origin_of(self)]()[]
 
     def _configure(
         mut self,
@@ -232,8 +232,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         The new groups and sums are made first and replace the current
         ones only when they all exist, so a failure changes nothing.
         """
-        if self._groups.started or not len(sizes):
-            raise Error("configure nonempty groups before the first step")
+        self._groups.configurable(sizes)
         var table = _Groups[Self.dtype](
             self.params,
             OptimizerState[Self.dtype].ADAGRAD,
@@ -245,34 +244,14 @@ struct Adagrad[dtype_: DType](Optimizer):
             exact=exact,
         )
         var sums = self._staged(table, host)
-        self._groups = table^
+        self._groups.replace(table^)
         self._sum = sums^
         self.lr = values[_LR]
 
-    def _set_row(
-        mut self,
-        index: Int,
-        row: List[Scalar[Self.state_dtype]],
-        host: List[Scalar[Self.state_dtype]],
-        exact: List[Float64],
-    ) raises:
-        """Change a group to a row of the settings table, of the host
-        settings and of the Float64 settings.
-
-        A new initial_accumulator_value, before the first step, stages
-        the group's new sums before any setting changes, so a failure
-        changes nothing and a retry refills them.
-        """
-        if self._groups.structural(index, row, [], host, exact):
-            var initial = self._groups.host.copy()
-            initial[index] = host[0]
-            var sums = self._staged(self._groups, initial, index)
-            _ = self._groups.update(index, row, [], host, exact)
-            self._sum = sums^
-        else:
-            _ = self._groups.update(index, row, [], host, exact)
-        if index == 0:
-            self.lr = row[_LR]
+    def _rebuild(mut self, var rows: _Rows[Self.state_dtype]) raises:
+        # Stage replacement sums and settings together before the first step.
+        var sizes = self._groups.sizes.copy()
+        self._configure(sizes, rows.values, rows.host, rows.exact)
 
     def set_groups(
         mut self, sizes: List[Int], rates: List[Scalar[Self.state_dtype]]
@@ -363,7 +342,11 @@ struct Adagrad[dtype_: DType](Optimizer):
             `initial_accumulator_value` after the first step, or if a
             device update fails.
         """
-        self._set_row(index, group._row(), group._host(), group._exact())
+        var exact = group._exact()
+        exact[_LR] = self._edited_lr(index, group.lr)
+        self._set_row_exact(
+            index, group._row(), [], group._host(), exact, exact[_LR]
+        )
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:
         """Get a group learning rate.
@@ -391,14 +374,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        self._set_group_lr_exact(index, Float64(lr))
-
-    def _set_group_lr_exact(mut self, index: Int, lr: Float64) raises:
-        """`set_group_lr` with a Float64 rate, from which the steps compute
-        their learning rates."""
-        self._groups.change_exact(index, lr)
-        if index == 0:
-            self.lr = Scalar[Self.state_dtype](lr)
+        self.set_group_lr_exact(index, Float64(lr))
 
     def set_lr(mut self, lr: Scalar[Self.state_dtype]) raises:
         """Update all group rates between steps or graph replays.
@@ -409,8 +385,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        for i in range(self._groups.groups()):
-            self.set_group_lr(i, lr)
+        self._broadcast(Float64(lr))
 
     def state_dict(self) raises -> OptimizerState[Self.dtype]:
         """Snapshot settings and sums at a step boundary.
@@ -482,7 +457,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         self._sum = sums^
         self._steps = state.steps.copy()
         self._counts = counts^
-        self._groups = restored^
+        self._groups.replace(restored^, restore=True)
         self.lr = state.settings[_LR]
 
     def step(mut self) raises:
@@ -492,8 +467,8 @@ struct Adagrad[dtype_: DType](Optimizer):
             If a kernel cannot be launched for a parameter on the GPU.
         """
         if self.lr != self._groups.value(0, _LR):
-            self._groups.change(0, self.lr)
-        self._groups.started = True
+            self.set_group_lr(0, self.lr)
+        self._groups.begin_step()
         spark.push[spark.ADAGRAD_STEP]()
         try:
             self._step()

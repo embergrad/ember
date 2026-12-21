@@ -13,6 +13,7 @@ from std.time import perf_counter_ns
 from ember import Device
 from ember.nn.param import ParamRef
 from ember.optim import SGD, Adam, StepLR
+from ember.optim.state import _Schedulable
 from ember.tensor import capture
 from ember.tensor._gpu import gpu_context
 
@@ -23,16 +24,14 @@ from bench import LR, TRACE, Plan, gradient_of_one, spark
 comptime GAMMA = 0.999755859375
 
 
-def run[
-    adam: Bool
-](index: Int, n: Int, plan: Plan, scheduled: Bool, interval: Int) raises:
-    comptime F = DType.float32
-    comptime Opt = Adam[F] if adam else SGD[F]
+def run_steps(
+    mut opt: Some[_Schedulable],
+    index: Int,
+    plan: Plan,
+    scheduled: Bool,
+    interval: Int,
+) raises -> List[Float64]:
     var gpu = Device.gpu()
-    var p = gradient_of_one[F](n, gpu)
-    var param = ParamRef[F](p)
-    param.set_has_grad(True)
-    var opt = Opt([param.copy()], lr=LR)
     var scheduler = StepLR(opt, step_size=interval, gamma=GAMMA)
     var rounds = max(plan.rounds, 1)
     var steps = plan.warmup + rounds * plan.updates
@@ -79,10 +78,27 @@ def run[
             print("run", index, mode, r, perf_counter_ns() - start)
     comptime if TRACE:
         spark(external_call["spark_step_pop", Int32]())
+    return rates^
 
-    comptime if adam:
-        if opt.state_dict().steps[0] != steps:
+
+def run(
+    name: String, index: Int, n: Int, plan: Plan, scheduled: Bool, interval: Int
+) raises:
+    comptime F = DType.float32
+    var p = gradient_of_one[F](n, Device.gpu())
+    var param = ParamRef[F](p)
+    param.set_has_grad(True)
+    var rates: List[Float64]
+    if name == "adam":
+        var opt = Adam[F]([param.copy()], lr=LR)
+        rates = run_steps(opt, index, plan, scheduled, interval)
+        if opt.state_dict().steps[0] != len(rates):
             raise Error("bad step counter ", index)
+    elif name == "sgd":
+        var opt = SGD[F]([param.copy()], lr=LR)
+        rates = run_steps(opt, index, plan, scheduled, interval)
+    else:
+        raise Error("unknown optimizer ", name)
     var want = Float32(0)
     print("rates", index, end="")
     for rate in rates:
@@ -97,10 +113,18 @@ def run[
     # Adam's bias correction and epsilon perturb the unit-gradient update.
     # pairs.py additionally requires identical final bits across both arms.
     var err = abs(first - want)
-    var tolerance = Float32(1e-4) if adam else Float32(0)
+    var tolerance = Float32(1e-4) if name == "adam" else Float32(0)
     if not (err <= tolerance):
         raise Error("mismatch ", index, " ", first, " ", want)
-    print("verified", index, mode, steps, n, err, bitcast[DType.uint32](first))
+    print(
+        "verified",
+        index,
+        plan.mode,
+        len(rates),
+        n,
+        err,
+        bitcast[DType.uint32](first),
+    )
 
 
 def main() raises:
@@ -108,18 +132,17 @@ def main() raises:
     var plan = Plan.parse()
     var strategy = String(args[len(args) - 2])
     var interval = Int(args[len(args) - 1])
-    if len(args) < 9 or strategy not in ["manual", "step"] or interval <= 0:
+    if (
+        len(args) < 9
+        or (strategy != "manual" and strategy != "step")
+        or interval <= 0
+    ):
         raise Error("append manual or step and a positive interval")
     comptime if TRACE:
         spark(external_call["spark_start", Int32]())
     for index in range((len(args) - 7) // 2):
         var name = String(args[5 + 2 * index])
         var n = Int(args[6 + 2 * index])
-        if name == "sgd":
-            run[False](index, n, plan, strategy == "step", interval)
-        elif name == "adam":
-            run[True](index, n, plan, strategy == "step", interval)
-        else:
-            raise Error("unknown optimizer ", name)
+        run(name, index, n, plan, strategy == "step", interval)
     comptime if TRACE:
         spark(external_call["spark_stop", Int32]())

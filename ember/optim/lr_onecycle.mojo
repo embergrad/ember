@@ -164,7 +164,7 @@ struct OneCycleLR(Movable):
             or (anneal_strategy != "cos" and anneal_strategy != "linear")
         ):
             raise Error("invalid OneCycleLR fraction, divisor or strategy")
-        var ends = [_mul_rn(pct_start, Float64(total)) - 1]
+        var ends: List[Float64] = [_mul_rn(pct_start, Float64(total)) - 1]
         if three_phase:
             ends.append(_mul_rn(2 * pct_start, Float64(total)) - 2)
         ends.append(Float64(total - 1))
@@ -200,8 +200,8 @@ struct OneCycleLR(Movable):
                     if opt._table().kind == _Kinds.ADAM and m >= 1:
                         raise Error("beta1 must be in [0, 1)")
 
-        var rates = [initial.copy(), peak^]
-        var factors = [high.copy(), low^]
+        var rates: List[List[Float64]] = [initial.copy(), peak^]
+        var factors: List[List[Float64]] = [high.copy(), low^]
         if three_phase:
             rates.append(initial.copy())
             factors.append(high.copy())

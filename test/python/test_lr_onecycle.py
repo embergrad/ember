@@ -83,19 +83,31 @@ def test_live_updates(kind, device, replay, three_phase, strategy):
 
 
 @pytest.mark.parametrize("kind", [SGD, RMSprop])
-def test_structural_change_rejects_both_rows(kind):
-    _, opt, update = _build(kind)
-    s = OneCycleLR(opt, [0.1, 0.2], epochs=2, steps_per_epoch=5, base_momentum=[0.5, 0])
-    assert s.total_steps == 10
-    assert "momentum_buffer.1" in opt.state_dict()
-    update()
-    s.step()
-    update()
+@pytest.mark.parametrize("strategy", ["cos", "linear"])
+def test_structural_change_rejected_before_initialization(kind, strategy):
+    _, opt, _ = _build(kind)
     before = opt.state_dict()
-    with pytest.raises(ValueError, match="momentum"):
+    for options in [
+        dict(epochs=2, steps_per_epoch=5, base_momentum=[0.5, 0]),
+        dict(total_steps=11, max_momentum=[0.75, 0]),
+    ]:
+        with pytest.raises(ValueError, match="momentum cannot switch"):
+            OneCycleLR(opt, [0.1, 0.2], anneal_strategy=strategy, **options)
+        _same(before, opt.state_dict())
+        assert opt._bases is None
+
+
+@pytest.mark.parametrize("kind", [SGD, RMSprop])
+def test_fractional_peak_and_constant_zero_keep_buffer_layout(kind):
+    _, opt, update = _build(kind)
+    s = OneCycleLR(opt, 0.1, 11, base_momentum=0, max_momentum=[0, 0.95])
+    assert "momentum_buffer.0" not in opt.state_dict()
+    assert "momentum_buffer.1" in opt.state_dict()
+    for _ in range(11):
+        update()
         s.step()
-    assert s.last_epoch == 1
-    _same(before, opt.state_dict())
+        assert opt.param_groups[0]["momentum"] == 0
+        assert opt.param_groups[1]["momentum"] > 0
 
 
 @pytest.mark.parametrize("bad_beta", [False, True])
@@ -144,6 +156,7 @@ def test_validation_precedes_initialization():
         {"total_steps": None, "epochs": 2**62, "steps_per_epoch": 2},
         {"pct_start": 0.1},
         {"pct_start": 1.0},
+        {"pct_start": 1.0, "three_phase": True},
         {"pct_start": 0.55, "three_phase": True},
         {"pct_start": math.nan},
         {"anneal_strategy": "exp"},

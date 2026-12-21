@@ -23,7 +23,7 @@ def _torch(strategy: String, three: Bool) raises:
     var peaks: List[Float64] = [0.1, 0.037]
     var s = OneCycleLR(
         opt,
-        peaks,
+        peaks^,
         total_steps=11,
         anneal_strategy=strategy,
         three_phase=three,
@@ -64,13 +64,13 @@ def _adam(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     var low: List[Float64] = [0.0, 0.25]
     var s = OneCycleLR(
         opt,
-        peaks,
+        peaks^,
         epochs=3,
         steps_per_epoch=3,
         pct_start=1.0 / 3.0,
         anneal_strategy="linear",
         three_phase=True,
-        base_momentum=low,
+        base_momentum=low^,
         max_momentum=0.75,
         div_factor=4,
         final_div_factor=2,
@@ -145,18 +145,22 @@ def _momentum(device: Device) raises:
     assert_true(s.get_last_lr() == before)
     assert_equal(opt.group(0).momentum, momentum)
     var rms = RMSprop[F32]([ParamRef(p)])
-    var other = OneCycleLR(rms, 0.15, 10, base_momentum=0.0)
+    var rate = rms.group_lr_exact(0)
+    with assert_raises(contains="momentum"):
+        _ = OneCycleLR(rms, 0.15, 10, base_momentum=0.0)
+    with assert_raises(contains="momentum"):
+        _ = OneCycleLR(rms, 0.15, 11, max_momentum=0.0)
+    assert_equal(rms.group_lr_exact(0), rate)
+    assert_equal(len(rms._groups.bases), 0)
+    assert_true(not rms.state_dict().has_buffer("momentum_buffer", 0))
+    var other = OneCycleLR(rms, 0.15, 11, base_momentum=0.0)
     assert_true(rms.state_dict().has_buffer("momentum_buffer", 0))
     with assert_raises():
         s.step(rms)
-    rms.step()
-    other.step(rms)
-    rms.step()
-    var rate = rms.group_lr_exact(0)
-    with assert_raises():
+    for _ in range(11):
+        rms.step()
         other.step(rms)
-    assert_equal(other.last_epoch, 1)
-    assert_equal(rms.group_lr_exact(0), rate)
+        assert_true(rms.group(0).momentum > 0)
 
 
 def _resume(device: Device, tick: Int) raises:
@@ -210,6 +214,8 @@ def _validate() raises:
         _ = OneCycleLR(opt, 0.1, 10, pct_start=0.1)
     with assert_raises():
         _ = OneCycleLR(opt, 0.1, 10, pct_start=1.0)
+    with assert_raises():
+        _ = OneCycleLR(opt, 0.1, 10, pct_start=1.0, three_phase=True)
     with assert_raises():
         _ = OneCycleLR(opt, 0.1, 10, pct_start=0.55, three_phase=True)
     with assert_raises():

@@ -2,6 +2,7 @@
 
 from std.ffi import external_call
 from std.math import isinf
+from std.utils import Variant
 
 from ember.kernels.cpu.optim import _mul_rn
 from ember.optim.lr_scheduler import _Progress, _Schedule
@@ -15,26 +16,14 @@ from ember.optim.state import (
 )
 
 
-struct _Bound(Movable):
-    var values: List[Float64]
-    var broadcast: Bool
-
-    @implicit
-    def __init__(out self, value: Float64):
-        self.values = [value]
-        self.broadcast = True
-
-    @implicit
-    def __init__(out self, values: List[Float64]):
-        self.values = values.copy()
-        self.broadcast = False
-
-    def expand(self, n: Int) raises -> List[Float64]:
-        if self.broadcast:
-            return List[Float64](length=n, fill=self.values[0])
-        if len(self.values) != n:
-            raise Error("expected one bound per optimizer group")
-        return self.values.copy()
+def _expand(
+    bound: Variant[Float64, List[Float64]], n: Int
+) raises -> List[Float64]:
+    if bound.isa[Float64]():
+        return List[Float64](length=n, fill=bound[Float64])
+    if len(bound[List[Float64]]) != n:
+        raise Error("expected one bound per optimizer group")
+    return bound[List[Float64]].copy()
 
 
 def _total(
@@ -94,6 +83,10 @@ struct OneCycleLR(Movable):
     """Schedule one cycle starting at update zero. Construct before capture
     so SGD and RMSprop can allocate momentum buffers. Adam and AdamW cycle
     beta1 without changing beta2. This schedule cannot be a SequentialLR child.
+
+    To resume, construct the scheduler first: it sets rates and momentum.
+    Load the model and optimizer checkpoint, then call `load_state_dict` with
+    the paired scheduler state and the same step before recapturing.
     """
 
     var _schedule: _Schedule
@@ -122,15 +115,15 @@ struct OneCycleLR(Movable):
     def __init__(
         out self,
         mut opt: Some[_Schedulable],
-        max_lr: _Bound,
+        max_lr: Variant[Float64, List[Float64]],
         total_steps: Optional[Int] = None,
         epochs: Optional[Int] = None,
         steps_per_epoch: Optional[Int] = None,
         pct_start: Float64 = 0.3,
         anneal_strategy: String = "cos",
         cycle_momentum: Bool = True,
-        base_momentum: _Bound = _Bound(0.85),
-        max_momentum: _Bound = _Bound(0.95),
+        base_momentum: Variant[Float64, List[Float64]] = Float64(0.85),
+        max_momentum: Variant[Float64, List[Float64]] = Float64(0.95),
         div_factor: Float64 = 25,
         final_div_factor: Float64 = 1e4,
         three_phase: Bool = False,
@@ -143,7 +136,8 @@ struct OneCycleLR(Movable):
             total_steps: Update count. Takes precedence over epoch counts.
             epochs: Epoch count if total_steps is omitted.
             steps_per_epoch: Updates per epoch if total_steps is omitted.
-            pct_start: Fraction spent raising rates.
+            pct_start: Fraction spent raising rates, in `[0, 1)`. Unlike
+                torch, Ember rejects 1.0 even in three-phase mode.
             anneal_strategy: `cos` for cosine or `linear`.
             cycle_momentum: Cycle momentum inversely. Disable for Adagrad.
             base_momentum: Momentum at the peak, scalar or one per group.
@@ -175,7 +169,7 @@ struct OneCycleLR(Movable):
             start = end
 
         var n = opt._table().groups()
-        var peak = max_lr.expand(n)
+        var peak = _expand(max_lr, n)
         var initial = List[Float64]()
         var minimum = List[Float64]()
         for x in peak:
@@ -186,8 +180,8 @@ struct OneCycleLR(Movable):
         if cycle_momentum:
             if opt._table().kind == _Kinds.ADAGRAD:
                 raise Error("Adagrad requires cycle_momentum=False")
-            low = base_momentum.expand(n)
-            high = max_momentum.expand(n)
+            low = _expand(base_momentum, n)
+            high = _expand(max_momentum, n)
         comptime S = type_of(opt._mirror())
         for i in range(n):
             for x in [peak[i], initial[i], minimum[i]]:
@@ -209,6 +203,20 @@ struct OneCycleLR(Movable):
         factors.append(high^)
         var cycle = _Cycle(ends^, rates^, factors^, anneal_strategy == "cos")
         var proposal = cycle.proposal(0)
+        if cycle_momentum and opt._table().kind != _Kinds.ADAM:
+            # Tick one catches a rise from zero even with a fractional peak.
+            var ticks: List[Int] = [1] if total > 1 else []
+            for end in cycle.ends:
+                if end > 1 and end < Float64(total) and Float64(Int(end)) == end:
+                    ticks.append(Int(end))
+            for tick in ticks:
+                var row = cycle.proposal(tick)
+                for i in range(n):
+                    if (S(row[1][i]) == 0) != (S(proposal[1][i]) == 0):
+                        raise Error(
+                            "SGD and RMSprop momentum cannot switch between zero"
+                            " and nonzero during a cycle"
+                        )
         _ = opt._rates()
         var schedule = _Schedule(opt, proposal[0], proposal[1], initial)
         swap(schedule.progress.floats, proposal[1])

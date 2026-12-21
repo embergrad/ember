@@ -48,14 +48,20 @@ class OneCycleLR(_Schedule):
     Construct before graph capture so SGD and RMSprop can allocate momentum
     buffers. Call ``step()`` outside capture after every completed update or
     replay. Adam and AdamW cycle beta1 without changing beta2. This schedule
-    cannot be a child of ``SequentialLR``. Resume via ``load_state_dict``.
+    cannot be a child of ``SequentialLR``.
+
+    To resume, construct the scheduler first: it sets rates and momentum.
+    Load the model and optimizer with ``checkpoint.load``, then call
+    ``load_state_dict`` with the paired scheduler state and the returned
+    step before recapturing.
 
     :param optimizer: Ember optimizer with fixed groups.
     :param max_lr: Peak rate, scalar or one per group.
     :param total_steps: Number of updates. Takes precedence over epoch counts.
     :param epochs: Number of epochs if ``total_steps`` is omitted.
     :param steps_per_epoch: Updates per epoch if ``total_steps`` is omitted.
-    :param pct_start: Fraction spent raising rates. Phases must have nonzero width.
+    :param pct_start: Fraction spent raising rates, in ``[0, 1)``. Unlike torch,
+        Ember rejects 1.0 even in three-phase mode. Phases must have nonzero width.
     :param anneal_strategy: ``'cos'`` for cosine or ``'linear'``.
     :param cycle_momentum: Cycle momentum inversely. Disable for Adagrad.
     :param base_momentum: Momentum at the peak, scalar or one per group.
@@ -128,6 +134,16 @@ class OneCycleLR(_Schedule):
         )
         self._momentum = (high, low, high, high) if three_phase else (high, low, high)
         rates, momentum = self._proposal(0)
+        if cycle_momentum and "momentum" in optimizer._keys:
+            # Tick one catches a rise from zero even with a fractional peak.
+            for end in (1, *ends):
+                if 0 < end < self.total_steps and end == int(end):
+                    _, row = self._proposal(int(end))
+                    if any((a == 0) != (b == 0) for a, b in zip(momentum, row)):
+                        raise ValueError(
+                            "SGD and RMSprop momentum cannot switch between zero "
+                            "and nonzero during a cycle"
+                        )
         super().__init__(optimizer, rates, momentum, bases=initial, floats=momentum)
 
     def _proposal(self, epoch):

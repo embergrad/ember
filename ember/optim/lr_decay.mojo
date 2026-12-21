@@ -211,7 +211,9 @@ struct MultiStepLR(_Chain):
         self._schedule = _Schedule(opt, rates, [], bases)
 
     def _core(ref self) -> ref[self] _Schedule:
-        return self._schedule
+        return Pointer(to=self._schedule).unsafe_origin_cast[
+            origin_of(self)
+        ]()[]
 
     def _integers(self) -> List[Int]:
         return self._milestones.copy()
@@ -261,7 +263,9 @@ struct ExponentialLR(_Chain):
         self._schedule = _Schedule(opt)
 
     def _core(ref self) -> ref[self] _Schedule:
-        return self._schedule
+        return Pointer(to=self._schedule).unsafe_origin_cast[
+            origin_of(self)
+        ]()[]
 
     def _integers(self) -> List[Int]:
         return []

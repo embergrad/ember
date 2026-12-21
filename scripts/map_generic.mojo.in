@@ -2,8 +2,8 @@ from std.builtin._closure import __ownership_keepalive
 from std.builtin.variadics import _create_dynamic_pack
 
 comptime _Multi[d: DType, n: Int, m: Int] = def[w: Int](
-    * v: * TypeList.splat[Trait=Movable, n, SIMD[d, w]]()
-) thin -> Tuple[*TypeList.splat[Trait=Movable, m, SIMD[d, w]]()]
+    * v: * TypeList.Splat[Trait=Movable, n, SIMD[d, w]]()
+) thin -> Tuple[*TypeList.Splat[Trait=Movable, m, SIMD[d, w]]()]
 
 
 @always_inline
@@ -11,7 +11,7 @@ def _pack_outputs[
     d: DType, n: Int, m: Int, skip: Int, f: _Multi[d, n, m], w: Int
 ](input: Array[SIMD[d, w], n + skip]) -> Array[SIMD[d, w], m]:
     # Only map has unread output slots before the formula arguments.
-    comptime Args = TypeList.splat[Trait=Movable, n, SIMD[d, w]]()
+    comptime Args = TypeList.Splat[Trait=Movable, n, SIMD[d, w]]()
     var values = input.copy()
 
     def element[i: Int]() {mut values} -> Pointer[Args[i], MutUnsafeAnyOrigin]:
@@ -50,7 +50,7 @@ def _scalar_mask[d: DType, *Ts: AnyType]() -> Int:
 def map[
     d: DType, n: Int, m: Int, //, f: _Multi[d, n, m], *Ts: AnyType
 ](a: Tensor[d], *rest: *Ts) raises -> Tuple[
-    *TypeList.splat[Trait=Movable, m, Tensor[d]]()
+    *TypeList.Splat[Trait=Movable, m, Tensor[d]]()
 ]:
     """Apply a tuple formula and return a new tensor for each result."""
     comptime assert n == len(Ts) + 1 and n <= 12
@@ -64,7 +64,7 @@ def map[
     var y = _new_output(a, 1, addresses)
     comptime mask = ((1 << m) - 1) | (_scalar_mask[d, *Ts]() << (m + 1))
     comptime pack = _pack_outputs[d, n, m, m, f, ...]
-    comptime R = Tuple[*TypeList.splat[Trait=Movable, m, Tensor[d]]()]
+    comptime R = Tuple[*TypeList.Splat[Trait=Movable, m, Tensor[d]]()]
     comptime if m == 2:
         _run_outputs[n + m, m, mask, pack](a, addresses, constants)
         return rebind_var[R]((x^, y^))

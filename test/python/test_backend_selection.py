@@ -7,8 +7,8 @@ import pytest
 
 import ember_backend as backend
 
-# A stand-in SDK build with generic maps; no real SDK supports Mojo 1.3.0 yet.
-SDK = "1.3.0+ember.test"
+# The SDK build whose generic maps Ember supports with Mojo 1.3.0.
+SDK = "1.3.0+ember.1"
 
 
 @pytest.fixture
@@ -31,8 +31,8 @@ def package(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def supported(monkeypatch):
-    monkeypatch.setattr(backend, "_SUPPORTED", {SDK})
+def supported():
+    assert backend._SUPPORTED == {SDK}
 
 
 def activate(monkeypatch, package, version, counts="3 2"):
@@ -62,8 +62,12 @@ def test_prebuilt_extension_requires_explicit_rebuild(package, supported, monkey
         backend.extension(backend.select())
 
 
-# 1.2.0+ember.5 generated generic maps for Mojo 1.2.0; it must fall back on 1.3.0.
-@pytest.mark.parametrize("version", [None, "1.2.0+ember.4", "1.2.0+ember.5", "1.3.0"])
+# Only the exact supported build selects generic maps; the Mojo 1.2.0 SDK, other
+# 1.3.0 builds and the official compiler fall back to generated maps.
+@pytest.mark.parametrize(
+    "version",
+    [None, "1.2.0+ember.5", "1.3.0", "1.3.0+ember.0", "1.3.0+ember.2", "1.3.0+ember.1.dev1"],
+)
 def test_unsupported_generic_rejected(package, monkeypatch, version):
     if version:
         activate(monkeypatch, package, version)

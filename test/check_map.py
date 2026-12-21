@@ -87,7 +87,7 @@ def check(root: Path, generic: bool, matrix: bool) -> None:
     if generic:
         subprocess.run([sys.executable, STAGE, "--output", destination], check=True)
     else:
-        reject_stage(destination, "1.2.0+ember.5")
+        reject_stage(destination, "Activate a supported Mojo SDK")
         if destination.exists():
             raise AssertionError("Stock compiler created generic sources")
         shutil.copytree(ROOT / "ember", destination / "ember")

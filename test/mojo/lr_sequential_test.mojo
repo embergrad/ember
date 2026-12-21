@@ -1,0 +1,141 @@
+"""Composition on two unequal groups, including the handoff update."""
+
+from std.memory import bitcast
+from std.python import Python
+from std.testing import assert_equal, assert_raises, assert_true
+
+from ember import gpu_count
+from ember.nn import ParamRef
+from ember.optim import (
+    CosineAnnealingLR,
+    LambdaLR,
+    LinearLR,
+    LRScheduler,
+    SequentialLR,
+    SGD,
+    StepLR,
+)
+from ember.tensor import Device, StepGraph
+from test.mojo.lr_scheduler_test import _capture, _parameter
+from test.utils.test_results import TensorTestResults
+
+
+def _warmup(mut opt: SGD[DType.float32]) raises -> SequentialLR:
+    var children = List[LRScheduler]()
+    children.append(LRScheduler(LinearLR(opt, start_factor=0.2, total_iters=3)))
+    children.append(LRScheduler(CosineAnnealingLR(opt, T_max=3, eta_min=0.003)))
+    return SequentialLR(opt, children^, [3])
+
+
+def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var opt = SGD[DType.float32]([ParamRef(p), ParamRef(q)], lr=0.1)
+    opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
+    opt.set_group_lr_exact(0, 0.1)
+    var s = _warmup(opt)
+    var torch = Python.import_module("torch")
+    var reference = Python.evaluate(
+        "lambda t: (lambda o,lr: lr.SequentialLR(o, ["
+        "lr.LinearLR(o, start_factor=0.2, total_iters=3), "
+        "lr.CosineAnnealingLR(o, T_max=3, eta_min=0.003)], [3]))("
+        "t.optim.SGD([dict(params=[t.zeros(1)], lr=r) for r in (0.1, 0.25)]), "
+        "t.optim.lr_scheduler)"
+    )(torch)
+    var graph = Optional[StepGraph]()
+    if replay:
+        graph = _capture(opt)
+    var x = Float32(0)
+    var y = Float32(0)
+    for epoch in range(12):
+        var rates = reference.get_last_lr()
+        assert_equal(s.last_epoch, epoch)
+        assert_true(s.get_last_lr() == opt._rates())
+        for i in range(2):
+            assert_equal(
+                bitcast[DType.uint64](opt.group_lr_exact(i)),
+                bitcast[DType.uint64](Float64(py=rates[i])),
+            )
+        if replay:
+            graph.value().replay()
+        else:
+            opt.step()
+        x -= Float32(Float64(py=rates[0]))
+        y -= Float32(Float64(py=rates[1]))
+        results.assert_close(
+            Float64(p.value.cpu().load(0)), Float64(x), "first", rtol=0, atol=0
+        )
+        results.assert_close(
+            Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0
+        )
+        if replay and epoch == 2:
+            opt._groups._fail_after = 1
+            with assert_raises(contains="injected"):
+                s.step(opt)
+            assert_equal(s.last_epoch, 2)
+            s.recover(opt)
+        else:
+            s.step(opt)
+        _ = reference.optimizer.step()
+        _ = reference.step()
+
+
+def _half(epoch: Int) raises -> Float64:
+    return 0.5 + Float64(epoch)
+
+
+def _zero() raises:
+    var p = _parameter(Device.cpu())
+    var opt = SGD[DType.float32]([ParamRef(p)], lr=0.25)
+    var other = SGD[DType.float32]([ParamRef(p)], lr=0.25)
+    var wrong = List[LRScheduler]()
+    wrong.append(LRScheduler(StepLR(other, 1)))
+    with assert_raises():
+        _ = SequentialLR(opt, wrong^, [])
+    var children = List[LRScheduler]()
+    children.append(LRScheduler(StepLR(opt, 1)))
+    children.append(LRScheduler(LambdaLR(opt, _half)))
+    children.append(LRScheduler(StepLR(opt, 1, 0.5)))
+    var s = SequentialLR(opt, children^, [0, 2])
+    assert_equal(opt.group_lr_exact(0), Float64(0.125))
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.375))
+    var saved = opt.state_dict()
+    var before = s.state_dict(opt, step=7)
+    assert_equal(before.children[0][].last_epoch, -1)
+    assert_equal(before.children[1][].last_epoch, 1)
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.25))
+    var after = s.state_dict(opt, step=8)
+    assert_equal(after.children[2][].calls, 1)
+    opt.load_state_dict(saved)
+    s.load_state_dict(opt, before, step=7)
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.25))
+    s.load_state_dict(opt, after, step=8)
+    after.children[2][].calls = 2
+    with assert_raises():
+        s.load_state_dict(opt, after, step=8)
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.125))
+
+
+def lr_sequential_test() raises:
+    _ = Python.import_module("builtins").exec(
+        "import sys; sys.modules['triton'] = None", Python.dict()
+    )
+    var results = TensorTestResults()
+    _zero()
+    _check(Device.cpu(), False, results)
+    if gpu_count():
+        _check(Device.gpu(), False, results)
+        _check(Device.gpu(), True, results)
+    else:
+        print("Skipped SequentialLR replay (no GPU)")
+    results.print_summary()
+    if results.failed:
+        raise Error("unexpected SequentialLR update")
+
+
+def main() raises:
+    lr_sequential_test()

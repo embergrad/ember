@@ -119,13 +119,21 @@ def test_resume_and_invalid_history(tmp_path, ticks):
         _same(s.state_dict(step=t + 18), resumed.state_dict(step=t + 18))
 
 
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_capture_rejected_before_metric_update():
+    _, opt, _ = _build(SGD, "gpu")
+    s = ReduceLROnPlateau(opt, patience=1, cooldown=2)
+    before = s.state_dict(step=0)
+    with pytest.raises(Exception, match="capture"):
+        ember.capture(lambda: s.step(0.1))
+    _same(before, s.state_dict(step=0))
+
+
 @FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 def test_failed_write_stages_history():
     _, opt, _ = _build(SGD, "gpu")
     s = ReduceLROnPlateau(opt, patience=1, cooldown=2)
-    with pytest.raises(Exception, match="capture"):
-        ember.capture(lambda: s.step(0.1))
     s.step(1.0)
     s.step(1.0)
     opt._opt._fail_after(1)

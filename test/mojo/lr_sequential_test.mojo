@@ -163,6 +163,11 @@ def lr_sequential_test() raises:
             _check(Device.gpu(), True, restart, results)
     if not gpu_count():
         print("Skipped SequentialLR replay (no GPU)")
+    else:
+        comptime if _OPTIM_TEST:
+            print("Passed SequentialLR enqueue failure recovery")
+        else:
+            print("Skipped SequentialLR enqueue failure (requires -D EMBER_OPTIM_TEST=1)")
     results.print_summary()
     if results.failed:
         raise Error("unexpected SequentialLR update")

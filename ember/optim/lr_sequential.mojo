@@ -53,9 +53,11 @@ def _core(ref child: LRScheduler) raises -> ref[child] _Schedule:
         return Pointer(
             to=child[CosineAnnealingLR]._schedule
         ).unsafe_origin_cast[origin_of(child)]()[]
-    return Pointer(
-        to=child[CosineAnnealingWarmRestarts]._schedule
-    ).unsafe_origin_cast[origin_of(child)]()[]
+    if child.isa[CosineAnnealingWarmRestarts]():
+        return Pointer(
+            to=child[CosineAnnealingWarmRestarts]._schedule
+        ).unsafe_origin_cast[origin_of(child)]()[]
+    raise Error("unsupported SequentialLR child")
 
 
 def _propose(
@@ -87,7 +89,7 @@ def _propose(
         rates = child[CosineAnnealingLR]._rates(
             epoch, bases, current, explicit=explicit
         )
-    else:
+    elif child.isa[CosineAnnealingWarmRestarts]():
         ref restart = child[CosineAnnealingWarmRestarts]
         var jump = Optional[Float64]()
         if epoch == 0:
@@ -95,6 +97,8 @@ def _propose(
         return restart._proposal(
             restart._schedule.progress, bases, jump, epoch == 0
         )
+    else:
+        raise Error("unsupported SequentialLR child")
     return _Progress(epoch, epoch + 1, rates^)
 
 
@@ -124,7 +128,9 @@ def _snapshot(
         return child[LinearLR].state_dict(opt, step=step)
     if child.isa[CosineAnnealingLR]():
         return child[CosineAnnealingLR].state_dict(opt, step=step)
-    return child[CosineAnnealingWarmRestarts].state_dict(opt, step=step)
+    if child.isa[CosineAnnealingWarmRestarts]():
+        return child[CosineAnnealingWarmRestarts].state_dict(opt, step=step)
+    raise Error("unsupported SequentialLR child")
 
 
 def _matches(child: Some[_Chain], state: SchedulerState) -> Bool:
@@ -146,7 +152,7 @@ def _matches(schedule: LRScheduler, state: SchedulerState) raises -> Bool:
     if schedule.isa[LambdaLR]():
         return (
             state.kind == SchedulerState.LAMBDA
-            and state.integers == [Int(schedule[LambdaLR]._shared)]
+            and not len(state.integers)
             and not len(state.floats)
         )
     if schedule.isa[MultiStepLR]():
@@ -157,6 +163,8 @@ def _matches(schedule: LRScheduler, state: SchedulerState) raises -> Bool:
         return _matches(schedule[LinearLR], state)
     if schedule.isa[CosineAnnealingLR]():
         return _matches(schedule[CosineAnnealingLR], state)
+    if not schedule.isa[CosineAnnealingWarmRestarts]():
+        raise Error("unsupported SequentialLR child")
     ref child = schedule[CosineAnnealingWarmRestarts]
     # A sequence advances by whole ticks only, even at rounded log boundaries.
     var length = child._T_0
@@ -270,7 +278,7 @@ struct SequentialLR(Movable):
         var current = opt._rates()
         if not len(opt._table().bases):
             raise Error("restore the paired scheduler state before stepping")
-        if self._schedule.progress.calls == Int.MAX:
+        if self._schedule.progress.calls == Int.max:
             raise Error("scheduler call count exceeds Int range")
         var epoch = self.last_epoch + 1
         var i = _index(self._milestones, epoch)

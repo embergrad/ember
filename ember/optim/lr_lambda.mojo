@@ -27,7 +27,6 @@ struct LambdaLR(Movable):
 
     var _schedule: _Schedule
     var _callbacks: List[_Callback]
-    var _shared: Bool
 
     def __getattr__(self, name: StaticString) raises -> Int:
         """Read the committed `last_epoch`.
@@ -61,7 +60,6 @@ struct LambdaLR(Movable):
         for _ in range(opt._table().groups()):
             callbacks.append(lr_lambda)
         self = Self(opt, callbacks^)
-        self._shared = True
 
     def __init__(
         out self, mut opt: Some[_Schedulable], var lr_lambda: List[_Callback]
@@ -82,7 +80,6 @@ struct LambdaLR(Movable):
             bases = opt._table().bases.copy()
         var rates = _evaluate(lr_lambda, bases, 0)
         self._callbacks = lr_lambda^
-        self._shared = False
         self._schedule = _Schedule(opt, rates, [], bases)
 
     def get_last_lr(self) -> List[Float64]:
@@ -111,7 +108,7 @@ struct LambdaLR(Movable):
         _ = opt._rates()
         if not len(opt._table().bases) or epoch < 0:
             raise Error("restore the paired scheduler state before stepping")
-        if self._schedule.progress.calls == Int.MAX and not explicit:
+        if self._schedule.progress.calls == Int.max and not explicit:
             raise Error("scheduler call count exceeds Int range")
         var rates = _evaluate(self._callbacks, opt._table().bases, epoch)
         var calls = self._schedule.progress.calls + Int(not explicit)
@@ -143,9 +140,7 @@ struct LambdaLR(Movable):
         Raises:
             On optimizer mismatch, invalid step, capture or incomplete update.
         """
-        return self._schedule.snapshot(
-            opt, step, SchedulerState.LAMBDA, [Int(self._shared)], []
-        )
+        return self._schedule.snapshot(opt, step, SchedulerState.LAMBDA, [], [])
 
     def load_state_dict(
         mut self,
@@ -169,11 +164,11 @@ struct LambdaLR(Movable):
         if (
             not state.initialized
             or len(state.children)
+            or len(state.integers)
             or len(state.floats)
             or state.last_epoch < 0
             or state.calls <= 0
             or state.calls != state.last_epoch + 1
-            or state.integers != [Int(self._shared)]
         ):
             raise Error("invalid LambdaLR configuration or progress")
         self._schedule.restore(

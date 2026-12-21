@@ -137,17 +137,30 @@ def test_restart_position_matches_local_epoch(epoch):
         _same(state, s.state_dict(step=epoch))
 
 
-@FAULT_INJECTION
-@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
-def test_failed_switch_preserves_both_children():
+def _callback_switch():
     _, opt, _ = _build(SGD, "gpu")
     calls = []
     first = lr_scheduler.StepLR(opt, 1)
     second = lr_scheduler.LambdaLR(opt, lambda t: calls.append(t) or 0.5)
     s = lr_scheduler.SequentialLR(opt, [first, second], [1])
     calls.clear()
+    return opt, s, first, second, calls
+
+
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_capture_rejected_before_switch():
+    _, s, _, _, calls = _callback_switch()
+    before = s.state_dict(step=0)
     with pytest.raises(Exception, match="capture"):
         ember.capture(s.step)
+    assert calls == []
+    _same(before, s.state_dict(step=0))
+
+
+@FAULT_INJECTION
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_failed_switch_preserves_both_children():
+    opt, s, first, second, calls = _callback_switch()
     opt._opt._fail_after(1)
     with pytest.raises(Exception, match="injected"):
         s.step()

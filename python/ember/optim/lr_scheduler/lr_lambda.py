@@ -2,8 +2,6 @@
 
 from numbers import Real
 
-import numpy as np
-
 from ..._api import _Optimizer
 from .base import _Progress, _Schedule
 from .state import _Kind
@@ -29,8 +27,9 @@ class LambdaLR(_Schedule):
         if not isinstance(optimizer, _Optimizer):
             raise TypeError("expected an Ember optimizer")
         n = len(optimizer._sizes)
-        self._shared = not isinstance(lr_lambda, (tuple, list))
-        self.lr_lambdas = (lr_lambda,) * n if self._shared else tuple(lr_lambda)
+        self.lr_lambdas = (
+            tuple(lr_lambda) if isinstance(lr_lambda, (tuple, list)) else (lr_lambda,) * n
+        )
         if len(self.lr_lambdas) != n:
             raise ValueError("expected one callback per optimizer group")
         if not all(map(callable, self.lr_lambdas)):
@@ -64,7 +63,7 @@ class LambdaLR(_Schedule):
         return tuple(rates)
 
     def _configuration(self):
-        return {"shared": np.array(self._shared, np.uint8)}
+        return {}
 
     def _unpack(self, data):
         epoch, calls = int(data["last_epoch"]), int(data["calls"])

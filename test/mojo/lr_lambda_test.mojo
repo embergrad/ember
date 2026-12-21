@@ -103,12 +103,21 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         shared.step(opt)
     assert_equal(shared.last_epoch, 1)
     assert_equal(opt.group_lr_exact(1), Float64(0.25) / 3)
-    var limit = shared.state_dict(opt, step=23)
-    limit.calls = Int.MAX
-    limit.last_epoch = Int.MAX - 1
-    shared.load_state_dict(opt, limit, step=23)
+    var paired = opt.state_dict()
+    var state = shared.state_dict(opt, step=22)
+    assert_equal(len(state.integers), 0)
+    shared.step(opt)
+    var per_group = LambdaLR(opt, [_first, _first])
+    opt.load_state_dict(paired)
+    per_group.load_state_dict(opt, state, step=22)
+    per_group.step(opt)
+    assert_true(per_group.get_last_lr() == shared.get_last_lr())
+    var limit = per_group.state_dict(opt, step=23)
+    limit.calls = Int.max
+    limit.last_epoch = Int.max - 1
+    per_group.load_state_dict(opt, limit, step=23)
     with assert_raises(contains="call count"):
-        shared.step(opt)
+        per_group.step(opt)
     assert_true(opt._rates() == limit.current)
 
 
@@ -128,6 +137,10 @@ def lr_lambda_test() raises:
     if gpu_count():
         _check(Device.gpu(), False, results)
         _check(Device.gpu(), True, results)
+        comptime if _OPTIM_TEST:
+            print("Passed LambdaLR enqueue failure recovery")
+        else:
+            print("Skipped LambdaLR enqueue failure (requires -D EMBER_OPTIM_TEST=1)")
     else:
         print("Skipped LambdaLR replay (no GPU)")
     results.print_summary()

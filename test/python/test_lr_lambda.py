@@ -51,7 +51,8 @@ def test_lambda_rates_and_resume(device, replay, shared, tmp_path):
     np.savez(tmp_path / "lambda.npz", **state)
     _, fresh, _ = _build(SGD, device)
     new_calls = []
-    resumed = LambdaLR(fresh, callbacks(new_calls))
+    recreated = callbacks(new_calls)
+    resumed = LambdaLR(fresh, [recreated, recreated] if shared else recreated)
     fresh.load_state_dict(opt.state_dict())
     with np.load(tmp_path / "lambda.npz", allow_pickle=False) as data:
         resumed.load_state_dict(data, step=19)
@@ -75,6 +76,7 @@ def test_bad_second_result_is_atomic(invalid):
     before = s.state_dict(step=0)
     with pytest.raises((TypeError, ValueError)):
         s.step()
+    assert "shared" not in before
     with pytest.raises(ValueError):
         s.load_state_dict({**before, "shared": np.array(1, np.uint8)}, step=0)
     _same(before, s.state_dict(step=0))
@@ -94,9 +96,21 @@ def test_counter_limit_precedes_callbacks():
     _same(state, s.state_dict(step=17))
 
 
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_capture_rejected_before_callback():
+    _, opt, _ = _build(SGD, "gpu")
+    calls = []
+    s = LambdaLR(opt, lambda t: calls.append(t) or 1 / (1 + t))
+    before = s.state_dict(step=0)
+    with pytest.raises(Exception, match="capture"):
+        ember.capture(s.step)
+    assert calls == [0, 0]
+    _same(before, s.state_dict(step=0))
+
+
 @FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
-def test_no_callback_on_capture_or_recovery():
+def test_no_callback_on_recovery():
     _, opt, _ = _build(SGD, "gpu")
     calls = []
     opt._opt._fail_after(1)
@@ -107,8 +121,6 @@ def test_no_callback_on_capture_or_recovery():
     assert opt._opt.rates() == [0.05, 0.125]
     calls.clear()
     s = LambdaLR(opt, lambda t: calls.append(t) or 1 / (1 + t))
-    with pytest.raises(Exception, match="capture"):
-        ember.capture(s.step)
     opt._opt._fail_after(1)
     with pytest.raises(Exception, match="injected"):
         s.step()

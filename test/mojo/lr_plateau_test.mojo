@@ -124,6 +124,10 @@ def lr_plateau_test() raises:
     if gpu_count():
         _check(Device.gpu(), False, results)
         _check(Device.gpu(), True, results)
+        comptime if _OPTIM_TEST:
+            print("Passed plateau enqueue failure recovery")
+        else:
+            print("Skipped plateau enqueue failure (requires -D EMBER_OPTIM_TEST=1)")
     else:
         print("Skipped plateau replay (no GPU)")
     results.print_summary()

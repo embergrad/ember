@@ -300,11 +300,14 @@ def split_writes(blocks, optimizer, schedule, warmup, updates):
     # Manual setters may share the native scheduler range or be unlabelled.
     ids = (17,) if schedule["strategy"] == "step" else (0, 17)
     writes = [k for k in blocks if k["external_id"] in ids]
-    if len(writes) != expected or any(
+    # Stock 1.3 on CUDA lowers scalar fills to async memsets, not kernels.
+    # Spark's kernel stream cannot count or time memsets. Audit their counts
+    # separately with Nsight Systems, never infer them from the step count.
+    if len(writes) not in (0, expected) or any(
         k["graph_id"] or k["graph_node_id"] for k in writes
     ):
         raise RuntimeError(
-            f"expected {expected} writes outside replay, got {len(writes)}"
+            f"expected zero or {expected} kernel writes outside replay, got {len(writes)}"
         )
     return [k for k in blocks if k["external_id"] not in ids], writes
 
@@ -319,6 +322,19 @@ def record_trace(run, outcome, cases, ctx, verified):
     summary = kernels.pop()
     if summary["kernels"] != len(kernels) or summary["failed"] or summary["dropped"]:
         raise RuntimeError(f"incomplete Spark trace {summary}")
+    if schedule:
+        copies = [
+            json.loads(line)
+            for line in run.path("memcpy.jsonl").read_text().splitlines()
+        ]
+        totals = copies.pop()
+        if (
+            totals["copies"] != len(copies)
+            or totals["failed"]
+            or totals["dropped"]
+            or totals["step_copies"]
+        ):
+            raise RuntimeError(f"unexpected scheduler copy trace {totals}")
     warmup, updates, _ = TRACE_PLAN
     mode = MODES.index(ctx["mode"])
     for index, (optimizer, n) in enumerate(cases):
@@ -452,6 +468,8 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
             )
         else:
             env = dict(arm["env"], SPARK_TRACE=str(target.path("trace.jsonl")))
+            if "schedule" in ctx:
+                env["SPARK_MEMCPY"] = "1"
             with telemetry(target.path("gpu.jsonl"), shared["spark"], TELEMETRY_S):
                 traced = execute(
                     command(arm["trace"], trace_plan, mode, cases, ctx.get("schedule")),

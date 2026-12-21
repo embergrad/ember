@@ -21,6 +21,7 @@ class SchedulerPairs(unittest.TestCase):
         self.addCleanup(self.fake.doCleanups)
         self.group = self.fake.root / "stable"
         self.shift = False
+        self.step_copies = 0
 
     def execute(self, cmd, env):
         strategy, interval = cmd[-2], int(cmd[-1])
@@ -39,11 +40,24 @@ class SchedulerPairs(unittest.TestCase):
             outcome.lines.append(("now", f"rates {i} " + " ".join(bits)))
         if "SPARK_TRACE" in env:
             path = Path(env["SPARK_TRACE"])
+            self.assertEqual(env["SPARK_MEMCPY"], "1")
+            path.with_name("memcpy.jsonl").write_text(
+                json.dumps(dict(step_id=self.step_copies))
+                + "\n"
+                + json.dumps(
+                    dict(
+                        copies=1, step_copies=self.step_copies, dropped=0, failed=False
+                    )
+                )
+            )
             rows = list(map(json.loads, path.read_text().splitlines()))
             summary = rows.pop()
             for k in rows:
                 k["external_id"] = 3 if k["graph_id"] else 7
             for i, opt in enumerate(cases):
+                if interval == 16:
+                    # CUDA memsets do not appear in Spark's kernel stream.
+                    continue
                 write = dict(
                     step_id=2 * i + int(cmd[4] == "graph") + 1,
                     duration_ns=1000 if strategy == "step" else 100,
@@ -118,13 +132,19 @@ class SchedulerPairs(unittest.TestCase):
             self.assertEqual(events[3]["write_kernels"], 128)
         self.assertEqual(len(hashes), 1)
 
-    def test_sparse_no_writes_between_boundaries(self):
+    def test_sparse_memsets_are_not_counted_as_kernels(self):
         _, log = self.compare("sparse")
         self.assertNotIn("budget", log)
         targets, _ = pairs.load_group(self.group)
         for events in targets.values():
-            self.assertEqual(events[1]["write_kernels"], 4)
-            self.assertEqual(events[3]["write_kernels"], 8)
+            self.assertEqual(events[1]["write_kernels"], 0)
+            self.assertEqual(events[3]["write_kernels"], 0)
+
+    def test_copy_in_window_aborts_before_timing(self):
+        self.step_copies = 1
+        with self.assertRaisesRegex(RuntimeError, "scheduler copy trace"):
+            self.compare("sparse")
+        self.assertTrue(all(c[2] == 0 for c in self.fake.calls))
 
     def test_bad_rate_aborts_before_timing_even_when_final_bits_match(self):
         self.shift = True
@@ -135,7 +155,7 @@ class SchedulerPairs(unittest.TestCase):
     def test_reject_writes_in_graph_or_on_unchanged_steps(self):
         schedule = dict(strategy="step", interval=16)
         write = dict(external_id=17, graph_id=0, graph_node_id=0)
-        for rows in ([], [write, write], [dict(write, graph_id=1)]):
+        for rows in ([write, write], [dict(write, graph_id=1)]):
             with self.assertRaisesRegex(RuntimeError, "writes outside replay"):
                 pairs.split_writes(rows, "sgd", schedule, 15, 2)
 

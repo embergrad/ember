@@ -2,6 +2,26 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.4-alpha.1](https://github.com/nico-byte/ember/releases/tag/v0.5.4-alpha.1) - 2026-12-21
+
+- Move to exactly Mojo 1.3.0 and MAX 26.8.0, ending Mojo 1.2 support; checkpoints and saved files are unchanged, LR schedulers come in stable 0.5.4, and native Mojo programs that load triton must set sys.modules['triton'] = None first ([4e46ca0](https://github.com/nico-byte/ember/commit/4e46ca0f883e2723d3f441a9f71bf20ba17435be))
+- Check docstrings on Mojo 1.3.0 without failing on its deprecation and capture warnings ([75db140](https://github.com/nico-byte/ember/commit/75db1402b9b0fae59e550e0656498c9fb783b416))
+- Require Mojo 1.3.0 and MAX 26.8.0 and end Mojo 1.2.0 support ([015b7e3](https://github.com/nico-byte/ember/commit/015b7e3cf5b7575b4762240832decad6ea5d8a35))
+- Stop selecting generic maps with the Mojo 1.2.0 SDK ([f9b5b3e](https://github.com/nico-byte/ember/commit/f9b5b3e55159b01f0cbeabcd0b61cd19dc776f6a))
+- Document that native Mojo 1.3.0 programs crash when they load triton, with a workaround ([1e35857](https://github.com/nico-byte/ember/commit/1e35857d241d840ffe46a7f4830eafc25998b54f))
+- Block triton in the native nn test, which Mojo 1.3.0's LLVM aborts on ([4abf353](https://github.com/nico-byte/ember/commit/4abf353de3fa553bab62ca386543cf3f71cc39fe))
+- Check that an empty view keeps its offset parent's address ([8bbdbad](https://github.com/nico-byte/ember/commit/8bbdbadd9ce45c0b4f9f897542ed2a590ea5752a))
+- Cast NaN to True when converting floats to bool, as in PyTorch ([c4eb658](https://github.com/nico-byte/ember/commit/c4eb6582f7fbe2750b3207e4fd821bc02c29f63d))
+- Document pre-release tag and package spellings ([dcce348](https://github.com/nico-byte/ember/commit/dcce3489941c96d14f368d916f759cd78249652d))
+- Separate stock Mojo 1.2 and 1.3 builds in GPU kernel and optimizer comparisons ([fe28b10](https://github.com/nico-byte/ember/commit/fe28b1021caf93739e14d95c11a7af00e025bcc9))
+- Tag pre-releases as v0.5.4-alpha.1 and publish them as 0.5.4a1 ([368b83f](https://github.com/nico-byte/ember/commit/368b83f10a627986f622d481d0497ed240282e99))
+- Test tensors without elements on fused-formula paths ([7cd911f](https://github.com/nico-byte/ember/commit/7cd911f89b0853a458f62761fa0eca0ca2f8875b))
+- Check tape text with substring membership ([70e4387](https://github.com/nico-byte/ember/commit/70e4387844d82767835a6ba1daacf557746dd0a9))
+- Use Pointer in the Python extension ([0491402](https://github.com/nico-byte/ember/commit/04914023313257424bf62310f81deaa19b2d9fbd))
+- Bind stored device contexts and let GPU buffer views raise ([c1dbf7a](https://github.com/nico-byte/ember/commit/c1dbf7afb920451e131d6ff771284d83a6125ea9))
+- Replace @__parameter closures with capture lists ([c805433](https://github.com/nico-byte/ember/commit/c8054332c81e946adcd402d58dc11d7d1b093a32))
+- Add the shared verification queue for the WSL machine ([394a5d5](https://github.com/nico-byte/ember/commit/394a5d5c41749c3102ed59c10e8c8635e8ac1403))
+
 ## [0.5.3](https://github.com/nico-byte/ember/releases/tag/v0.5.3) - 2026-12-20
 
 - Prepare 0.5.3: migration notes and completed optimizer roadmap ([6d6d0cc](https://github.com/nico-byte/ember/commit/6d6d0ccab42bf617f71a004360416ad0a0ca3923))

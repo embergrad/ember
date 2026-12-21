@@ -195,6 +195,25 @@ class RepositoryTest(unittest.TestCase):
         _, section = release.build_changelog(new_version="0.5.4")
         self.assertIn("releases/tag/v0.5.4)", section)
 
+    def test_excluded_commits_stay_out_of_notes_and_changelog(self):
+        self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "v0.5.4-alpha.1")
+        self.commit("Schedulers")
+        self.commit("Queue internals")
+        internal = self.git("rev-parse", "HEAD")
+        self.commit("Scheduler guide")
+        (self.root / "scripts").mkdir()
+        exclude = self.root / release.EXCLUDE
+        exclude.write_text(f"# internal tooling\n{internal}  # queue\n")
+        self.git("tag", "-a", "v0.5.4", "-m", "v0.5.4")
+        notes = release.release_notes("0.5.4")
+        self.assertIn("Schedulers", notes)
+        self.assertIn("Scheduler guide", notes)
+        self.assertNotIn("Queue internals", notes)
+        self.assertNotIn("Queue internals", release.build_changelog()[0])
+        exclude.write_text(internal[:7] + "\n")
+        with self.assertRaisesRegex(ReleaseError, "release-exclude.txt:1: expected a full commit hash"):
+            release.release_notes("0.5.4")
+
     def test_github_command_uses_both_spellings(self):
         cmd = release.github_release_command(parse_version("0.5.4-alpha.1"))
         self.assertIn("gh release create v0.5.4-alpha.1", cmd)

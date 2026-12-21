@@ -33,7 +33,9 @@ or neither does:
     git push --atomic origin master v<version>
 
 CHANGELOG.md is generated: each version lists the commit subjects between its
-tag and the tag before it. Merge commits and release commits are left out.
+tag and the tag before it. Merge commits, release commits and the commits
+listed in scripts/release-exclude.txt (full hashes, one per line, `#` starts a
+comment) are left out.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ PYPROJECT = ROOT / "pyproject.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 LOCKFILE = ROOT / "uv.lock"
 BRANCH = "master"
+EXCLUDE = "scripts/release-exclude.txt"
 
 # A release has two spellings. Git (tags, release commits, changelog, GitHub)
 # uses 0.5.4 or 0.5.4-alpha.1; the package (pyproject.toml, uv.lock, wheel,
@@ -195,13 +198,30 @@ def repo_url() -> str:
     return m.group(1).rstrip("/") if m else ""
 
 
+def excluded_commits() -> set[str]:
+    """Full hashes of the commits that the changelog and notes leave out."""
+    path = ROOT / EXCLUDE
+    if not path.exists():
+        return set()
+    result = set()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        entry = line.split("#", 1)[0].strip()
+        if not entry:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{40}", entry):
+            raise ReleaseError(f"{EXCLUDE}:{number}: expected a full commit hash, got {entry!r}.")
+        result.add(entry)
+    return result
+
+
 def commits(rev_range: str) -> list[tuple[str, str]]:
-    """(hash, subject) of the non-merge, non-release commits in a range."""
+    """(hash, subject) of the non-merge, non-release, non-excluded commits in a range."""
     out = git("log", "--no-merges", "--format=%H%x1f%s", rev_range)
+    excluded = excluded_commits()
     result = []
     for line in out.splitlines():
         sha, subject = line.split("\x1f", 1)
-        if not RELEASE_SUBJECT_RE.match(subject.strip()):
+        if sha not in excluded and not RELEASE_SUBJECT_RE.match(subject.strip()):
             result.append((sha, subject.strip()))
     return result
 

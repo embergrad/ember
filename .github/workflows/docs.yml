@@ -53,7 +53,10 @@ jobs:
       - name: Check docstrings and generate the API reference
         run: |
           mkdir -p build
-          uv run --no-sync mojo doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
+          # Tolerate only the Mojo 1.3.0 warnings listed in MOJO_DOC_TOLERATED in the Makefile.
+          uv run --no-sync mojo doc --diagnose-missing-doc-strings -o build/ember.json ember > build/mojo-doc.log 2>&1 || { cat build/mojo-doc.log; exit 1; }
+          grep 'warning:' build/mojo-doc.log | grep -vE 'is deprecated, use |warning: Use `[^`]*` instead|has AnyOrigin, which the closure does not track' > build/mojo-doc.warnings || true
+          if [ -s build/mojo-doc.warnings ]; then cat build/mojo-doc.warnings; exit 1; fi
           uv run --no-sync python scripts/docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
           PYTHONPATH=scripts/docs uv run --no-sync python -m unittest discover -s test/docs
           uv run --no-sync python scripts/docs/gen_api.py build/ember.json docs/reference

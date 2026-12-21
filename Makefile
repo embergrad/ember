@@ -6,6 +6,10 @@ RESULTS ?= build/results
 .PHONY: benchmark-list benchmark-verify
 SOURCES := ember test experiments examples benchmarks
 BATCH ?= 1
+# Mojo 1.3.0 warns about the 1.2-compatible calls and closure captures that the
+# alpha keeps unchanged so its measurements stand. The docs build tolerates only
+# these warnings; docstring and every other warning still fail it.
+MOJO_DOC_TOLERATED := is deprecated, use |warning: Use `[^`]*` instead|has AnyOrigin, which the closure does not track
 .PHONY: test-benchmarks bench-inference visualize clean-build clean-cache clean-docs
 
 .PHONY: help test test-python wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
@@ -113,7 +117,9 @@ fused:
 
 docs-api:
 	@mkdir -p build
-	@$(MOJO) doc --diagnose-missing-doc-strings -Werror -o build/ember.json ember
+	@$(MOJO) doc --diagnose-missing-doc-strings -o build/ember.json ember > build/mojo-doc.log 2>&1 || { cat build/mojo-doc.log; exit 1; }
+	@grep 'warning:' build/mojo-doc.log | grep -vE '$(MOJO_DOC_TOLERATED)' > build/mojo-doc.warnings || true
+	@if [ -s build/mojo-doc.warnings ]; then cat build/mojo-doc.warnings; exit 1; fi
 	@uv run python scripts/docs/gen_bindings.py build/ember.json docs/python-bindings.md --check
 	@PYTHONPATH=scripts/docs uv run python -m unittest discover -s test/docs
 	@uv run python scripts/docs/gen_api.py build/ember.json docs/reference

@@ -81,7 +81,7 @@ trait _Chain(Movable):
         var current = opt._rates()
         if not len(opt._table().bases) or epoch < 0:
             raise Error("restore the paired scheduler state before stepping")
-        if self._core().progress.calls == Int.MAX and not explicit:
+        if self._core().progress.calls == Int.max and not explicit:
             raise Error("scheduler call count exceeds Int range")
         var rates = self._rates(
             epoch, opt._table().bases, current, explicit=explicit

@@ -12,7 +12,7 @@ from ember.optim.state import _Schedulable
 
 
 def _grow(length: Int, multiplier: Int) raises -> Int:
-    if length > Int.MAX // multiplier:
+    if length > Int.max // multiplier:
         raise Error("restart cycle length exceeds Int range")
     return length * multiplier
 
@@ -20,7 +20,7 @@ def _grow(length: Int, multiplier: Int) raises -> Int:
 def _jump(
     epoch: Float64, first: Int, multiplier: Int
 ) raises -> Tuple[Int, Float64]:
-    if not (epoch >= 0 and epoch < Float64(Int.MAX)):
+    if not (epoch >= 0 and epoch < Float64(Int.max)):
         raise Error("expected a nonnegative finite epoch in Int range")
     if epoch < Float64(first):
         return (first, epoch)
@@ -127,7 +127,7 @@ struct CosineAnnealingWarmRestarts(Movable):
         epoch: Optional[Float64],
         explicit: Bool,
     ) raises -> _Progress:
-        if progress.calls == Int.MAX and not explicit:
+        if progress.calls == Int.max and not explicit:
             raise Error("restart call count exceeds Int range")
         var tick: Int
         var length: Int
@@ -138,7 +138,7 @@ struct CosineAnnealingWarmRestarts(Movable):
             position = phase[1]
             tick = Int(epoch.value())
         else:
-            if progress.epoch == Int.MAX:
+            if progress.epoch == Int.max:
                 raise Error("restart epoch exceeds Int range")
             tick = progress.epoch + 1
             length = progress.integers[0]

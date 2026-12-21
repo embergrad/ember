@@ -136,12 +136,12 @@ def _decay(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         exp, fresh, a, b, api.ExponentialLR(_torch_opt(), 0.9), replay, results
     )
     var state = exp.state_dict(fresh, step=8)
-    state.calls = Int.MAX
-    state.last_epoch = Int.MAX - 1
+    state.calls = Int.max
+    state.last_epoch = Int.max - 1
     exp.load_state_dict(fresh, state, step=8)
     with assert_raises(contains="call count"):
         exp.step(fresh)
-    assert_equal(exp.last_epoch, Int.MAX - 1)
+    assert_equal(exp.last_epoch, Int.max - 1)
     assert_true(fresh._rates() == state.current)
 
 

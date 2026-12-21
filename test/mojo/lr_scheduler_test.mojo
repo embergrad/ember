@@ -4,7 +4,16 @@ from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import gpu_count
 from ember.nn import Parameter, ParamRef
-from ember.optim import Adagrad, Adam, AdamW, Optimizer, RMSprop, SGD, StepLR
+from ember.optim import (
+    Adagrad,
+    Adam,
+    AdamW,
+    LRScheduler,
+    Optimizer,
+    RMSprop,
+    SGD,
+    StepLR,
+)
 from ember.optim.lr_scheduler import _step_rates
 from ember.tensor import Device, StepGraph, Tensor, capture
 from test.utils.test_results import TensorTestResults
@@ -17,6 +26,19 @@ def _parameter(device: Device) raises -> Parameter[F32]:
     p.grad.fill(1)
     ParamRef(p).set_has_grad(True)
     return p^
+
+
+def _children() raises:
+    var p = _parameter(Device.cpu())
+    var opt = SGD[F32]([ParamRef(p)], lr=0.25)
+    var children = List[LRScheduler]()
+    children.append(LRScheduler(StepLR(opt, 1, 0.5)))
+    children.append(LRScheduler(StepLR(opt, 2)))
+    assert_true(children[0].isa[StepLR]())
+    children[0][StepLR].step(opt)
+    assert_equal(children[0][StepLR].last_epoch, 1)
+    assert_equal(children[1][StepLR].last_epoch, 0)
+    assert_equal(opt.group_lr_exact(0), Float64(0.125))
 
 
 def _chain(device: Device, replay: Bool, mut results: TensorTestResults) raises:
@@ -257,6 +279,7 @@ def _graphs() raises:
 def lr_scheduler_test() raises:
     print("scheduler GPU count:", gpu_count())
     var results = TensorTestResults()
+    _children()
     _chain(Device.cpu(), False, results)
     _resume(Device.cpu())
     _validate(Device.cpu())

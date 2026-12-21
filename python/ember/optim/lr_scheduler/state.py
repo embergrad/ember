@@ -20,6 +20,19 @@ class _Kind(IntEnum):
     ONE_CYCLE = 10
 
 
+_SEQUENTIAL_KINDS = frozenset(
+    (
+        _Kind.STEP,
+        _Kind.MULTI_STEP,
+        _Kind.EXPONENTIAL,
+        _Kind.LINEAR,
+        _Kind.COSINE,
+        _Kind.LAMBDA,
+        _Kind.WARM_RESTARTS,
+    )
+)
+
+
 def _snapshot(scheduler, step, current):
     if type(step) is not int or not 0 <= step < 2**63:
         raise ValueError("step must be a nonnegative signed 64-bit integer")

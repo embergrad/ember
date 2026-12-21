@@ -1,162 +1,109 @@
 # Ember 🔥
 
-Ember is a tensor and neural network library written in [Mojo](https://mojolang.org).
-Build models in Mojo or Python, pass in NumPy arrays, and train with automatic
-differentiation. Ember implements its own SIMD kernels for CPUs and CUDA kernels
-for NVIDIA GPUs, including tensor core matrix products and BF16 convolutions.
+Ember is a neural network framework written in [Mojo](https://mojolang.org).
+You can write everything from the training loop to the GPU kernels in Mojo,
+or build models in Python with NumPy. Both APIs use the same Mojo engine
+for automatic differentiation and training on CPUs and NVIDIA GPUs.
 
-[GPU benchmarks](https://nico-byte.github.io/ember/performance/results/) ·
-[Contribute a GPU profile](docs/performance/gpu-tuning.md) |
-[GPU rental playbook](docs/performance/gpu-playbook.md)
+Ember aims to make training in Mojo familiar to PyTorch users. Our
+[performance goal](docs/roadmap.md) is to train five reference models on
+CPU and GPU within 5% of PyTorch’s time while using less memory.
 
-**Documentation: [nico-byte.github.io/ember](https://nico-byte.github.io/ember/)**
+[Documentation](https://nico-byte.github.io/ember/) ·
+[Training guide](https://nico-byte.github.io/ember/guide/training/) ·
+[API reference](https://nico-byte.github.io/ember/reference/) ·
+[Examples](examples/)
 
-Requires **Mojo 1.3.0** and MAX 26.8.0 (pinned in `pyproject.toml`) and Linux or macOS.
-On Windows, use WSL. Ember 0.5.3 was the last release for Mojo 1.2.0.
-
-0.5.4 adds ten learning-rate schedulers in Mojo and Python: `StepLR`,
-`MultiStepLR`, `ExponentialLR`, `LinearLR`, `CosineAnnealingLR`,
-`CosineAnnealingWarmRestarts`, `LambdaLR`, `ReduceLROnPlateau`, `SequentialLR`
-and `OneCycleLR`, which also cycles momentum. They compute rates on the host,
-also update captured CUDA graphs, and match PyTorch 2.15.0's rates on the same
-machine. Checkpoints and saved files are unchanged; a scheduler saves its own
-state with `state_dict(step=...)`. Unlike PyTorch, only warm restarts take
-`step(epoch)`, and a scheduler resumes from saved state, not `last_epoch`.
-
-Coming from 0.5.3, 0.5.4 also moves to Mojo 1.3.0 and MAX 26.8.0. A native
-Mojo program that loads triton through Python, for example with a torch
-optimizer's `step()`, crashes under Mojo 1.3.0 unless it sets
-`sys.modules['triton'] = None` before importing torch. Python programs are not
-affected. See [Moving to 0.5.4](docs/project/moving-to-0.5.4.md).
-
-## From Python
+## Install
 
 ```sh
 pip install ember-mojo
 ```
 
-The training step below requires **Ember 0.4.0 or later**. Upgrading from 0.3.x?
-See the [Python migration guide](docs/getting-started/python.md#moving-from-03x)
-for the new layer, loss and optimizer imports.
+Ember pins Mojo 1.3.0 and MAX 26.8.0. Use Linux, macOS or WSL 2.
+The first `import ember` compiles the native extension and can take a few
+minutes. For native Mojo, follow the [setup guide](docs/getting-started/install.md).
 
-```python
-import numpy as np
-import ember
-from ember import nn
-import ember.nn.functional as F
+## GPU training over 30 epochs
 
-rng = np.random.default_rng(42)
-x = rng.random((64, 784), dtype=np.float32)
-labels = rng.integers(10, size=64, dtype=np.int64)
-model = nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10))
-opt = ember.optim.Adam(model.parameters(), lr=1e-3)
-tape = ember.autograd.Tape()
-loss = F.cross_entropy(model(tape.input(x)), labels)
-tape.backward(loss)
-opt.step()
-opt.zero_grad()
-tape.reset()
-```
+On one RTX 5060 Ti, Ember’s median training time was **18% lower on MNIST**
+than PyTorch’s. On SD19, Ember took **5.6–11.3% less time** across two pairs
+of runs. PyTorch’s median test accuracy was 0.05 percentage points higher
+on MNIST and 0.03 points higher on SD19.
 
-The first import compiles the native extension and can take several minutes. See
-[Use Ember from Python](https://nico-byte.github.io/ember/getting-started/python/).
+Both Python APIs used FP32, identical starting weights and the same shuffled
+batches (seed 42). We alternated which framework ran first in five MNIST
+pairs and two SD19 pairs. Rows show medians, with the full range of total
+times in parentheses. Test accuracy and training cross-entropy are from epoch 30.
 
-### Training state in the 0.5.0 API
+### MNIST MLP
 
-Modules track named parameters and registered buffers. `train()` and `eval()`
-set the mode of child layers recursively. Move the model to its device before
-building the optimizer. Python uses float32 master weights and supports a
-BF16 tape for mixed precision.
+784 → 128 → 10, ReLU, batch 64, SGD at 0.1.
 
-```python
-ember.checkpoint.save("run.npz", model, opt, step=1)
-# In a new process, first recreate the model and optimizer in the same order.
-completed = ember.checkpoint.load("run.npz", model, opt)
-```
+| Framework | Time/epoch | Total (range) | Test accuracy | Training loss |
+| :--- | ---: | ---: | ---: | ---: |
+| Ember | 0.189 s | 5.68 s (5.51–5.82) | 98.03% | 0.001296 |
+| PyTorch | 0.232 s | 6.96 s (6.34–7.80) | 98.08% | 0.001294 |
 
-[Training checkpoints](docs/guide/save-load.md) include persistent buffers,
-training and freeze flags, SGD or Adam state and Ember's random stream.
-Save sampler and external RNG state separately. Recreate tapes and recapture
-GPU graphs after loading. Mojo provides typed in-memory snapshots.
-[Overlapping input uploads](docs/guide/pipeline.md) is opt-in through
-`ember.data.BatchPipeline`.
+### NIST SD19 CNN
 
-## GPU tuning
+128 × 128 digits, three convolution and pooling blocks (16, 32, 64 channels),
+a 128-unit hidden layer, batch 128, SGD at 0.02.
 
-Ember selects a kernel using the operation, tensor shape and GPU. The RTX 5060 Ti
-and A100-SXM4-80GB have measured profiles. Other devices use the existing general heuristics.
-Training never runs a tuning sweep. See the [developer guide](docs/performance/gpu-tuning.md)
-for measurements, supported settings and instructions for testing another card.
+| Framework | Time/epoch | Total (range) | Test accuracy | Training loss |
+| :--- | ---: | ---: | ---: | ---: |
+| Ember | 6.277 s | 188.32 s (181.36–195.29) | 95.72% | 0.000417 |
+| PyTorch | 6.853 s | 205.60 s (204.39–206.81) | 95.75% | 0.000361 |
 
-## What's in it
+**Test system (December 2026):** NVIDIA GeForce RTX 5060 Ti (16 GB), AMD
+Ryzen 7 9850X3D, Ubuntu on WSL 2, driver 621.40, Mojo 1.3.0, MAX 26.8.0
+and PyTorch 2.15.0+cu132.
 
-- `Tensor[dtype]`: an N-D tensor with broadcasting, strided views and axis reductions. NumPy arrays come in through `ember.interop`: `from_numpy` copies, `numpy_view`
-  does not.
-- `map` compiles an elementwise formula into one loop or one GPU kernel.
-  A single result takes up to eight inputs, two to four results up to twelve.
-- `matmul` with `torch.matmul` semantics (1-D, 2-D, batched, broadcasting).
-  `matmul_nt` and `matmul_tn` compute `a @ b.T` and `a.T @ b` without materializing
-  the transpose.
-- `autograd.Tape`: reverse-mode automatic differentiation. The forward pass records each
-  operation on a tape, and `tape.backward(loss)` writes the gradients into the parameters.
-- `nn.Linear`, `nn.Conv2d`, `nn.MaxPool2d`, `nn.ReLU` (also in place), `nn.Sigmoid`,
-  `nn.Tanh`, `nn.Flatten`, `nn.Sequential` and the `nn.Module` trait for models. MSE and
-  cross-entropy losses.
-- `optim.SGD` with momentum, `optim.Adam`, `optim.AdamW`, `optim.RMSprop` and
-  `optim.Adagrad` follow the updates of `torch.optim`, with
-  [parameter groups and gradient clipping](docs/guide/training.md#parameter-groups-and-gradient-clipping).
-  Change a group's settings between CUDA graph replays without recapturing. See
-  [Moving to 0.5.3](docs/project/moving-to-0.5.3.md).
-- Python bindings for training on NumPy arrays (`pip install ember-mojo`).
-- `ember.compile` in Python compiles a NumPy formula and derives its gradient
-  for the tape. The 0.5.1 API also supports [fused parameter
-  and state updates](docs/getting-started/python.md#update-a-parameter-and-its-state-together).
+Ember used CUDA graphs and a [kernel profile tuned for this card](docs/performance/gpu-tuning.md).
+We used the fastest PyTorch settings we tested for each model: CUDA graphs
+with cuDNN autotuning off for MNIST, and `torch.compile(mode="reduce-overhead")`
+with autotuning on for SD19.
 
-```mojo
-from ember import Tensor, matmul
-from ember.nn import Linear
+<details>
+<summary>How we chose the settings and timed training</summary>
 
-def main() raises:
-    var a = Tensor[DType.float32](64, 128)
-    var b = Tensor[DType.float32](128, 32)
-    a.rand()
-    b.rand()
-    var c = matmul(a, b)  # [64, 32]
+We tried both PyTorch modes above with cuDNN autotuning on and off, twice per
+setting. We chose the lowest median training time over 30 epochs on MNIST
+and three on SD19, then ran fresh 30-epoch comparisons on both.
 
-    var layer = Linear[DType.float32](128, 10)
-    var y = layer.forward(a)  # [64, 10]
-```
+A separate runner used the models and training steps from
+[`train_gpu.py`](benchmarks/train_gpu.py). It kept each dataset in RAM
+(60,000 training and 10,000 test images), warmed up for three steps, then
+created a fresh model and recaptured any CUDA graph. We dropped the last
+partial batch. Times include batch preparation, transfers and a synchronized
+loss read per step. They exclude setup, warmup and evaluation. WSL driver
+overhead varies.
 
-## Usage
-
-Browse the [runnable examples](examples/), [model experiments](experiments/README.md),
-[YOLO-style object detector](experiments/yolo/README.md)
-and [benchmark suite](benchmarks/README.md).
+Closest public command after `make mnist-data`:
 
 ```sh
-uv sync
-make test         # compare matmul, layers and gradients against torch
-make run          # run the Mojo quickstart
-make bench        # GFLOP/s sweep, written to build/benchmarks/matmul_cpu.svg
-make bench-gpu    # the same sweep on the GPU, written to build/benchmarks/matmul_gpu.svg
-make bench-inference BATCH=64  # per-layer CNN inference
-make benchmark-list            # list GPU suite cases
-make test-benchmarks           # check benchmark tools and report validation
-make mnist-data && make mnist
-make sd19-data && make sd19
-make test-python  # build the ember-mojo wheel and test it in a clean environment
-make docs-serve   # this documentation at http://127.0.0.1:8000
+python benchmarks/train_gpu.py mnist mlp ember --mode graph --epochs 30
 ```
 
-## Performance
+The [GPU benchmark reports](https://nico-byte.github.io/ember/performance/results/)
+cover earlier releases and other execution modes.
 
-See the [versioned benchmark results](https://nico-byte.github.io/ember/performance/results/) for training throughput, accuracy and memory by GPU, model and precision.
-Each report identifies the Ember and PyTorch builds and includes eager, CUDA graph
-and compiled PyTorch baselines. To reproduce a run, see [experiments](experiments).
+</details>
 
-The GEMM kernel is adapted from [YichengDWu/matmul.mojo](https://github.com/YichengDWu/matmul.mojo).
+## GPU matrix multiplication
 
-## License
+The [matrix benchmark](benchmarks/matmul/gpu.mojo) measures square matrix
+products separately from training. We grouped [two sweeps](benchmarks/matmul/rtx-5060-ti.csv)
+by precision and side length (200–999, 1,000–2,399 and 2,400–3,999).
+Ember averaged 5.5% more GFLOP/s for FP32 below 1,000. PyTorch averaged
+1–9% more in the other five groups.
 
-Ember is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 nico-byte. The
-[NOTICE](NOTICE) file credits the code it adapts.
+The right axes show throughput as a percentage of the estimated peak at the
+median GPU clock measured under load in both sweeps. For FP32, 4,608 cores
+× 2 FLOP per cycle × 2.812 GHz gives about 25,900 GFLOP/s. We use the same
+peak for dense TF32, following [HMC’s estimate](https://hmc-tech.com/gpus/nvidia-geforce-rtx-5060-ti-16gb)
+that FP32 and dense TF32 have equal throughput at the same clock.
+
+![Ember and PyTorch matrix throughput in GFLOP/s and percent of peak by matrix size for FP32 and TF32](benchmarks/matmul/rtx-5060-ti.svg)
+
+[Apache License 2.0](LICENSE) · [Credits](NOTICE)

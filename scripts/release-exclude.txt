@@ -66,3 +66,8 @@ f2c07f978c45905852b342003d2bc2312da8cdf7  # Compare StepLR with matched manual w
 1e63a698048563e59b7bc8fddc7e068a4bbcfeb6  # Check rates and actual optimizer updates at torch scheduler boundaries
 41255c1ef214d97ea913b0d99490cdc5785d2372  # Store torch 2.15 StepLR rates used before each of eleven updates
 a8f9408b319d3fa0b9b8ce911be134e0e6ec2938  # Distinguish asynchronous CUDA fills from kernels and reject in-step co
+
+# 0.5.4: superseded notes subject and docs follow-ups
+baaa08c1268b831f3ac0d51a692a5c1337b818b4  # Add ten learning-rate schedulers in Mojo and Python on exactly Mojo 1.
+820d8b69f97d4c0b01cb56b1721f9c24e6f9d929  # Document installing the optional 1.3.0+ember.1 SDK for generic maps
+9f0f9836bd4d76ed0efe3cf03d789197dde214ea  # Clarify GPU write recovery and the optional SDK for generic maps

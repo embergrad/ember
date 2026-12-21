@@ -104,6 +104,8 @@ class ReduceLROnPlateau(_Schedule):
         rates = self._current()
         if not isinstance(metrics, Real) or isinstance(metrics, bool):
             raise TypeError("metrics must be a real host number")
+        if self._progress.calls == 2**63 - 1:
+            raise ValueError("scheduler call count exceeds signed 64-bit range")
         metric = float(metrics)
         best, bad, remaining = self.best, self.num_bad_epochs, self.cooldown_counter
         delta = self.threshold if self.mode == "max" else -self.threshold

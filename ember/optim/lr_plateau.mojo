@@ -143,6 +143,8 @@ struct ReduceLROnPlateau(Movable):
         var rates = opt._rates()
         if not len(opt._table().bases):
             raise Error("restore the paired scheduler state before stepping")
+        if self._schedule.progress.calls == Int.MAX:
+            raise Error("scheduler call count exceeds Int range")
         var delta = self._threshold if self._maximize else -self._threshold
         var best = self.best()
         var limit = _mul_rn(best, 1 + delta) if self._relative else best + delta

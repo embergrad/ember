@@ -80,6 +80,20 @@ def test_bad_second_result_is_atomic(invalid):
     _same(before, s.state_dict(step=0))
 
 
+def test_counter_limit_precedes_callbacks():
+    _, opt, _ = _build(SGD)
+    calls = []
+    s = LambdaLR(opt, lambda t: calls.append(t) or 1)
+    state = s.state_dict(step=17)
+    state["last_epoch"][...] = 2**63 - 2
+    state["calls"][...] = 2**63 - 1
+    s.load_state_dict(state, step=17)
+    with pytest.raises(ValueError, match="call count"):
+        s.step()
+    assert calls == [0, 0]
+    _same(state, s.state_dict(step=17))
+
+
 @FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 def test_no_callback_on_capture_or_recovery():

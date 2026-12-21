@@ -270,6 +270,8 @@ struct SequentialLR(Movable):
         var current = opt._rates()
         if not len(opt._table().bases):
             raise Error("restore the paired scheduler state before stepping")
+        if self._schedule.progress.calls == Int.MAX:
+            raise Error("scheduler call count exceeds Int range")
         var epoch = self.last_epoch + 1
         var i = _index(self._milestones, epoch)
         var local = _local(self._milestones, i, epoch)

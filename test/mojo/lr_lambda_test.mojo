@@ -2,6 +2,7 @@
 
 from std.memory import bitcast
 from std.python import Python
+from std.sys.defines import get_defined_int
 from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import gpu_count
@@ -92,7 +93,7 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     assert_equal(invalid.last_epoch, 0)
     assert_true(opt._rates() == invalid.get_last_lr())
     var shared = LambdaLR(opt, _first)
-    if replay:
+    if replay and get_defined_int["EMBER_OPTIM_TEST", 0]() == 1:
         opt._groups._fail_after = 1
         with assert_raises(contains="injected"):
             shared.step(opt)
@@ -102,6 +103,13 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         shared.step(opt)
     assert_equal(shared.last_epoch, 1)
     assert_equal(opt.group_lr_exact(1), Float64(0.25) / 3)
+    var limit = shared.state_dict(opt, step=23)
+    limit.calls = Int.MAX
+    limit.last_epoch = Int.MAX - 1
+    shared.load_state_dict(opt, limit, step=23)
+    with assert_raises(contains="call count"):
+        shared.step(opt)
+    assert_true(opt._rates() == limit.current)
 
 
 def lr_lambda_test() raises:

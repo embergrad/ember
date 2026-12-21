@@ -111,6 +111,8 @@ struct LambdaLR(Movable):
         _ = opt._rates()
         if not len(opt._table().bases) or epoch < 0:
             raise Error("restore the paired scheduler state before stepping")
+        if self._schedule.progress.calls == Int.MAX and not explicit:
+            raise Error("scheduler call count exceeds Int range")
         var rates = _evaluate(self._callbacks, opt._table().bases, epoch)
         var calls = self._schedule.progress.calls + Int(not explicit)
         self._schedule.apply(opt, _Progress(epoch, calls, rates^))

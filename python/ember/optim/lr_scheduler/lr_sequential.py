@@ -82,6 +82,8 @@ class SequentialLR(_Schedule):
         :raises ValueError: If any proposed group rate is invalid.
         """
         current = self._current()
+        if self._progress.calls == 2**63 - 1:
+            raise ValueError("scheduler call count exceeds signed 64-bit range")
         epoch = self.last_epoch + 1
         index = bisect_right(self._milestones, epoch)
         local = epoch - (self._milestones[index - 1] if index else 0)

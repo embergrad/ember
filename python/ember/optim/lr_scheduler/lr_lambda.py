@@ -48,8 +48,10 @@ class LambdaLR(_Schedule):
 
     def _advance(self, epoch, *, explicit):
         self._current()  # Reject capture and incomplete updates before user code.
-        rates = self._evaluate(epoch, self.optimizer._bases)
         calls = self._progress.calls + int(not explicit)
+        if calls >= 2**63:
+            raise ValueError("scheduler call count exceeds signed 64-bit range")
+        rates = self._evaluate(epoch, self.optimizer._bases)
         self._apply(_Progress(epoch, calls, rates))
 
     def _evaluate(self, epoch, bases):

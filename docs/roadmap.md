@@ -336,6 +336,17 @@ parameter. With both branches connected, check that their gradients add.
 Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
 training on CPU and GPU, including CUDA graph replay.
 
+Add an optional grouped-transfer mode. Prepare and upload several mini-batches
+together, replay the graph once per mini-batch without changing any optimizer
+update, then read the losses back together. Keep per-step loss reporting as
+the default because grouping delays feedback and requires extra buffers.
+
+Use the same grouping for Ember and PyTorch in benchmarks. In four pairs of
+30-epoch MNIST runs per framework on an RTX 5060 Ti, groups of 16 cut median
+training time from 6.84 s to 3.67 s for Ember and from 6.98 s to 4.32 s for
+PyTorch. Losses and predictions matched bit for bit within each framework.
+Measure SD19 separately. We have no grouped-transfer results for it yet.
+
 ### 0.6.0 — Review and release
 
 Review the Python and Mojo APIs, update guides, examples and reference

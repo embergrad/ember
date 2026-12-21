@@ -155,6 +155,10 @@ python = "optim.lr_scheduler.LinearLR"
 status = "bound"
 python = "optim.lr_scheduler.CosineAnnealingLR"
 
+["ember.optim.LambdaLR"]
+status = "bound"
+python = "optim.lr_scheduler.LambdaLR"
+
 ["ember.optim.CosineAnnealingWarmRestarts"]
 status = "bound"
 python = "optim.lr_scheduler.CosineAnnealingWarmRestarts"

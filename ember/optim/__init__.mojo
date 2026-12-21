@@ -12,6 +12,7 @@ from .lr_scheduler import StepLR
 from .lr_decay import MultiStepLR, ExponentialLR
 from .lr_linear import LinearLR
 from .lr_cosine import CosineAnnealingLR
+from .lr_lambda import LambdaLR
 from .lr_restarts import CosineAnnealingWarmRestarts
 from .lr_state import SchedulerState
 from .state import (
@@ -29,6 +30,7 @@ comptime LRScheduler = Variant[
     ExponentialLR,
     LinearLR,
     CosineAnnealingLR,
+    LambdaLR,
     CosineAnnealingWarmRestarts,
 ]
 """An owned child of SequentialLR. Only epoch schedules (kinds 1–6 and 9)

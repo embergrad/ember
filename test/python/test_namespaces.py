@@ -18,8 +18,18 @@ def test_training_namespaces():
     assert Adam is ember.optim.Adam and AdamW is ember.optim.AdamW
     assert issubclass(AdamW, Adam)
     assert StepLR is ember.optim.lr_scheduler.StepLR
-    assert "StepLR" in ember.optim.lr_scheduler.__all__
-    assert not hasattr(ember.optim, "StepLR")
+    schedules = ember.optim.lr_scheduler
+    assert schedules.__all__ == [
+        "StepLR",
+        "MultiStepLR",
+        "ExponentialLR",
+        "LinearLR",
+        "CosineAnnealingLR",
+        "CosineAnnealingWarmRestarts",
+    ]
+    for name in schedules.__all__:
+        assert getattr(schedules, name).__name__ == name
+        assert not hasattr(ember.optim, name)
     for module in (ember, nn, F, ember.optim, ember.autograd, ember.gpu, ember.data):
         for name in module.__all__:
             assert hasattr(module, name)

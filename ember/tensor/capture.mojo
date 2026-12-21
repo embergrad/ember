@@ -111,7 +111,9 @@ struct StepGraph(Movable):
         """
         for ref entry in self._optimizers:
             if entry[0][].generation() != entry[1]:
-                raise Error("optimizer state replaced: recapture the training graph")
+                raise Error(
+                    "optimizer state replaced: recapture the training graph"
+                )
             entry[0][].check()
         spark.push[spark.GRAPH_REPLAY]()
         try:

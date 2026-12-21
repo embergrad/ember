@@ -8,12 +8,13 @@ from ember.kernels.cpu.elementwise import axpy
 from ember.kernels.cpu.optim import sgd_master, sgd_update
 import ember.kernels.gpu.train as gpu_train
 from ember.nn.param import ParamRef
-from ember.optim.optimizer import Optimizer
 from ember.optim.state import (
     OptimizerState,
     SGDGroup,
     _DAMPENING,
     _Groups,
+    _Rows,
+    _Schedulable,
     _LR,
     _MOMENTUM,
     _SGD_KEEP,
@@ -24,7 +25,7 @@ from ember.tensor import Device, Tensor
 from ember.tensor._gpu import gpu_context
 
 
-struct SGD[dtype_: DType](Optimizer):
+struct SGD[dtype_: DType](_Schedulable):
     """Stochastic gradient descent, with the update of `torch.optim.SGD`.
 
     ```mojo
@@ -234,6 +235,12 @@ struct SGD[dtype_: DType](Optimizer):
                     raise Error("sgd: injected allocation failure")
         return made
 
+    def _table(ref self) -> ref[self] _Groups[Self.dtype]:
+        return Pointer(to=self._groups).unsafe_origin_cast[origin_of(self)]()[]
+
+    def _mirror(ref self) -> ref[self] Scalar[Self.state_dtype]:
+        return Pointer(to=self.lr).unsafe_origin_cast[origin_of(self)]()[]
+
     def _configure(
         mut self,
         sizes: List[Int],
@@ -246,8 +253,7 @@ struct SGD[dtype_: DType](Optimizer):
         current ones only when they all exist, so a failure, as of an
         allocation, changes nothing.
         """
-        if self._groups.started or not len(sizes):
-            raise Error("configure nonempty groups before the first step")
+        self._groups.configurable(sizes)
         var table = _Groups[Self.dtype](
             self.params,
             OptimizerState[Self.dtype].SGD,
@@ -266,34 +272,10 @@ struct SGD[dtype_: DType](Optimizer):
         self._allocations += made
         self.lr = values[_LR]
 
-    def _set_row(
-        mut self,
-        index: Int,
-        row: List[Scalar[Self.state_dtype]],
-        nesterov: Bool,
-    ) raises:
-        """Change a group to a row of the settings table."""
-        var flags: List[Bool] = [nesterov]
-        var structural = self._groups.structural(index, row, flags, [])
-        if not structural or (self._groups.value(index, _MOMENTUM) == 0) == (
-            row[_MOMENTUM] == 0
-        ):
-            # The buffers stay; nesterov alone allocates nothing.
-            _ = self._groups.update(index, row, flags, [])
-        else:
-            # Before the first step: buffers start or stop.
-            var lr = self.lr
-            var sizes = self._groups.sizes.copy()
-            var values = self._groups.values.copy()
-            var all_flags = self._groups.flags.copy()
-            var columns = self._groups.columns
-            for c in range(columns):
-                values[index * columns + c] = row[c]
-            all_flags[index] = nesterov
-            self._configure(sizes, values, all_flags)
-            self.lr = lr
-        if index == 0:
-            self.lr = row[_LR]
+    def _rebuild(mut self, var rows: _Rows[Self.state_dtype]) raises:
+        var sizes = self._groups.sizes.copy()
+        self._configure(sizes, rows.values, rows.flags)
+        swap(self._groups.rates, rows.rates)
 
     def set_groups(
         mut self, sizes: List[Int], rates: List[Scalar[Self.state_dtype]]
@@ -334,8 +316,7 @@ struct SGD[dtype_: DType](Optimizer):
             For invalid groups or settings, after stepping, during capture
             or on allocation failure.
         """
-        if self._groups.started or not len(sizes):
-            raise Error("configure nonempty groups before the first step")
+        self._groups.configurable(sizes)
         if len(sizes) != len(groups):
             raise Error("expected one row of settings per group")
         var values = List[Scalar[Self.state_dtype]]()
@@ -384,7 +365,9 @@ struct SGD[dtype_: DType](Optimizer):
             or momentum that starts or stops after the first step, or if a
             device update fails.
         """
-        self._set_row(index, group._row(), group.nesterov)
+        self._set_row_exact(
+            index, group._row(), [group.nesterov], [], [], Float64(group.lr)
+        )
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:
         """Get a group learning rate.
@@ -412,9 +395,7 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        self._groups.change(index, lr)
-        if index == 0:
-            self.lr = lr
+        self.set_group_lr_exact(index, Float64(lr))
 
     def set_lr(mut self, lr: Scalar[Self.state_dtype]) raises:
         """Update all group rates between steps or graph replays.
@@ -425,8 +406,7 @@ struct SGD[dtype_: DType](Optimizer):
         Raises:
             On invalid input, during capture or if a device update fails.
         """
-        for i in range(self._groups.groups()):
-            self.set_group_lr(i, lr)
+        self._broadcast(Float64(lr))
 
     def state_dict(self) raises -> OptimizerState[Self.dtype]:
         """Snapshot settings and buffers at a step boundary.
@@ -507,7 +487,7 @@ struct SGD[dtype_: DType](Optimizer):
         self._buffers = buffers^
         self._steps = state.steps.copy()
         self._counts = counts^
-        self._groups.replace(restored^)
+        self._groups.replace(restored^, restore=True)
         self.lr = state.settings[_LR]
 
     def step(mut self) raises:
@@ -517,7 +497,7 @@ struct SGD[dtype_: DType](Optimizer):
             If a kernel cannot be launched for a parameter on the GPU.
         """
         if self.lr != self._groups.value(0, _LR):
-            self._groups.change(0, self.lr)
+            self.set_group_lr(0, self.lr)
         self._groups.begin_step()
         spark.push[spark.SGD_STEP]()
         try:

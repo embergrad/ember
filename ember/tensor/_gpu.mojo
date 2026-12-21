@@ -66,7 +66,9 @@ struct _OptimizerGuard(Movable):
 
     def check(self) raises:
         if Atomic[Int64].load(Pointer(to=self._incomplete)):
-            raise Error("incomplete optimizer update: recover or restore and recapture")
+            raise Error(
+                "incomplete optimizer update: recover or restore and recapture"
+            )
 
     def mark(self, incomplete: Bool):
         var ptr = Pointer(to=self._incomplete).unsafe_mut_cast[True]()

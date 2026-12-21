@@ -795,7 +795,11 @@ class StepGraph:
 
     def replay(self) -> None:
         """Queue the recorded GPU work once more, on the same tensors. It
-        returns without waiting: `numpy()` or `item()` of an output waits."""
+        returns without waiting: `numpy()` or `item()` of an output waits.
+
+        :raises RuntimeError: If a recorded optimizer has an incomplete
+            settings update or was restored. Recapture after a restore.
+        """
         self._g.replay()
 
     def __repr__(self) -> str:
@@ -2458,6 +2462,8 @@ class _Group(Mapping):
 class _Optimizer:
     _kind = 0
     _keys = ("lr",)
+    _bases = None
+    _pending = None
     _started = False
     """Whether the optimizer stepped, was captured or loaded a state. The
     structural settings are fixed from then on."""
@@ -2502,25 +2508,53 @@ class _Optimizer:
         first step."""
         return ()
 
-    def _group_rate(self, index, value):
-        """A learning rate, validated with the other settings of a group."""
-        return self._check({**self._settings[index], "lr": value})["lr"]
+    def _transition(self, settings, write, *args, scheduler=None, progress=None):
+        if self._pending is not None:
+            raise RuntimeError("incomplete optimizer update: recover or restore")
+        try:
+            write(*args)
+        except Exception:
+            if self._opt.incomplete():
+                self._pending = (settings, scheduler, progress)
+            raise
+        if scheduler is not None:
+            scheduler._progress = progress
+        self._settings = settings
+
+    def _recover(self, owner):
+        if self._pending is None or self._pending[1] is not owner:
+            raise RuntimeError("no matching incomplete optimizer update")
+        settings, scheduler, progress = self._pending
+        self._opt.recover()
+        if scheduler is not None:
+            scheduler._progress = progress
+        self._settings = settings
+        self._pending = None
+
+    def recover(self) -> None:
+        """Finish a failed manual group write. Use the scheduler's ``recover``
+        for a failed tick. A later error at a wait or readback instead requires
+        restoring every optimizer on that GPU and recapturing its graphs.
+
+        :raises RuntimeError: If there is no pending manual write, during
+            capture or if the retry fails.
+        """
+        self._recover(None)
 
     def _set(self, index, key, value):
         if key not in self._keys:
             raise KeyError(f"cannot change {key!r} of a parameter group")
-        if key == "lr":
-            rate = self._group_rate(index, value)
-            self._opt.set_group_lr(index, rate)
-            self._settings[index]["lr"] = rate
-            return
         settings = self._check({**self._settings[index], key: value})
         if self._started and self._structure(settings) != self._structure(
             self._settings[index]
         ):
             raise ValueError(f"{key} is fixed after the first step")
-        self._opt.set_group(index, self._row(settings))
-        self._settings[index] = settings
+        staged = self._settings.copy()
+        staged[index] = settings
+        if key == "lr":
+            self._transition(staged, self._opt.set_group_lr, index, settings["lr"])
+        else:
+            self._transition(staged, self._opt.set_group, index, self._row(settings))
 
     @property
     def param_groups(self) -> tuple:
@@ -2541,12 +2575,8 @@ class _Optimizer:
     @lr.setter
     def lr(self, value: float) -> None:
         rate = _rate(value)
-        # Every group accepts the rate before any changes.
-        for i in range(len(self._settings)):
-            self._group_rate(i, rate)
-        self._opt.set_lr(rate)
-        for settings in self._settings:
-            settings["lr"] = rate
+        staged = [self._check({**group, "lr": rate}) for group in self._settings]
+        self._transition(staged, self._opt.set_lr, rate)
 
     def _group_template(self):
         """Zeroed arrays of the per-group settings of version 3."""
@@ -2615,6 +2645,8 @@ class _Optimizer:
         settings, steps, buffers = self._validate_state_dict(state)
         self._restore(settings, steps, buffers)
         self._settings = settings
+        self._bases = None
+        self._pending = None
         self._started = True
 
     def step(self) -> None:

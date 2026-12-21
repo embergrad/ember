@@ -2,6 +2,24 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.4](https://github.com/nico-byte/ember/releases/tag/v0.5.4) - 2026-12-22
+
+- Rework the README around Ember's goals, with 30-epoch GPU training and matrix benchmarks against PyTorch ([6557cf9](https://github.com/nico-byte/ember/commit/6557cf97139562c1255146e7b0a096efd11bc087))
+- Add ten learning-rate schedulers in Mojo and Python; checkpoints are unchanged and schedulers save their own state ([67d83a8](https://github.com/nico-byte/ember/commit/67d83a8895aea69e45fb17eb143b751961de3f51))
+- Select generic maps with the optional Mojo 1.3.0+ember.1 SDK ([c3d3e6d](https://github.com/nico-byte/ember/commit/c3d3e6db40721c75984bc64c7a385920c3e8f53f))
+- Guide scheduler users through Mojo 1.3.0, MAX 26.8.0 and the end of Mojo 1.2 support ([3592d06](https://github.com/nico-byte/ember/commit/3592d063a4c0ce0271c2d45cd1b69d934bbb60ca))
+- Add CosineAnnealingWarmRestarts with fractional jumps and staged restart history ([1d29f61](https://github.com/nico-byte/ember/commit/1d29f61bf27e3e87d71423d7dab2a7cc9a4558ac))
+- Add chainable CosineAnnealingLR with additive rises after odd troughs ([65e1fdd](https://github.com/nico-byte/ember/commit/65e1fddfcea4725ee7fcfda5f634faa1911b52b2))
+- Add LinearLR warm-up and decay over current group rates ([ddbfb2d](https://github.com/nico-byte/ember/commit/ddbfb2dd9399f1d1157b700e3b668e671300660d))
+- Add MultiStepLR and ExponentialLR with chainable and explicit decay rules ([1ca7e54](https://github.com/nico-byte/ember/commit/1ca7e54ac842b8d382a523d0e634134890fee71d))
+- Schedule OneCycleLR rates and inverse momentum together in Mojo and Python ([b58cd3a](https://github.com/nico-byte/ember/commit/b58cd3aa5189380b6e026fac88ce8876d644c73c))
+- Compose scheduler proposals and validate all children before restoring a sequence ([b51357d](https://github.com/nico-byte/ember/commit/b51357da36d9e757058f94e4acb0f83e62893162))
+- Reduce rates after validation plateaus and preserve cooldown across resume ([84bfd78](https://github.com/nico-byte/ember/commit/84bfd78c22912bb67006d4c1c57ffbf2b53db20b))
+- Apply shared or per-group LambdaLR callbacks at explicit host transitions ([4370ef3](https://github.com/nico-byte/ember/commit/4370ef333ddc0dbe8f82bcedf8873a20733b0489))
+- Let the optimizer recover failed Python scheduler construction ([6c5129d](https://github.com/nico-byte/ember/commit/6c5129d04419bd809ae4b7b967a312e526c88030))
+- Validate all optimizer rows before enqueue and retain exact proposals for recovery ([d24f9a8](https://github.com/nico-byte/ember/commit/d24f9a875817ed108aae2c4fc0d0234615402404))
+- Reject replay after replacing a recorded optimizer’s state ([c681a4d](https://github.com/nico-byte/ember/commit/c681a4d5a7e18c507606accb463d1c86e3005577))
+
 ## [0.5.4-alpha.1](https://github.com/nico-byte/ember/releases/tag/v0.5.4-alpha.1) - 2026-12-21
 
 - Move to exactly Mojo 1.3.0 and MAX 26.8.0, ending Mojo 1.2 support; checkpoints and saved files are unchanged, LR schedulers come in stable 0.5.4, and native Mojo programs that load triton must set sys.modules['triton'] = None first ([4e46ca0](https://github.com/nico-byte/ember/commit/4e46ca0f883e2723d3f441a9f71bf20ba17435be))

@@ -9,7 +9,7 @@ from .adam import Adam, AdamW
 from .rmsprop import RMSprop
 from .adagrad import Adagrad
 from .lr_scheduler import StepLR
-from .lr_decay import MultiStepLR
+from .lr_decay import MultiStepLR, ExponentialLR
 from .lr_state import SchedulerState
 from .state import (
     AdagradGroup,
@@ -23,6 +23,7 @@ from .state import (
 comptime LRScheduler = Variant[
     StepLR,
     MultiStepLR,
+    ExponentialLR,
 ]
 """An owned child of SequentialLR. Only epoch schedules (kinds 1–6 and 9)
 belong here. Plateau needs a metric, OneCycle owns the update budget and

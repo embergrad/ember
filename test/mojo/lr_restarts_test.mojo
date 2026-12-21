@@ -5,6 +5,7 @@ from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import gpu_count
 from ember.optim.lr_restarts import CosineAnnealingWarmRestarts
+from ember.optim.state import _OPTIM_TEST
 from ember.tensor import Device
 from test.mojo.lr_decay_test import _bits, _graph, _optimizer, _torch_opt
 from test.mojo.lr_scheduler_test import _parameter
@@ -118,7 +119,11 @@ def lr_restarts_test() raises:
     if gpu_count():
         _cycles(Device.gpu(), False, results)
         _cycles(Device.gpu(), True, results)
-        _recovery()
+        comptime if _OPTIM_TEST:
+            _recovery()
+            print("Passed restart enqueue failure recovery")
+        else:
+            print("Skipped restart enqueue failure (requires -D EMBER_OPTIM_TEST=1)")
     else:
         print("Skipped restart eager GPU and replay (no GPU)")
     results.print_summary()

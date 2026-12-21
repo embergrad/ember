@@ -69,6 +69,32 @@ for images, labels in batches:  # float32 [64, 1, 28, 28] and int labels [64]
 predictions = model(test_images).argmax(axis=1)  # on arrays: no tape
 ```
 
+### Schedule the learning rate
+
+With Ember 0.5.4 or later, build a scheduler once, then call it after the
+optimizer. For example, to halve the rate every three epochs, put the
+batch loop above inside an epoch loop:
+
+```python
+from ember.optim.lr_scheduler import StepLR
+
+schedule = StepLR(opt, step_size=3, gamma=0.5)
+for epoch in range(6):
+    for images, labels in batches:
+        opt.zero_grad()
+        loss = ember.nn.functional.cross_entropy(model(tape.input(images)), labels)
+        tape.backward(loss)
+        opt.step()
+        tape.reset()
+    schedule.step()
+```
+
+With `lr=0.05`, the first three epochs use 0.05 and the next three use
+0.025. For a per-update schedule such as `OneCycleLR`, move the scheduler
+call just after `opt.step()` inside the loop. See [all ten schedules](../guide/training.md#choose-a-schedule),
+[warm-up followed by cosine](../guide/training.md#warm-up-then-follow-a-cosine)
+and [how to save and resume a schedule](../guide/save-load.md#resume-a-schedule).
+
 ## Moving from 0.3.x
 
 Use `from ember import nn` and `import ember.nn.functional as F`. Python and
@@ -243,9 +269,13 @@ Only the GPU work is replayed, not the Python code:
   before each replay. Copy the loss into an output inside the step.
 - Shapes, clipping limits and which parameters get gradients are fixed at capture. A
   last batch of another size needs its own capture, or eager steps.
-- Starting in 0.5.2, SGD and Adam read learning rates on each replay.
-  Assign `opt.lr = 1e-4` between steps to update all groups, including
-  both slots of a captured pipeline. This preserves Adam's running averages.
+- All five optimizers read learning rates on each replay. Assign
+  `opt.lr = 1e-4` between steps to update all groups, including both slots
+  of a captured pipeline. This preserves Adam's running averages.
+- Build a scheduler before `ember.capture(step)`. For a per-update schedule,
+  call `schedule.step()` after `graph.replay()`, outside `step`. Capture
+  consumes no update. Rate changes need no new capture, but loading optimizer
+  state invalidates graphs that recorded its step. Recapture both slots.
 - The step cannot copy between the host and the GPU: `numpy()`, `item()` and NumPy inputs
   raise an error while it is recorded.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the

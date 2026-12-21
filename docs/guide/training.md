@@ -168,8 +168,8 @@ loaded. Settings whose step size `lr / (1 - beta1)` or decoupled factor
 they are given, not at the step as in torch. A float32 step size that
 rounds to the largest float32 is accepted, while torch raises for any
 step size above it, 3.4028234663852886e38. In Mojo, a direct write to
-`opt.lr` is checked only by the next step or `state_dict()`, which raise
-if it is invalid; `set_lr` and `set_group_lr` check it at once.
+`opt.lr` is checked by the next optimizer step, scheduler step or
+`state_dict()`; `set_lr` and `set_group_lr` check it at once.
 
 SGD takes `momentum`, `dampening`, `weight_decay` and `nesterov`, with the
 update of `torch.optim.SGD`, and `SGDGroup` for each group. Whether a
@@ -254,8 +254,8 @@ CUDA. torch's float32 square root on the CPU is sometimes one float32
 step off. It computes each step's rate in Float64
 from `lr` and `lr_decay` as given and rounds it once, as torch does in
 Python: from Python, the float values; from Mojo, the `Scalar` values
-(float32 for a float32 or 16-bit model). A rate such as 0.1, which
-float32 cannot hold, thus gives torch's rates only from Python.
+(float32 for a float32 or 16-bit model). To supply a rate such as 0.1
+without rounding it to float32 first, use `set_group_lr_exact` below.
 
 Norm clipping computes one L2 norm across the supplied gradients, then
 multiplies them by `min(1, max_norm / (norm + 1e-6))`. The returned scalar
@@ -263,6 +263,175 @@ tensor stays on the same device. Alternatively, `clip_grad_value_(params, 0.5)`
 clamps each gradient element to `[-0.5, 0.5]`. Both operations skip frozen
 parameters and missing gradients. Pass distinct parameters on one device
 and a finite nonnegative limit.
+
+## Learning-rate schedulers
+
+In Ember 0.5.4, build a scheduler after setting up the optimizer's groups
+and before the first update. **Update the parameters first, then advance
+the scheduler.** Construction sets the rate for update 1. Each call to
+the scheduler prepares the rate for the next update.
+
+For example, halve the rate every three updates. Updates 1 to 3 use 0.1,
+updates 4 to 6 use 0.05 and update 7 uses 0.025.
+
+=== "Mojo"
+
+    ```mojo
+    from ember.optim import SGD, StepLR
+
+    var opt = SGD[F32](model.parameters(), lr=0.1)
+    opt.set_group_lr_exact(0, 0.1)
+    var schedule = StepLR(opt, step_size=3, gamma=0.5)
+
+    # For each batch, after tape.backward(loss):
+    opt.step()
+    schedule.step(opt)
+    ```
+
+    Pass the original optimizer to `step`. A different optimizer with
+    identical groups raises an error. If you use `train_step` above, it
+    already calls `opt.step()`. Call `schedule.step(opt)` after it returns.
+
+=== "Python"
+
+    ```python
+    from ember.optim import SGD
+    from ember.optim.lr_scheduler import StepLR
+
+    opt = SGD(model.parameters(), lr=0.1)
+    schedule = StepLR(opt, step_size=3, gamma=0.5)
+
+    # For each batch, after tape.backward(loss):
+    opt.step()
+    schedule.step()
+    ```
+
+    The scheduler keeps the optimizer you passed to its constructor.
+
+`last_epoch` starts at zero. A tick is one call to the scheduler, so its
+unit depends on where you make the call. To halve the rate every three
+**epochs**, move the scheduler call outside the batch loop. For a schedule
+per update, skip accumulation microbatches and skipped updates. Ember
+doesn't wrap `opt.step()` or warn if you call the two in the wrong order.
+
+### Choose a schedule
+
+Each name below is also the class name in `torch.optim.lr_scheduler`
+(PyTorch 2.15.0). Import it from `ember.optim` in Mojo or
+`ember.optim.lr_scheduler` in Python. The links give both signatures.
+
+| Scheduler | When to use it |
+| --- | --- |
+| [`StepLR`](../reference/optim/steplr.md) | Multiply the current rates by `gamma` every `step_size` ticks. |
+| [`MultiStepLR`](../reference/optim/multisteplr.md) | Decay at chosen `milestones`. With `[0, 4, 4]`, apply `gamma` at construction and `gamma**2` at tick 4. |
+| [`ExponentialLR`](../reference/optim/exponentiallr.md) | Multiply the current rates by `gamma` on every tick after construction. |
+| [`LinearLR`](../reference/optim/linearlr.md) | Start at `start_factor` times the rate, reach `end_factor` over `total_iters` ticks, then hold. |
+| [`CosineAnnealingLR`](../reference/optim/cosineannealinglr.md) | Follow a cosine to `eta_min` at `T_max`. The next tick raises the rate again. |
+| [`CosineAnnealingWarmRestarts`](../reference/optim/cosineannealingwarmrestarts.md) | Restart from the base rates after `T_0` ticks. Multiply the cycle length by `T_mult` at each restart. |
+| [`LambdaLR`](../reference/optim/lambdalr.md) | Multiply the base rates by a function of the tick, starting at zero. Supply one host function or one per group. |
+| [`ReduceLROnPlateau`](../reference/optim/reducelronplateau.md) | Lower rates when a validation metric stops improving. |
+| [`SequentialLR`](../reference/optim/sequentiallr.md) | Switch between schedules at milestones, for example from warm-up to cosine. |
+| [`OneCycleLR`](../reference/optim/onecyclelr.md) | Raise then lower rates over a fixed number of updates, cycling momentum in the opposite direction by default. |
+
+Only warm restarts take an explicit epoch. For example, `schedule.step(2.5)`
+in Python or `schedule.step(opt, 2.5)` in Mojo jumps to the middle of the
+third epoch. `last_epoch` reads 2 and the next ordinary tick advances the
+position by one, keeping the fraction. Ember omits PyTorch's deprecated
+`step(epoch)` on the other classes. To resume, [restore scheduler state](save-load.md#resume-a-schedule)
+instead of passing `last_epoch` to a constructor.
+
+### Warm up, then follow a cosine
+
+Build fresh children on the same optimizer and step **only the sequence**.
+It resets the groups to their shared base rates and starts the active
+child at tick zero. Give one sorted, nonnegative milestone per switch.
+If several fall on the same tick, the last switch wins, even at zero.
+
+=== "Mojo"
+
+    ```mojo
+    from ember.optim import CosineAnnealingLR, LinearLR, LRScheduler, SequentialLR
+
+    var children = List[LRScheduler]()
+    children.append(LRScheduler(LinearLR(opt, start_factor=0.25, total_iters=3)))
+    children.append(LRScheduler(CosineAnnealingLR(opt, T_max=4)))
+    var schedule = SequentialLR(opt, children^, [3])
+    ```
+
+=== "Python"
+
+    ```python
+    from ember.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
+
+    warmup = LinearLR(opt, start_factor=0.25, total_iters=3)
+    cosine = CosineAnnealingLR(opt, T_max=4)
+    schedule = SequentialLR(opt, [warmup, cosine], milestones=[3])
+    ```
+
+With a base rate of 0.1 and one tick per update, the first three updates
+use 0.025, 0.05 and 0.075. After update 3, the sequence switches to cosine
+at its local tick zero. Update 4 uses 0.1, update 8 uses the minimum of
+zero and update 9 has a positive rate again. A sequence cannot contain
+another sequence, `ReduceLROnPlateau` or `OneCycleLR`.
+
+### Step after validation
+
+For a loss, use `ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=1)`.
+After each validation pass, call `schedule.step(loss)` in Python or
+`schedule.step(opt, loss)` in Mojo with a **host number**. For losses
+0.4, 0.41, 0.42, the first sets the best value, the second uses up the
+patience and the third halves the rate. Use `mode="max"` for accuracy.
+
+An improvement must beat the threshold. NaN counts as a bad result.
+During `cooldown` only improvements count. `min_lr` sets a shared floor
+or one per group, and the decrease must exceed `eps`.
+
+### Run one cycle per training run
+
+For 100 updates, use `OneCycleLR(opt, max_lr=0.1, total_steps=100)`
+in Python or `OneCycleLR(opt, max_lr=Float64(0.1), total_steps=100)` in
+Mojo. Alternatively, give `epochs` and `steps_per_epoch`. Count actual
+optimizer updates and advance once after each. With the defaults, the
+initial rate is the peak divided by 25 and the minimum is the initial
+rate divided by 10,000. Use a list of peaks for different groups.
+
+Construct the cycle before the first step or capture so SGD and RMSprop
+can allocate momentum buffers. Their momentum cannot switch between zero
+and nonzero later. Adam and AdamW cycle `beta1` and keep `beta2` fixed.
+For Adagrad, set `cycle_momentum=False`.
+
+Ember rejects zero-width phases and `pct_start=1.0`. The 100 updates use
+indices 0 to 99. Call `step` after update 100 too. If PyTorch's extrapolation
+would give invalid settings, such as a negative rate with linear decay,
+Ember counts the call and keeps the last valid settings for **all** groups.
+A further call raises an error.
+
+### Read and change group rates
+
+`schedule.get_last_lr()` returns a copy of the last rates the scheduler
+set, in group order. It never advances the schedule or calls a `LambdaLR`
+function. To log the rate actually used, read the optimizer **before**
+the update, especially if you edit rates by hand.
+
+- In Python, `opt.param_groups[1]["lr"] = 0.02` changes just the second
+  group. Assigning `opt.lr` changes all groups.
+- In Mojo, use `opt.group_lr_exact(1)` and `opt.set_group_lr_exact(1, 0.02)`.
+  The `opt.lr` field mirrors only the first group.
+
+`StepLR` applies its next decay to the edited rate. In contrast,
+`LambdaLR(opt, lambda t: 1 / (1 + t))` in Python computes each new rate
+from the original base. Return a host multiplier and leave the optimizer
+unchanged inside the callback. Group membership stays fixed and all
+rates must be finite and nonnegative.
+
+Schedulers compute rates in Float64 on the host, following PyTorch 2.15.0's
+order of operations. Compare rate bits on the same host: system math
+libraries can round powers, cosines and logarithms differently. Python
+keeps the input float. In Mojo, `SGD[F32](..., lr=0.1)` and `RMSprop[F32]`
+round to Float32 first. For Python's starting bits, call
+`set_group_lr_exact` for each group **before** constructing the scheduler,
+as in the first example. Use it also for edits too small to change a
+Float32 value.
 
 ## On the GPU
 
@@ -298,9 +467,10 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
 - Inputs and outputs are tensors created before the capture. Fill the inputs with
   `copy_from` before each replay, and copy the loss into an output inside the step.
 - Shapes, clipping limits and the set of parameters with gradients are fixed
-  at capture. SGD, Adam and RMSprop read group rates from device memory on
+  at capture. All five optimizers read group rates from device memory on
   replay. Update rates between replays with `set_lr` or `set_group_lr`. A
-  direct write to `opt.lr` updates the first group at the next eager step.
+  direct write to `opt.lr` takes effect at the next eager step or scheduler
+  tick, not on replay alone.
   RMSprop reads its other numeric settings there too, so `set_group` can
   change `alpha`, `eps`, `weight_decay` and a nonzero `momentum` between
   replays. `centered`, and whether momentum is 0, are fixed at capture.
@@ -310,6 +480,25 @@ A replay repeats the GPU work of the recorded step, on the same memory. Not the 
   it records.
 - The graph keeps the memory of the tensors that the step uses. A replay is valid after the
   model, the optimizer and the tape are gone.
+
+Build the scheduler before capture and advance it **outside capture**.
+For a per-update schedule, call `graph.replay()` instead of `opt.step()`,
+then `schedule.step(opt)` on the same stream. Recording the graph consumes
+no tick. A rate change needs no recapture. Restoring the optimizer does:
+graphs that recorded its step reject replay after a restore.
+
+If queuing a GPU settings write fails, the optimizer blocks steps,
+snapshots and replay. The recovery call depends on which write failed:
+
+- During a scheduler tick, call `schedule.recover(opt)` in Mojo or
+  `schedule.recover()` in Python to finish the tick without repeating it.
+- During a manual rate change or scheduler construction, call `opt.recover()`.
+  After a failed constructor, recovery applies the tick-zero rates without
+  creating a scheduler. Reset the original rates or restore the optimizer
+  before constructing the scheduler again.
+
+If a later wait or readback reports a device error, restore **every
+optimizer on that GPU** and recapture their graphs.
 
 See [step capture](../performance/gpu-training.md#step-capture) for implementation details
 and [training results](../performance/results.md) for throughput and accuracy.

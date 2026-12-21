@@ -1111,6 +1111,8 @@ struct _Rows[S: DType](Movable):
     var exact: List[Float64]
     var rates: List[Float64]
     """Only for SGD and RMSprop. The other kinds use `exact`."""
+    var mirror: Bool
+    """Only a write to group zero supersedes a pending direct `lr` edit."""
 
 
 struct _Groups[dtype: DType](Movable):
@@ -1388,11 +1390,13 @@ struct _Groups[dtype: DType](Movable):
             self.host.copy(),
             self.exact.copy(),
             self.rates.copy(),
+            False,
         )
 
     def change_exact(self, mut rows: _Rows[Self.S], i: Int, lr: Float64) raises:
         if i < 0 or i >= self.groups() or not (lr >= 0) or isinf(lr):
             raise Error("invalid group or learning rate")
+        rows.mirror |= i == 0
         rows.values[i * self.columns] = Scalar[Self.S](lr)
         if self.exact_columns:
             rows.exact[i * self.exact_columns] = lr
@@ -1430,6 +1434,8 @@ struct _Groups[dtype: DType](Movable):
         width: Int,
         force: Bool,
         mut remaining: Int,
+        scheduled: Bool,
+        mut tracing: Bool,
     ) raises:
         comptime Bits = DType.uint64 if D == DType.float64 else DType.uint32
         for c in range(width):
@@ -1440,6 +1446,10 @@ struct _Groups[dtype: DType](Movable):
                 continue
             for ref buf in tables:
                 var cell = buf.slice(i, c, 1, 1)
+                comptime if spark.ENABLED:
+                    if scheduled and not tracing:
+                        spark.push[17]()
+                        tracing = True
                 cell.fill(after[k])
                 if remaining > 0:
                     remaining -= 1
@@ -1457,9 +1467,8 @@ struct _Groups[dtype: DType](Movable):
         """
         var remaining = self._fail_after
         self._fail_after = -1
+        var tracing = False
         try:
-            if owner:
-                spark.push[17]()
             try:
                 for i in range(self.groups()):
                     self._write(
@@ -1470,6 +1479,8 @@ struct _Groups[dtype: DType](Movable):
                         self.columns,
                         force,
                         remaining,
+                        Bool(owner),
+                        tracing,
                     )
                     self._write(
                         self.exact_buffers,
@@ -1479,9 +1490,11 @@ struct _Groups[dtype: DType](Movable):
                         self.exact_columns,
                         force,
                         remaining,
+                        Bool(owner),
+                        tracing,
                     )
             finally:
-                if owner:
+                if tracing:
                     spark.pop()
         except e:
             self.replay_guard[].mark(True)
@@ -1497,7 +1510,7 @@ struct _Groups[dtype: DType](Movable):
             self.pending_owner = None
             self.replay_guard[].mark(False)
 
-    def recover(mut self, owner: Optional[ArcPointer[Int]]) raises:
+    def recover(mut self, owner: Optional[ArcPointer[Int]]) raises -> Bool:
         if (
             is_recording()
             or not self.pending
@@ -1509,7 +1522,9 @@ struct _Groups[dtype: DType](Movable):
         ):
             raise Error("recover with the scheduler that initiated the update")
         var rows = self.pending.take()
+        var mirror = rows.mirror
         self.update(rows^, owner, force=True)
+        return mirror
 
     def check_group_lr(self, index: Int, lr: Float64) raises:
         """Raise unless group `index` accepts the learning rate `lr`, as
@@ -1607,11 +1622,16 @@ trait _Schedulable(Optimizer):
         var rows: _Rows[_Groups[Self.dtype].S],
         owner: Optional[ArcPointer[Int]] = None,
     ) raises:
+        var mirror = rows.mirror
         if self._table().validate(rows):
+            var previous = self._mirror()
             self._rebuild(rows^)
+            if not mirror:
+                self._mirror() = previous
         else:
             self._table().update(rows^, owner)
-        self._mirror() = self._table().value(0, _LR)
+            if mirror:
+                self._mirror() = self._table().value(0, _LR)
 
     def _set_row_exact(
         mut self,
@@ -1625,8 +1645,6 @@ trait _Schedulable(Optimizer):
         ref table = self._table()
         var rows = table.stage()
         _ = table.structural(i, row, flags, host, exact)
-        if i != 0:
-            table.change_exact(rows, 0, self.group_lr_exact(0))
         for c in range(len(row)):
             rows.values[i * len(row) + c] = row[c]
         for c in range(len(flags)):
@@ -1683,8 +1701,6 @@ trait _Schedulable(Optimizer):
             For invalid settings, during capture or on device failure.
         """
         var rows = self._table().stage()
-        if index != 0:
-            self._table().change_exact(rows, 0, self.group_lr_exact(0))
         self._table().change_exact(rows, index, lr)
         self._apply(rows^)
 
@@ -1694,8 +1710,8 @@ trait _Schedulable(Optimizer):
         )
 
     def _recover(mut self, owner: Optional[ArcPointer[Int]]) raises:
-        self._table().recover(owner)
-        self._mirror() = self._table().value(0, _LR)
+        if self._table().recover(owner):
+            self._mirror() = self._table().value(0, _LR)
 
     def recover(mut self) raises:
         """Finish a failed manual settings enqueue. For a scheduler tick use

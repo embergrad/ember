@@ -25,6 +25,7 @@ def test_training_namespaces():
         "ExponentialLR",
         "LinearLR",
         "CosineAnnealingLR",
+        "CosineAnnealingWarmRestarts",
     ]
     for name in schedules.__all__:
         assert getattr(schedules, name).__name__ == name

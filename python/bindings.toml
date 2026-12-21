@@ -163,6 +163,10 @@ python = "optim.lr_scheduler.LambdaLR"
 status = "bound"
 python = "optim.lr_scheduler.ReduceLROnPlateau"
 
+["ember.optim.SequentialLR"]
+status = "bound"
+python = "optim.lr_scheduler.SequentialLR"
+
 ["ember.optim.CosineAnnealingWarmRestarts"]
 status = "bound"
 python = "optim.lr_scheduler.CosineAnnealingWarmRestarts"

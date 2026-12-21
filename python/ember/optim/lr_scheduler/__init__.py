@@ -6,6 +6,7 @@ from .lr_linear import LinearLR
 from .lr_cosine import CosineAnnealingLR
 from .lr_lambda import LambdaLR
 from .lr_plateau import ReduceLROnPlateau
+from .lr_sequential import SequentialLR
 from .lr_restarts import CosineAnnealingWarmRestarts
 
 __all__ = [
@@ -16,5 +17,6 @@ __all__ = [
     "CosineAnnealingLR",
     "LambdaLR",
     "ReduceLROnPlateau",
+    "SequentialLR",
     "CosineAnnealingWarmRestarts",
 ]

@@ -22,6 +22,7 @@ from std.memory import ArcPointer, unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
+from std.sys.defines import get_defined_int
 from max.algorithm import parallelize
 
 from ember import Tensor, matmul_into, matmul_nt_into
@@ -165,14 +166,14 @@ def PyInit__ext() abi("C") -> PythonObject:
         )
         _register_tape[F32](m, "Tape")
         _register_tape[BF16](m, "TapeBF16")
-        _ = (
+        comptime test_optim = get_defined_int["EMBER_OPTIM_TEST", 0]() == 1
+        ref sgd = (
             m.add_type[PySGD]("SGD")
             .def_method[PySGD.snapshot]("snapshot")
             .def_method[PySGD.rates]("rates")
             .def_method[PySGD.schedule]("schedule")
             .def_method[PySGD.incomplete]("incomplete")
             .def_method[PySGD.recover]("recover")
-            .def_method[PySGD.fail_after]("_fail_after")
             .def_method[PySGD.restore]("restore")
             .def_method[PySGD.set_lr]("set_lr")
             .def_method[PySGD.set_group_lr]("set_group_lr")
@@ -180,14 +181,15 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
         )
-        _ = (
+        comptime if test_optim:
+            _ = sgd.def_method[PySGD.fail_after]("_fail_after")
+        ref adam = (
             m.add_type[PyAdam]("Adam")
             .def_method[PyAdam.snapshot]("snapshot")
             .def_method[PyAdam.rates]("rates")
             .def_method[PyAdam.schedule]("schedule")
             .def_method[PyAdam.incomplete]("incomplete")
             .def_method[PyAdam.recover]("recover")
-            .def_method[PyAdam.fail_after]("_fail_after")
             .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.set_group_lr]("set_group_lr")
@@ -195,14 +197,15 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
         )
-        _ = (
+        comptime if test_optim:
+            _ = adam.def_method[PyAdam.fail_after]("_fail_after")
+        ref rms = (
             m.add_type[PyRMSprop]("RMSprop")
             .def_method[PyRMSprop.snapshot]("snapshot")
             .def_method[PyRMSprop.rates]("rates")
             .def_method[PyRMSprop.schedule]("schedule")
             .def_method[PyRMSprop.incomplete]("incomplete")
             .def_method[PyRMSprop.recover]("recover")
-            .def_method[PyRMSprop.fail_after]("_fail_after")
             .def_method[PyRMSprop.restore]("restore")
             .def_method[PyRMSprop.set_lr]("set_lr")
             .def_method[PyRMSprop.set_group_lr]("set_group_lr")
@@ -210,14 +213,15 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyRMSprop.step]("step")
             .def_method[PyRMSprop.zero_grad]("zero_grad")
         )
-        _ = (
+        comptime if test_optim:
+            _ = rms.def_method[PyRMSprop.fail_after]("_fail_after")
+        ref adagrad = (
             m.add_type[PyAdagrad]("Adagrad")
             .def_method[PyAdagrad.snapshot]("snapshot")
             .def_method[PyAdagrad.rates]("rates")
             .def_method[PyAdagrad.schedule]("schedule")
             .def_method[PyAdagrad.incomplete]("incomplete")
             .def_method[PyAdagrad.recover]("recover")
-            .def_method[PyAdagrad.fail_after]("_fail_after")
             .def_method[PyAdagrad.restore]("restore")
             .def_method[PyAdagrad.set_lr]("set_lr")
             .def_method[PyAdagrad.set_group_lr]("set_group_lr")
@@ -225,6 +229,8 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdagrad.step]("step")
             .def_method[PyAdagrad.zero_grad]("zero_grad")
         )
+        comptime if test_optim:
+            _ = adagrad.def_method[PyAdagrad.fail_after]("_fail_after")
         return m.finalize()
     except e:
         abort(String("ember: cannot create the _ext module: ", e))

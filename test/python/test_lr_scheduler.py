@@ -14,6 +14,9 @@ from ember.optim.lr_scheduler.step import _step_rates
 
 GPU = pytest.param("gpu", marks=pytest.mark.skipif(not ember.gpu_count(), reason="GPU"))
 KINDS = [SGD, RMSprop, Adam, AdamW, Adagrad]
+FAULT_INJECTION = pytest.mark.skipif(
+    not hasattr(ember._ext.SGD, "_fail_after"), reason="requires -D EMBER_OPTIM_TEST=1"
+)
 
 
 def _build(kind, device="cpu", **options):
@@ -240,6 +243,7 @@ def test_tick_zero_validates_before_seeding():
     assert opt.param_groups[1]["betas"] == (0.0, 0.999)
 
 
+@FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 def test_failed_constructor_is_optimizer_owned():
     _, opt, update = _build(Adam, "gpu")
@@ -261,6 +265,7 @@ def test_failed_constructor_is_optimizer_owned():
     graph.replay()
 
 
+@FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 @pytest.mark.parametrize("kind,after", [(SGD, 1), (Adam, 1), (Adam, 2)])
 def test_failed_enqueue_recovery(kind, after):

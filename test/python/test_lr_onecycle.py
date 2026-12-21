@@ -10,7 +10,7 @@ import ember
 from ember.optim import Adagrad, Adam, AdamW, RMSprop, SGD
 from ember.optim.lr_scheduler import StepLR
 from ember.optim.lr_scheduler.lr_onecycle import OneCycleLR
-from test_lr_scheduler import _build, _same
+from test_lr_scheduler import FAULT_INJECTION, GPU, _build, _same
 
 
 def _bits(actual, expected):
@@ -162,3 +162,101 @@ def test_validation_precedes_initialization():
     with pytest.raises(ValueError, match="cycle_momentum=False"):
         OneCycleLR(ada, 0.1, 10)
     assert ada._bases is None
+
+
+@pytest.mark.parametrize("kind", [SGD, RMSprop, Adam, AdamW, Adagrad])
+@pytest.mark.parametrize("device", ["cpu", GPU])
+@pytest.mark.parametrize("tick", [2, 3, 4, 5])
+def test_paired_resume(tmp_path, kind, device, tick):
+    options = dict(
+        max_lr=[0.1, 0.025],
+        total_steps=10,
+        cycle_momentum=kind is not Adagrad,
+        three_phase=True,
+    )
+    model, opt, update = _build(kind, device)
+    s = OneCycleLR(opt, **options)
+    run = ember.capture(update).replay if device == "gpu" else update
+    for _ in range(tick):
+        run()
+        s.step()
+    # The live row may differ from the last scheduled row at save time.
+    opt.param_groups[1]["lr"] = 0.0123456789
+    if kind in (Adam, AdamW):
+        opt.param_groups[1]["betas"] = (0.812345678901, 0.98123456789)
+    elif kind is not Adagrad:
+        opt.param_groups[1]["momentum"] = 0.812345678901
+    checkpoint, sidecar = tmp_path / "run.npz", tmp_path / "lr.npz"
+    ember.checkpoint.save(checkpoint, model, opt, step=2 * tick)
+    np.savez(sidecar, **s.state_dict(step=2 * tick))
+    other, fresh, next_update = _build(kind, device)
+    resumed = OneCycleLR(fresh, **options)
+    k = ember.checkpoint.load(checkpoint, other, fresh)
+    with np.load(sidecar, allow_pickle=False) as state:
+        with pytest.raises(ValueError, match="step"):
+            resumed.load_state_dict(state, step=k + 1)
+        resumed.load_state_dict(state, step=k)
+    if device == "gpu":
+        next_update = ember.capture(next_update).replay
+    _same(s.state_dict(step=k), resumed.state_dict(step=k))
+    for _ in range(2):
+        _bits(opt._opt.rates(), fresh._opt.rates())
+        run()
+        next_update()
+        _same(model.state_dict(), other.state_dict())
+        _same(opt.state_dict(), fresh.state_dict())
+        s.step()
+        resumed.step()
+        k += 1
+        _same(s.state_dict(step=k), resumed.state_dict(step=k))
+
+
+def test_snapshot_rejects_incompatible_rows_and_phases():
+    _, opt, update = _build(Adam)
+    s = OneCycleLR(opt, [0.1, 0.2], 11)
+    update()
+    s.step()
+    state = s.state_dict(step=17)
+    assert state["kind"] == 10
+    _bits(state["bases"], [0.1 / 25, 0.2 / 25])
+    for key, bad in [
+        ("last_momentum", [0.8, 1]),
+        ("current_momentum", [0.8, 0.8]),
+        ("phase_ends", [2.0, 10.0]),
+        ("bases", [0.1, 0.2]),
+        ("calls", 1),
+        ("total_steps", 12),
+    ]:
+        with pytest.raises(ValueError):
+            s.load_state_dict({**state, key: np.array(bad)}, step=17)
+        _same(state, s.state_dict(step=17))
+    beta1, beta2 = opt.param_groups[1]["betas"]
+    opt.param_groups[1]["betas"] = (math.nextafter(beta1, 1), beta2)
+    with pytest.raises(ValueError, match="current_momentum"):
+        s.load_state_dict(state, step=17)
+
+
+@FAULT_INJECTION
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_final_enqueue_failure_is_not_an_invalid_extrapolation():
+    _, opt, update = _build(AdamW, "gpu")
+    s = OneCycleLR(opt, [0.1, 0.025], 10)
+    graph = ember.capture(update)
+    for _ in range(9):
+        graph.replay()
+        s.step()
+    graph.replay()
+    opt._opt._fail_after(5)
+    with pytest.raises(Exception, match="injected"):
+        s.step()
+    assert s.last_epoch == 9
+    with pytest.raises(Exception, match="incomplete"):
+        graph.replay()
+    with pytest.raises(Exception, match="incomplete"):
+        s.state_dict(step=10)
+    s.recover()
+    rates, momentum = s._proposal(10)
+    assert s.last_epoch == 10
+    _bits(s.get_last_lr(), rates)
+    _bits(s.state_dict(step=10)["last_momentum"], momentum)
+    _bits([g["betas"][0] for g in opt.param_groups], momentum)

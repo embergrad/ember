@@ -159,6 +159,46 @@ def _momentum(device: Device) raises:
     assert_equal(rms.group_lr_exact(0), rate)
 
 
+def _resume(device: Device, tick: Int) raises:
+    var p = _parameter(device)
+    var opt = SGD[F32]([ParamRef(p)], lr=0.2)
+    var s = OneCycleLR(opt, 0.1, 10, three_phase=True)
+    for _ in range(tick):
+        opt.step()
+        s.step(opt)
+    var saved = opt.state_dict()
+    var state = s.state_dict(opt, step=17)
+    assert_equal(state.kind, 10)
+    var q = _parameter(device)
+    q.value.copy_from(p.value)
+    var fresh = SGD[F32]([ParamRef(q)], lr=0.3)
+    var resumed = OneCycleLR(fresh, 0.1, 10, three_phase=True)
+    fresh.load_state_dict(saved)
+    with assert_raises():
+        resumed.load_state_dict(fresh, state, step=18)
+    var live = len(state.floats) - 2
+    var momentum = state.floats[live]
+    state.floats[live] = 0.1
+    with assert_raises():
+        resumed.load_state_dict(fresh, state, step=17)
+    assert_equal(resumed.last_epoch, 0)
+    state.floats[live] = momentum
+    resumed.load_state_dict(fresh, state, step=17)
+    assert_true(resumed.state_dict(fresh, step=17).floats == state.floats)
+    for _ in range(2):
+        assert_equal(fresh.group_lr_exact(0), opt.group_lr_exact(0))
+        opt.step()
+        fresh.step()
+        assert_equal(p.value.cpu().load(0), q.value.cpu().load(0))
+        assert_equal(
+            opt.state_dict().buffer("momentum_buffer", 0).load(0),
+            fresh.state_dict().buffer("momentum_buffer", 0).load(0),
+        )
+        s.step(opt)
+        resumed.step(fresh)
+        assert_true(s.get_last_lr() == resumed.get_last_lr())
+
+
 def _validate() raises:
     var p = _parameter(Device.cpu())
     var opt = Adam[F32]([ParamRef(p)])
@@ -199,9 +239,13 @@ def lr_onecycle_test() raises:
         _torch("cos", three)
     var results = TensorTestResults()
     _validate()
+    for tick in range(2, 6):
+        _resume(Device.cpu(), tick)
     _momentum(Device.cpu())
     _adam(Device.cpu(), False, results)
     if gpu_count():
+        for tick in range(2, 6):
+            _resume(Device.gpu(), tick)
         _momentum(Device.gpu())
         _adam(Device.gpu(), False, results)
         _adam(Device.gpu(), True, results)

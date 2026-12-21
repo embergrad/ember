@@ -210,7 +210,9 @@ struct OneCycleLR(Movable):
         var cycle = _Cycle(ends^, rates^, factors^, anneal_strategy == "cos")
         var proposal = cycle.proposal(0)
         _ = opt._rates()
-        self._schedule = _Schedule(opt, proposal[0], proposal[1], initial)
+        var schedule = _Schedule(opt, proposal[0], proposal[1], initial)
+        swap(schedule.progress.floats, proposal[1])
+        self._schedule = schedule^
         self._cycle = cycle^
         self._settings = [pct_start, div_factor, final_div_factor]
         self._total_steps = total
@@ -243,16 +245,18 @@ struct OneCycleLR(Movable):
         var proposal = self._cycle.proposal(epoch)
         var rates = List[Float64]()
         swap(rates, proposal[0])
+        var next = _Progress(epoch, epoch + 1, rates^, [], proposal[1].copy())
         try:
-            self._schedule.apply(
-                opt, _Progress(epoch, epoch + 1, rates^), proposal[1]
-            )
+            self._schedule.apply(opt, next^, proposal[1])
         except e:
             # Validation happens before any write. Enqueue failures instead
             # retain the proposal and must always be recovered explicitly.
             if epoch != self._total_steps or opt._table().pending:
                 raise e^
-            self._schedule.apply(opt, _Progress(epoch, epoch + 1, current^))
+            var held = self._schedule.progress.floats.copy()
+            self._schedule.apply(
+                opt, _Progress(epoch, epoch + 1, current^, [], held^)
+            )
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
         """Finish a failed joint enqueue without evaluating another tick.
@@ -305,25 +309,11 @@ struct OneCycleLR(Movable):
         Raises:
             For mismatched objects, invalid steps, incomplete writes or capture.
         """
-        self._schedule.check(opt)
-        var current = opt._rates()
-        if step < 0 or not len(opt._table().bases):
-            raise Error("invalid training step or missing scheduler bases")
-        return SchedulerState(
-            1,
-            SchedulerState.ONE_CYCLE,
-            step,
-            opt._table().kind,
-            opt._table().sizes.copy(),
-            opt._table().bases.copy(),
-            current^,
-            self.get_last_lr(),
-            self.last_epoch,
-            self._schedule.progress.calls,
-            True,
-            self._integers(),
-            self._floats(opt),
-            [],
+        var values = self._floats(opt)
+        # Keep emitted doubles separate from the live, possibly edited row.
+        values.extend(self._schedule.progress.floats.copy())
+        return self._schedule.snapshot(
+            opt, step, SchedulerState.ONE_CYCLE, self._integers(), values^
         )
 
     def load_state_dict(
@@ -341,6 +331,8 @@ struct OneCycleLR(Movable):
         """
         self._schedule.check(opt)
         state._check(opt, step, SchedulerState.ONE_CYCLE)
+        var expected = self._floats(opt)
+        var count = len(self._cycle.factors[0])
         if (
             not state.initialized
             or len(state.children)
@@ -348,10 +340,25 @@ struct OneCycleLR(Movable):
             or state.last_epoch > self._total_steps
             or state.calls != state.last_epoch + 1
             or state.integers != self._integers()
-            or state.floats != self._floats(opt)
+            or len(state.floats) != len(expected) + count
             or state.bases != self._cycle.rates[0]
         ):
             raise Error("invalid OneCycleLR configuration, momentum or progress")
+        var history = List[Float64]()
+        for i in range(count):
+            var m = state.floats[len(expected) + i]
+            if (
+                not (m >= 0)
+                or isinf(type_of(opt._mirror())(m))
+                or (opt._table().kind == _Kinds.ADAM and m >= 1)
+            ):
+                raise Error("invalid OneCycleLR momentum history")
+            history.append(m)
+        expected.extend(history.copy())
+        if state.floats != expected:
+            raise Error("mismatched OneCycleLR settings or momentum")
         self._schedule.restore(
-            opt, state, _Progress(state.last_epoch, state.calls, state.last.copy())
+            opt,
+            state,
+            _Progress(state.last_epoch, state.calls, state.last.copy(), [], history^),
         )

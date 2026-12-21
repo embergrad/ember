@@ -67,6 +67,7 @@ class OneCycleLR(_Schedule):
     """
 
     _kind = _Kind.ONE_CYCLE
+    _history_keys = ("last_momentum",)
 
     def __init__(
         self,
@@ -127,7 +128,7 @@ class OneCycleLR(_Schedule):
         )
         self._momentum = (high, low, high, high) if three_phase else (high, low, high)
         rates, momentum = self._proposal(0)
-        super().__init__(optimizer, rates, momentum, bases=initial)
+        super().__init__(optimizer, rates, momentum, bases=initial, floats=momentum)
 
     def _proposal(self, epoch):
         start = 0.0
@@ -161,11 +162,15 @@ class OneCycleLR(_Schedule):
                         raise ValueError(
                             "cannot change momentum buffers after stepping"
                         )
-            self._apply(_Progress(epoch, epoch + 1, rates), momentum)
+            self._apply(_Progress(epoch, epoch + 1, rates, floats=momentum), momentum)
         except ValueError:
             if epoch != self.total_steps or opt._pending is not None:
                 raise
-            self._apply(_Progress(epoch, epoch + 1, tuple(current)))
+            self._apply(
+                _Progress(
+                    epoch, epoch + 1, tuple(current), floats=self._progress.floats
+                )
+            )
 
     def _configuration(self):
         rows = self.optimizer._settings
@@ -183,6 +188,7 @@ class OneCycleLR(_Schedule):
             "phase_rates": np.array(self._rates, np.float64),
             "phase_momentum": np.array(self._momentum, np.float64),
             "current_momentum": np.array(current, np.float64),
+            "last_momentum": np.array(self._progress.floats, np.float64),
         }
 
     def _unpack(self, data):
@@ -191,4 +197,10 @@ class OneCycleLR(_Schedule):
             raise ValueError("invalid OneCycleLR progress")
         if not np.array_equal(data["bases"], self._rates[0]):
             raise ValueError("invalid OneCycleLR bases")
-        return _Progress(epoch, calls, tuple(data["last"].tolist()))
+        # Manual edits affect current settings, not the last emitted doubles.
+        momentum = tuple(data["last_momentum"].tolist())
+        if any(not 0 <= m <= _F32_MAX for m in momentum) or (
+            "betas" in self.optimizer._keys and any(m >= 1 for m in momentum)
+        ):
+            raise ValueError("invalid OneCycleLR momentum history")
+        return _Progress(epoch, calls, tuple(data["last"].tolist()), floats=momentum)

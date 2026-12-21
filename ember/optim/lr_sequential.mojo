@@ -320,8 +320,8 @@ struct SequentialLR(Movable):
         var state = self._schedule.snapshot(
             opt, step, SchedulerState.SEQUENTIAL, self._milestones.copy(), []
         )
-        for child in self._schedulers:
-            var saved = _snapshot(child, opt, step)
+        for i in range(len(self._schedulers)):
+            var saved = _snapshot(self._schedulers[i], opt, step)
             saved.initialized = saved.last_epoch >= 0
             state.children.append(ArcPointer(saved^))
         return state^

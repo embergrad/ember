@@ -21,7 +21,9 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
     opt.set_group_lr_exact(0, 0.1)
     var floors: List[Float64] = [0.02, 0.1]
-    var s = ReduceLROnPlateau(opt, patience=1, cooldown=2, factor=0.4, min_lr=floors.copy())
+    var s = ReduceLROnPlateau(
+        opt, patience=1, cooldown=2, factor=0.4, min_lr=floors.copy()
+    )
     var reference = Python.evaluate(
         "lambda t: t.optim.lr_scheduler.ReduceLROnPlateau(t.optim.SGD("
         "[dict(params=[t.zeros(1)], lr=r) for r in (0.1, 0.25)]), "
@@ -32,7 +34,16 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         graph = _capture(opt)
     var x = Float32(0)
     var y = Float32(0)
-    var metrics: List[Float64] = [1, 1, nan[DType.float64](), 0.5, 0.5, 0.6, 0.6, 0.6]
+    var metrics: List[Float64] = [
+        1,
+        1,
+        nan[DType.float64](),
+        0.5,
+        0.5,
+        0.6,
+        0.6,
+        0.6,
+    ]
     for metric in metrics:
         var rates = reference.get_last_lr()
         for i in range(2):
@@ -46,8 +57,12 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
             opt.step()
         x -= Float32(Float64(py=rates[0]))
         y -= Float32(Float64(py=rates[1]))
-        results.assert_close(Float64(p.value.cpu().load(0)), Float64(x), "first", rtol=0, atol=0)
-        results.assert_close(Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0)
+        results.assert_close(
+            Float64(p.value.cpu().load(0)), Float64(x), "first", rtol=0, atol=0
+        )
+        results.assert_close(
+            Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0
+        )
         if replay and s.last_epoch == 2:
             opt._groups._fail_after = 1
             with assert_raises(contains="injected"):
@@ -64,7 +79,9 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     assert_true(s.get_last_lr() == floors)
     var saved = opt.state_dict()
     var state = s.state_dict(opt, step=19)
-    var resumed = ReduceLROnPlateau(opt, patience=1, cooldown=2, factor=0.4, min_lr=floors^)
+    var resumed = ReduceLROnPlateau(
+        opt, patience=1, cooldown=2, factor=0.4, min_lr=floors^
+    )
     opt.load_state_dict(saved)
     resumed.load_state_dict(opt, state, step=19)
     assert_equal(resumed.cooldown_counter, 1)
@@ -76,8 +93,15 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         resumed.load_state_dict(opt, state, step=19)
     assert_equal(resumed.last_epoch, 9)
     opt.set_group_lr_exact(0, 0.25)
-    var high = ReduceLROnPlateau(opt, mode="max", factor=0.5, patience=0,
-                                threshold=0.5, threshold_mode="abs", eps=0.125)
+    var high = ReduceLROnPlateau(
+        opt,
+        mode="max",
+        factor=0.5,
+        patience=0,
+        threshold=0.5,
+        threshold_mode="abs",
+        eps=0.125,
+    )
     high.step(opt, 1)
     high.step(opt, 1.5)
     assert_equal(high.best, Float64(1))

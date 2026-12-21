@@ -78,9 +78,13 @@ struct ReduceLROnPlateau(Movable):
         if (
             (mode != "min" and mode != "max")
             or (threshold_mode != "rel" and threshold_mode != "abs")
-            or patience < 0 or cooldown < 0 or not (factor >= 0 and factor < 1)
-            or not (threshold >= 0) or isinf(threshold)
-            or not (eps >= 0) or isinf(eps)
+            or patience < 0
+            or cooldown < 0
+            or not (factor >= 0 and factor < 1)
+            or not (threshold >= 0)
+            or isinf(threshold)
+            or not (eps >= 0)
+            or isinf(eps)
         ):
             raise Error("invalid ReduceLROnPlateau configuration")
         self._floors = List[Float64]()
@@ -131,10 +135,15 @@ struct ReduceLROnPlateau(Movable):
         if not len(opt._table().bases):
             raise Error("restore the paired scheduler state before stepping")
         var delta = self._threshold if self._maximize else -self._threshold
-        var limit = _mul_rn(self.best, 1 + delta) if self._relative else self.best + delta
+        var limit = (
+            _mul_rn(self.best, 1 + delta) if self._relative else self.best
+            + delta
+        )
         var better = metrics > limit if self._maximize else metrics < limit
         var best = metrics if better else self.best
-        var bad = 0 if better or self.cooldown_counter else self.num_bad_epochs + 1
+        var bad = (
+            0 if better or self.cooldown_counter else self.num_bad_epochs + 1
+        )
         var remaining = max(0, self.cooldown_counter - 1)
         if bad > self._patience:
             for i in range(len(rates)):
@@ -146,7 +155,9 @@ struct ReduceLROnPlateau(Movable):
                     rates[i] = new
             bad = 0
             remaining = self._cooldown
-        var next = _Progress(self.last_epoch + 1, self._schedule.progress.calls + 1, rates^)
+        var next = _Progress(
+            self.last_epoch + 1, self._schedule.progress.calls + 1, rates^
+        )
         try:
             self._schedule.apply(opt, next^)
         except e:
@@ -175,11 +186,22 @@ struct ReduceLROnPlateau(Movable):
         self._commit(history)
 
     def _integers(self, bad: Int, remaining: Int) -> List[Int]:
-        return [Int(self._maximize), Int(self._relative), self._patience,
-                self._cooldown, bad, remaining]
+        return [
+            Int(self._maximize),
+            Int(self._relative),
+            self._patience,
+            self._cooldown,
+            bad,
+            remaining,
+        ]
 
     def _floats(self, best: Float64) -> List[Float64]:
-        var values: List[Float64] = [self._factor, self._threshold, self._eps, best]
+        var values: List[Float64] = [
+            self._factor,
+            self._threshold,
+            self._eps,
+            best,
+        ]
         values.extend(self._floors)
         return values^
 
@@ -202,15 +224,28 @@ struct ReduceLROnPlateau(Movable):
         if step < 0 or not len(opt._table().bases):
             raise Error("invalid training step or missing scheduler bases")
         return SchedulerState(
-            1, SchedulerState.PLATEAU, step, opt._table().kind,
-            opt._table().sizes.copy(), opt._table().bases.copy(), opt._rates(),
-            self.get_last_lr(), self.last_epoch, self._schedule.progress.calls,
-            True, self._integers(self.num_bad_epochs, self.cooldown_counter),
-            self._floats(self.best), [],
+            1,
+            SchedulerState.PLATEAU,
+            step,
+            opt._table().kind,
+            opt._table().sizes.copy(),
+            opt._table().bases.copy(),
+            opt._rates(),
+            self.get_last_lr(),
+            self.last_epoch,
+            self._schedule.progress.calls,
+            True,
+            self._integers(self.num_bad_epochs, self.cooldown_counter),
+            self._floats(self.best),
+            [],
         )
 
     def load_state_dict(
-        mut self, mut opt: Some[_Schedulable], state: SchedulerState, *, step: Int
+        mut self,
+        mut opt: Some[_Schedulable],
+        state: SchedulerState,
+        *,
+        step: Int,
     ) raises:
         """Restore after loading the paired optimizer without taking a step.
 
@@ -225,9 +260,12 @@ struct ReduceLROnPlateau(Movable):
         self._schedule.check(opt)
         state._check(opt, step, SchedulerState.PLATEAU)
         if (
-            not state.initialized or len(state.children)
-            or len(state.integers) != 6 or len(state.floats) != 4 + len(self._floors)
-            or state.last_epoch < 0 or state.calls <= 0
+            not state.initialized
+            or len(state.children)
+            or len(state.integers) != 6
+            or len(state.floats) != 4 + len(self._floors)
+            or state.last_epoch < 0
+            or state.calls <= 0
             or state.calls != state.last_epoch + 1
         ):
             raise Error("invalid plateau snapshot")
@@ -236,11 +274,21 @@ struct ReduceLROnPlateau(Movable):
         var remaining = state.integers[5]
         if (
             state.integers != self._integers(bad, remaining)
-            or state.floats != self._floats(best) or isnan(best)
+            or state.floats != self._floats(best)
+            or isnan(best)
             or (state.last_epoch == 0 and best != _worst(self._maximize))
-            or bad < 0 or bad > min(self._patience, state.last_epoch)
-            or remaining < 0 or remaining > self._cooldown
-            or (remaining and (bad or state.last_epoch - self._patience <= self._cooldown - remaining))
+            or bad < 0
+            or bad > min(self._patience, state.last_epoch)
+            or remaining < 0
+            or remaining > self._cooldown
+            or (
+                remaining
+                and (
+                    bad
+                    or state.last_epoch - self._patience
+                    <= self._cooldown - remaining
+                )
+            )
         ):
             raise Error("invalid plateau configuration or history")
         opt._set_rates(state.current, [], self._schedule.owner)

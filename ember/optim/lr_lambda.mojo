@@ -61,19 +61,16 @@ struct LambdaLR(Movable):
         Raises:
             For invalid callbacks or rates, during capture or on device failure.
         """
-        var current = opt._rates()
-        if len(lr_lambda) != len(current):
+        var bases = opt._rates()
+        if len(lr_lambda) != len(bases):
             raise Error("expected one callback per optimizer group")
         if len(opt._table().bases):
-            current = opt._table().bases.copy()
-        var rates = _evaluate(lr_lambda, current, 0)
-        for i in range(len(rates)):
-            opt._table().check_group_lr(i, rates[i])
+            bases = opt._table().bases.copy()
+        var rates = _evaluate(lr_lambda, bases, 0)
         self._callbacks = lr_lambda^
         self._shared = False
         self.last_epoch = 0
-        self._schedule = _Schedule(opt)
-        self._schedule.apply(opt, _Progress(0, 1, rates^))
+        self._schedule = _Schedule(opt, rates, [], bases)
 
     def get_last_lr(self) -> List[Float64]:
         """Read the last emitted rates without invoking user code.
@@ -137,14 +134,28 @@ struct LambdaLR(Movable):
         if step < 0 or not len(opt._table().bases):
             raise Error("invalid training step or missing scheduler bases")
         return SchedulerState(
-            1, SchedulerState.LAMBDA, step, opt._table().kind,
-            opt._table().sizes.copy(), opt._table().bases.copy(), opt._rates(),
-            self.get_last_lr(), self.last_epoch, self._schedule.progress.calls,
-            True, [Int(self._shared)], [], [],
+            1,
+            SchedulerState.LAMBDA,
+            step,
+            opt._table().kind,
+            opt._table().sizes.copy(),
+            opt._table().bases.copy(),
+            opt._rates(),
+            self.get_last_lr(),
+            self.last_epoch,
+            self._schedule.progress.calls,
+            True,
+            [Int(self._shared)],
+            [],
+            [],
         )
 
     def load_state_dict(
-        mut self, mut opt: Some[_Schedulable], state: SchedulerState, *, step: Int
+        mut self,
+        mut opt: Some[_Schedulable],
+        state: SchedulerState,
+        *,
+        step: Int,
     ) raises:
         """Restore after recreating callbacks and loading the paired optimizer.
 
@@ -159,8 +170,11 @@ struct LambdaLR(Movable):
         self._schedule.check(opt)
         state._check(opt, step, SchedulerState.LAMBDA)
         if (
-            not state.initialized or len(state.children) or len(state.floats)
-            or state.last_epoch < 0 or state.calls <= 0
+            not state.initialized
+            or len(state.children)
+            or len(state.floats)
+            or state.last_epoch < 0
+            or state.calls <= 0
             or state.calls != state.last_epoch + 1
             or state.integers != [Int(self._shared)]
         ):

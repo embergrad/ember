@@ -27,6 +27,10 @@ def _bad(t: Int) raises -> Float64:
     return 1
 
 
+def _negative(t: Int) raises -> Float64:
+    return -1 if t else 1
+
+
 def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     var p = _parameter(device)
     var q = _parameter(device)
@@ -58,8 +62,12 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
             opt.step()
         x -= Float32(Float64(py=rates[0]))
         y -= Float32(Float64(py=rates[1]))
-        results.assert_close(Float64(p.value.cpu().load(0)), Float64(x), "first", rtol=0, atol=0)
-        results.assert_close(Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0)
+        results.assert_close(
+            Float64(p.value.cpu().load(0)), Float64(x), "first", rtol=0, atol=0
+        )
+        results.assert_close(
+            Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0
+        )
         opt.lr = 0.7
         s.step(opt)
         _ = reference.optimizer.step()
@@ -77,6 +85,11 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         failing.step(opt)
     assert_equal(failing.last_epoch, 0)
     assert_true(opt._rates() == failing.get_last_lr())
+    var invalid = LambdaLR(opt, [_first, _negative])
+    with assert_raises():
+        invalid.step(opt)
+    assert_equal(invalid.last_epoch, 0)
+    assert_true(opt._rates() == invalid.get_last_lr())
     var shared = LambdaLR(opt, _first)
     if replay:
         opt._groups._fail_after = 1

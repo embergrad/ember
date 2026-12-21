@@ -5,6 +5,12 @@ compare b7e6fbd PORT with two 1.2 launchers, then PORT PORT with 1.2 and
 1.3. Repeat each comparison with --preset kernels for GEMM and convolution.
 Without --mojo all revisions use the active compiler on PATH.
 
+For the stable comparison give ALPHA STABLE with the same stock 1.3 launcher
+twice. Then give STABLE alone with one stock 1.3 launcher and --preset sparse
+or --preset scheduler. These compare manual group writes with StepLR every
+16 updates or every update, respectively, repeating the manual arm. Use six
+trials or a multiple thereof for a balanced every-update budget decision.
+
 Trial zero verifies outputs before rotating warmed builds, eager then graph.
 Each traced Spark run records device time. Its untraced control provides wall
 time. See docs/performance/optimizer-pairs.md.
@@ -16,6 +22,7 @@ import json
 import math
 import os
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,6 +44,18 @@ KERNELS = {
 # per repetition, repetitions per case, and whether a third build repeats the
 # baseline as a same-build control.
 PRESETS = {
+    **{
+        name: dict(
+            warmup=1024,
+            updates=512,
+            rounds=17,
+            repeat=True,
+            cases=FP32,
+            source="bench_scheduler.mojo",
+            interval=interval,
+        )
+        for name, interval in (("scheduler", 1), ("sparse", 16))
+    },
     "kernels": dict(
         warmup=100,
         updates=100,
@@ -84,6 +103,7 @@ PRESETS = {
 TRACE_PLAN = (64, 64, 1)  # warm-up, updates, repetitions of the traced build
 MODES = ("eager", "graph")
 LR = 2.0**-8
+GAMMA = 1 - 2.0**-12
 TELEMETRY_S = 0.1
 PRECISION = {
     "sgd": "fp32",
@@ -169,17 +189,38 @@ def build(driver, env, tree, spark, source):
     return timing, trace
 
 
-def command(binary, plan, mode, cases):
+def command(binary, plan, mode, cases, schedule=None):
     args = [str(binary), *map(str, plan), mode]
     for name, n in cases:
         args += [name, str(n)]
+    if schedule:
+        args += [schedule["strategy"], str(schedule["interval"])]
     return args
 
 
-def checks(lines, cases, verified, plan, mode):
+def check_rates(lines, cases, steps, interval):
+    # timing.log and trace.log preserve the pre-update Float64 bits for
+    # every step, including warm-up. Reconstruct independently of both arms.
+    rate = LR
+    expected = []
+    for step in range(1, steps + 1):
+        expected.append(struct.unpack("=Q", struct.pack("=d", rate))[0])
+        if step % interval == 0:
+            rate *= GAMMA
+    rows = [line.split() for _, line in lines if line.startswith("rates ")]
+    if len(rows) != len(cases):
+        raise RuntimeError("missing used rates")
+    for i, row in enumerate(rows):
+        if int(row[1]) != i or list(map(int, row[2:])) != expected:
+            raise RuntimeError(f"case {i} used incorrect rates")
+
+
+def checks(lines, cases, verified, plan, mode, schedule=None):
     """Compare bits at equal step counts, independent of float formatting."""
     states = [line.split() for _, line in lines if line.startswith("verified ")]
     steps = plan[0] + plan[1] * max(1, plan[2])
+    if schedule:
+        check_rates(lines, cases, steps, schedule["interval"])
     if len(states) != len(cases):
         raise RuntimeError(f"expected {len(cases)} checks, got {len(states)}")
     for i, (_, n) in enumerate(cases):
@@ -201,7 +242,9 @@ def record_timing(run, outcome, cases, plan, ctx, verified):
     """Log every timed repetition, then the parameter check of each case."""
     if outcome.status != "completed":
         return
-    states = checks(outcome.lines, cases, verified, plan, ctx["mode"])
+    states = checks(
+        outcome.lines, cases, verified, plan, ctx["mode"], ctx.get("schedule")
+    )
     warmup, updates, rounds = plan
     for index, (optimizer, n) in enumerate(cases):
         rows = [
@@ -250,19 +293,55 @@ def _check_point(run, lines, index, optimizer, n, words, ctx):
     )
 
 
+def split_writes(blocks, optimizer, schedule, warmup, updates):
+    interval = schedule["interval"]
+    changes = (warmup + updates) // interval - warmup // interval
+    expected = changes * (2 if optimizer == "adam" else 1)
+    # Manual setters may share the native scheduler range or be unlabelled.
+    ids = (17,) if schedule["strategy"] == "step" else (0, 17)
+    writes = [k for k in blocks if k["external_id"] in ids]
+    # Stock 1.3 on CUDA lowers scalar fills to async memsets, not kernels.
+    # Spark's kernel stream cannot count or time memsets. Audit their counts
+    # separately with Nsight Systems, never infer them from the step count.
+    if len(writes) not in (0, expected) or any(
+        k["graph_id"] or k["graph_node_id"] for k in writes
+    ):
+        raise RuntimeError(
+            f"expected zero or {expected} kernel writes outside replay, got {len(writes)}"
+        )
+    return [k for k in blocks if k["external_id"] not in ids], writes
+
+
 def record_trace(run, outcome, cases, ctx, verified):
     """Log the summed kernel time per update of each case's traced window."""
-    states = checks(outcome.lines, cases, verified, TRACE_PLAN, ctx["mode"])
+    schedule = ctx.get("schedule")
+    states = checks(outcome.lines, cases, verified, TRACE_PLAN, ctx["mode"], schedule)
     kernels = [
         json.loads(line) for line in run.path("trace.jsonl").read_text().splitlines()
     ]
     summary = kernels.pop()
     if summary["kernels"] != len(kernels) or summary["failed"] or summary["dropped"]:
         raise RuntimeError(f"incomplete Spark trace {summary}")
+    if schedule:
+        copies = [
+            json.loads(line)
+            for line in run.path("memcpy.jsonl").read_text().splitlines()
+        ]
+        totals = copies.pop()
+        if (
+            totals["copies"] != len(copies)
+            or totals["failed"]
+            or totals["dropped"]
+            or totals["step_copies"]
+        ):
+            raise RuntimeError(f"unexpected scheduler copy trace {totals}")
     warmup, updates, _ = TRACE_PLAN
     mode = MODES.index(ctx["mode"])
     for index, (optimizer, n) in enumerate(cases):
         blocks = [k for k in kernels if k["step_id"] == 2 * index + mode + 1]
+        writes = []
+        if schedule:
+            blocks, writes = split_writes(blocks, optimizer, schedule, warmup, updates)
         if not blocks or len(blocks) % updates:
             raise RuntimeError(
                 f"case {index} has {len(blocks)} kernels for {updates} updates"
@@ -286,8 +365,16 @@ def record_trace(run, outcome, cases, ctx, verified):
             step=warmup + updates,
             repetition=1,
             iterations=updates,
-            device_sum_ns=sum(k["duration_ns"] for k in blocks),
-            kernels=len(blocks),
+            device_sum_ns=sum(k["duration_ns"] for k in blocks + writes),
+            kernels=len(blocks) + len(writes),
+            **(
+                dict(
+                    write_kernels=len(writes),
+                    write_ns=sum(k["duration_ns"] for k in writes),
+                )
+                if schedule
+                else {}
+            ),
         )
         _check_point(run, outcome.lines, index, optimizer, n, states[index], ctx)
         run.progress = {"step": int(states[index][3]), "cases_completed": index + 1}
@@ -319,6 +406,7 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
     )
     config = dict(
         shared["config"],
+        **({"schedule": ctx["schedule"]} if "schedule" in ctx else {}),
         arm=ctx["arm"],
         pair=ctx["trial"],
         position=ctx["position"],
@@ -348,7 +436,10 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
         with tempfile.TemporaryDirectory() as staging:
             gpu = Path(staging) / "gpu.jsonl"
             with telemetry(gpu, shared["spark"], TELEMETRY_S):
-                timing = execute(command(arm["timing"], plan, mode, cases), arm["env"])
+                timing = execute(
+                    command(arm["timing"], plan, mode, cases, ctx.get("schedule")),
+                    arm["env"],
+                )
             control = import_control(
                 root,
                 group,
@@ -377,8 +468,13 @@ def measure(root, group, arm, ctx, shared, verified, dashboard):
             )
         else:
             env = dict(arm["env"], SPARK_TRACE=str(target.path("trace.jsonl")))
+            if "schedule" in ctx:
+                env["SPARK_MEMCPY"] = "1"
             with telemetry(target.path("gpu.jsonl"), shared["spark"], TELEMETRY_S):
-                traced = execute(command(arm["trace"], trace_plan, mode, cases), env)
+                traced = execute(
+                    command(arm["trace"], trace_plan, mode, cases, ctx.get("schedule")),
+                    env,
+                )
             target.path("trace.log").write_bytes(traced.stdout)
             if traced.status == "completed":
                 record_trace(target, traced, cases, ctx, verified)
@@ -417,9 +513,46 @@ def load_group(group_dir):
     return targets, controls
 
 
+def scheduler_budget(table, config):
+    """Gate each workload on paired untraced time, never kernel time."""
+    trials = config["trials"]
+    pairs = set(range(1, trials + 1))
+    result = 0
+    for case, mode in itertools.product(config["cases"], MODES):
+        key = (case["case"], mode)
+        arms = table.get(key, {})
+        label = f"{key[0]} {mode}"
+        if trials % 6 or any(
+            set(arms.get(a, {})) != pairs for a in ("baseline", "candidate", "repeat")
+        ):
+            print(f"{label}: rerun, incomplete rotation")
+            result = 2
+            continue
+        base = arms["baseline"]
+        # Opposite-signed repeat deviations must not cancel each other.
+        noise = statistics.median(
+            abs(arms["repeat"][p][0] / base[p][0] - 1) for p in pairs
+        )
+        ratio = statistics.median(arms["candidate"][p][0] / base[p][0] for p in pairs)
+        if noise >= 0.05:
+            verdict = "rerun, repeat noise masks 5% budget"
+            result = 2
+        elif ratio > 1.05:
+            verdict = "over 5% budget"
+            result = max(result, 1)
+        else:
+            verdict = "within 5% budget"
+        print(
+            f"{label}: {verdict} (paired wall {ratio - 1:+.2%}, repeat noise {noise:.2%})"
+        )
+    return result
+
+
 def summarize(group_dir):
     """Per case and mode: medians per build and paired ratios to the baseline."""
     targets, controls = load_group(group_dir)
+    if not targets:
+        raise RuntimeError("no completed trials")
     table = {}  # (case, mode) -> arm -> pair -> (wall µs per update, device µs per update)
     for run_id, events in targets.items():
         head = events[0]
@@ -465,6 +598,9 @@ def summarize(group_dir):
                 line += f"  {100 * (statistics.median(d) - 1):+6.1f}%"
             print(line)
             label = " " * 31
+    config = next(iter(targets.values()))[0]["config"]
+    if config["preset"] == "scheduler":
+        return scheduler_budget(table, config)
 
 
 def check_pair(baseline, candidate):
@@ -473,9 +609,9 @@ def check_pair(baseline, candidate):
     a, b = baseline["revision"], candidate["revision"]
     if a["state"]["dirty"] or b["state"]["dirty"]:
         raise ValueError("Use frozen revisions for stock comparisons")
-    if old["version"] != "1.2.0":
-        raise ValueError("Use stock Mojo 1.2.0 as the baseline")
     if a["state"]["commit"] == b["state"]["commit"]:
+        if old["version"] != "1.2.0":
+            raise ValueError("Use stock Mojo 1.2.0 as the baseline")
         if a["ember_source_sha256"] != b["ember_source_sha256"]:
             raise ValueError("Same commit but different Ember sources")
         if new["version"] != "1.3.0" or old["binary_sha256"] == new["binary_sha256"]:
@@ -485,7 +621,9 @@ def check_pair(baseline, candidate):
     elif (
         old["binary_sha256"] != new["binary_sha256"] or new["version"] != old["version"]
     ):
-        raise ValueError("Changing revisions requires the same 1.2 driver")
+        raise ValueError(
+            "Changing revisions requires the same 1.2 driver or the same 1.3 driver"
+        )
 
 
 def main():
@@ -530,7 +668,12 @@ def main():
     group_dir = args.runs / args.group
     if args.summary:
         return summarize(group_dir)
-    if len(args.sources) < 2:
+    preset = PRESETS[args.preset]
+    interval = preset.get("interval")
+    if interval:
+        if len(args.sources) != 1 or not args.mojo:
+            parser.error("Give one stable revision and its stock 1.3 --mojo launcher")
+    elif len(args.sources) < 2:
         parser.error("Give a baseline and at least one candidate")
     if group_dir.exists():
         parser.error(f"{group_dir} exists; use a fresh group")
@@ -547,7 +690,6 @@ def main():
         if not launcher:
             parser.error("mojo is not on PATH; run through uv run")
         launchers = [launcher] * len(args.sources)
-    preset = PRESETS[args.preset]
     bench = preset.get("source", "bench.mojo")
     args.spark = args.spark.resolve()
     spark_repo = {spark_run.repo_name(args.spark): spark_run.repo_state(args.spark)}
@@ -567,6 +709,8 @@ def main():
             launcher, stock=bool(args.mojo), cache_dir=cache / args.group / name
         )
         revision = checkout(source, tree)
+        if interval and (compiler["version"] != "1.3.0" or revision["state"]["dirty"]):
+            raise ValueError("Use a frozen scheduler revision with stock Mojo 1.3.0")
         arms[name] = dict(
             role="baseline" if name == "baseline" else "candidate",
             revision=revision,
@@ -589,6 +733,9 @@ def main():
             trace_sha256=sha256(trace),
         )
         print(name, arm["revision"]["state"]["commit"], compiler, flush=True)
+    if interval:
+        names.append("candidate")
+        arms["candidate"] = dict(arms["baseline"], role="candidate")
     if preset["repeat"] or args.mojo:
         arms["repeat"] = arms["baseline"]
     hardware = spark_run.hardware(args.cuda_home)
@@ -605,6 +752,7 @@ def main():
         config=dict(
             workload="tensor-core" if args.preset == "kernels" else "optimizer-step",
             preset=args.preset,
+            trials=args.trials,
             cases=[
                 dict(
                     case=case_name(o, n),
@@ -652,6 +800,12 @@ def main():
         for position, name in enumerate(order):
             for mode in MODES:
                 ctx = dict(arm=name, trial=trial, position=position, mode=mode)
+                if interval:
+                    ctx["schedule"] = dict(
+                        strategy="step" if name == "candidate" else "manual",
+                        interval=interval,
+                        gamma=GAMMA,
+                    )
                 measure(
                     args.runs,
                     args.group,
@@ -661,7 +815,7 @@ def main():
                     verified,
                     args.dashboard,
                 )
-    summarize(group_dir)
+    return summarize(group_dir)
 
 
 if __name__ == "__main__":

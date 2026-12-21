@@ -127,6 +127,22 @@ def test_decay(tmp_path, device, replay, cls, kwargs, kind):
         _resume(tmp_path, cls, kwargs, device, replay, [None] * count, kind)
 
 
+def test_milestone_order_round_trip_preserves_multiplicity():
+    _, opt, _ = _build(SGD)
+    original = MultiStepLR(opt, [6, 3, 3], gamma=0.5)
+    original.step()
+    original.step()
+    state = original.state_dict(step=2)
+    np.testing.assert_array_equal(state["milestones"], [3, 3, 6])
+    with pytest.raises(ValueError, match="milestones"):
+        MultiStepLR(opt, [3, 6, 6], gamma=0.5).load_state_dict(state, step=2)
+    resumed = MultiStepLR(opt, [3, 3, 6], gamma=0.5)
+    resumed.load_state_dict(state, step=2)
+    resumed.step()
+    assert resumed.last_epoch == 3
+    assert opt._opt.rates() == [0.025, 0.0625]
+
+
 def test_decay_validation_and_empty_milestones():
     _, opt, _ = _build(SGD)
     for bad in (-1, math.inf, math.nan, True):

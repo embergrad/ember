@@ -145,8 +145,28 @@ def _decay(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     assert_true(fresh._rates() == state.current)
 
 
+def _milestone_order() raises:
+    var p = _parameter(Device.cpu())
+    var q = _parameter(Device.cpu())
+    var opt = _optimizer(p, q)
+    var original = MultiStepLR(opt, [6, 3, 3], 0.5)
+    original.step(opt)
+    original.step(opt)
+    var state = original.state_dict(opt, step=2)
+    assert_true(state.integers == [3, 3, 6])
+    var wrong = MultiStepLR(opt, [3, 6, 6], 0.5)
+    with assert_raises():
+        wrong.load_state_dict(opt, state, step=2)
+    var resumed = MultiStepLR(opt, [3, 3, 6], 0.5)
+    resumed.load_state_dict(opt, state, step=2)
+    resumed.step(opt)
+    assert_equal(resumed.last_epoch, 3)
+    assert_equal(opt.group_lr_exact(1), Float64(0.0625))
+
+
 def lr_decay_test() raises:
     var results = TensorTestResults()
+    _milestone_order()
     _decay(Device.cpu(), False, results)
     if gpu_count():
         _decay(Device.gpu(), False, results)

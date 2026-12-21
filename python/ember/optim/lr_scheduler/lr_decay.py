@@ -67,7 +67,7 @@ class MultiStepLR(_Chain):
     """Scale current rates by ``gamma ** count`` at each milestone.
 
     Milestones at zero affect the first update. Repetitions at the same
-    epoch count separately, even when the iterable is unsorted.
+    epoch count separately. Snapshots store them in sorted order.
 
     :param optimizer: Ember optimizer with fixed groups.
     :param milestones: Nonnegative epochs at which to decay.
@@ -78,16 +78,15 @@ class MultiStepLR(_Chain):
     _kind = _Kind.MULTI_STEP
 
     def __init__(self, optimizer, milestones: Iterable[int], gamma: float = 0.1):
-        self.milestones = tuple(_integer("milestone", m, 0) for m in milestones)
-        self._sorted = sorted(self.milestones)
+        self.milestones = tuple(sorted(_integer("milestone", m, 0) for m in milestones))
         self.gamma = _nonnegative("gamma", gamma)
         bases, current = _initial(optimizer)
         super().__init__(optimizer, self._rates(0, bases, current, explicit=False))
 
     def _rates(self, epoch, bases, current, *, explicit):
-        count = bisect_right(self._sorted, epoch)
+        count = bisect_right(self.milestones, epoch)
         if not explicit:
-            count -= bisect_right(self._sorted, epoch - 1)
+            count -= bisect_right(self.milestones, epoch - 1)
             if count == 0:
                 return tuple(current)
         factor = self.gamma**count

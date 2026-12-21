@@ -192,7 +192,7 @@ struct MultiStepLR(_Chain):
 
         Args:
             opt: Optimizer with fixed groups.
-            milestones: Nonnegative epochs, including repetitions.
+            milestones: Nonnegative epochs, saved in sorted order with repetitions.
             gamma: Finite nonnegative multiplier.
 
         Raises:
@@ -206,6 +206,7 @@ struct MultiStepLR(_Chain):
         if not (gamma >= 0) or isinf(gamma):
             raise Error("invalid multiplier")
         self._milestones = milestones.copy()
+        sort(self._milestones)
         self._gamma = gamma
         var current = opt._rates()
         var rates = _scale(current, _power(gamma, zeros))
@@ -233,7 +234,9 @@ struct MultiStepLR(_Chain):
     ) raises -> List[Float64]:
         var count = 0
         for milestone in self._milestones:
-            if milestone == epoch or (explicit and milestone < epoch):
+            if milestone > epoch:
+                break
+            if explicit or milestone == epoch:
                 count += 1
         if explicit:
             return _scale(bases, _power(self._gamma, count))

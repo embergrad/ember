@@ -102,6 +102,8 @@ def _cycles(
     _restarts(
         device, replay, 1, 10, [-1, 1.5, -1, 11, 110.5, 111, -1, -1], results
     )
+    _restarts(device, replay, 1, 10, [-1, 111.00000000000001, -1], results)
+    _restarts(device, replay, 1, 2, [-1, 2.9999999999999996, -1], results)
     _restarts(
         device, replay, 3, 1, [-1, 2.75, -1, 6, 7.125, -1, 0.5, -1], results
     )

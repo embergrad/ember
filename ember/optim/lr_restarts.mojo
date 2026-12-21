@@ -244,12 +244,22 @@ struct CosineAnnealingWarmRestarts(Movable):
         if self._T_mult > 1:
             while expected < length:
                 expected = _grow(expected, self._T_mult)
-        if (
-            length != expected
-            or not (position >= 0 and position <= Float64(length))
-            or (self._T_mult == 1 and position == Float64(length))
-        ):
+        if length != expected:
             raise Error("invalid restart phase")
+        if not (position >= 0 and position < Float64(length)):
+            # A rounded log can select either cycle near the boundary.
+            # Require an exact jump to reproduce an outlying position.
+            if self._T_mult == 1:
+                raise Error("invalid restart phase")
+            var start = (length - self._T_0) // (self._T_mult - 1)
+            var jump = Float64(start) + position
+            var phase = _jump(jump, self._T_0, self._T_mult)
+            if (
+                Int(jump) != state.last_epoch
+                or phase[0] != length
+                or phase[1] != position
+            ):
+                raise Error("invalid restart phase")
         var progress = _Progress(
             state.last_epoch,
             state.calls,

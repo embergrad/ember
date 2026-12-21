@@ -16,6 +16,8 @@ from test_lr_scheduler import _build
     "first,mult,ticks",
     [
         (1, 10, [None, 1.5, None, 11, 110.5, 111, None, None]),
+        (1, 10, [None, math.nextafter(111, math.inf), None]),
+        (1, 2, [None, math.nextafter(3, 0), None]),
         (3, 1, [None, 2.75, None, 6, 7.125, None, 0.5, None]),
         (3, 2, [None, 2.5, None, 8.5, None, 9, 1.25, None]),
     ],
@@ -24,6 +26,8 @@ def test_restarts(tmp_path, device, replay, first, mult, ticks):
     kwargs = dict(T_0=first, T_mult=mult, eta_min=0.0123)
     _live(CosineAnnealingWarmRestarts, kwargs, device, replay, ticks)
     for count in (2, 3, 5, 6):
+        if count > len(ticks):
+            break
         _resume(
             tmp_path,
             CosineAnnealingWarmRestarts,

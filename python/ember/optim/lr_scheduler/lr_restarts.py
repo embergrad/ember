@@ -106,15 +106,19 @@ class CosineAnnealingWarmRestarts(_Schedule):
         if self.T_mult > 1:
             while expected < length:
                 expected *= self.T_mult
-        # A rounded-down log can leave the position exactly at the endpoint.
-        if (
-            epoch < 0
-            or calls <= 0
-            or expected != length
-            or not 0 <= position <= length
-            or (self.T_mult == 1 and position == length)
-        ):
+        if epoch < 0 or calls <= 0 or expected != length or not math.isfinite(position):
             raise ValueError("invalid restart progress")
+        if not 0 <= position < length:
+            # Near a boundary the log ratio may round into either cycle.
+            # Accept an outlying phase only if that exact jump produced it.
+            if self.T_mult == 1:
+                raise ValueError("invalid restart phase")
+            jump = (length - self.T_0) // (self.T_mult - 1) + position
+            if (
+                math.floor(jump) != epoch
+                or _jump(jump, self.T_0, self.T_mult) != (length, position)
+            ):
+                raise ValueError("invalid restart phase")
         return _Progress(
             epoch, calls, tuple(data["last"].tolist()), (length,), (position,)
         )

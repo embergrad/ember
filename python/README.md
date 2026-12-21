@@ -207,11 +207,15 @@ either the generated Mojo functions or one generic implementation that infers
 the number of inputs and outputs. The default installation uses
 `mojo==1.3.0` and `max==26.8.0` with the generated functions, and needs no SDK.
 
-No SDK supports generic maps with Mojo 1.3.0 yet. The `1.2.0+ember.5` SDK
-belongs to Ember 0.5.3 and Mojo 1.2.0. Do not activate it with this release:
-Ember no longer selects generic maps for it, and Mojo 1.2.0 is unsupported. `ember-build include` prints the selected Mojo
-source directory without compiling the Python extension. Setting
-`EMBER_MAP_BACKEND=generic` fails until a supported SDK is released.
+The optional [`1.3.0+ember.1` SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.3.0%2Bember.1)
+supplies the generic implementation. Install it into its own Python 3.12
+virtual environment with the hash-pinned requirements file from that
+release, then run commands through `ember-sdk exec`. Installing the SDK alone
+changes nothing, and every other compiler, including the Mojo 1.2.0 SDK
+`1.2.0+ember.5`, uses the generated functions. `ember-build include` prints
+the selected Mojo source directory without compiling the Python extension.
+`EMBER_MAP_BACKEND=generated` keeps the generated functions under the SDK, and
+`EMBER_MAP_BACKEND=generic` fails unless the `1.3.0+ember.1` SDK is active.
 
 Start a new process to change the selection. SDK runs build a separate copy
 of the native extension under `${XDG_CACHE_HOME:-$HOME/.cache}/ember-mojo/sdk`.

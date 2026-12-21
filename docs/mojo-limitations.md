@@ -331,20 +331,32 @@ heterogeneous SIMD types and an ambiguous count expression. The matcher
 uses the concrete list length for a direct outer count parameter, then
 checks each generated type. A variadic adapter forwarded 12 inputs and
 returned four correct outputs in every lane at widths 1, 4 and 8.
-Ember retains its overloads for official Mojo 1.2.0.
+Ember retains its overloads for official Mojo.
 
 ### Select a map implementation
 
-The [1.2.0+ember.5 SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.5)
-includes both callback fixes. The default `ember-build` and Python paths
-use generated overloads on official Mojo 1.2.0. Activating the .5 SDK
-for a command selects the generic implementation. The dev2 snapshot is
-also recognized. Installing the SDK alone leaves the default unchanged.
-These steps apply to Ember 0.5.3. From 0.5.4-alpha.1, Ember requires Mojo
-1.3.0, selects generated overloads with every SDK and rejects
-`EMBER_MAP_BACKEND=generic` until an SDK for 1.3.0 is supported.
-Before creating a new generic source tree, Ember checks the active
-driver version and runs the two-count inference example above.
+The [1.3.0+ember.1 SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.3.0%2Bember.1)
+includes both callback fixes for Mojo 1.3.0. The default `ember-build` and
+Python paths use generated overloads on official Mojo 1.3.0. Activating the
+SDK for a command selects the generic implementation. Installing the SDK
+alone leaves the default unchanged. Ember selects generic maps only with
+exactly `1.3.0+ember.1`. Every other driver, including the Mojo 1.2.0 SDK
+`1.2.0+ember.5` that served Ember 0.5.3, uses generated overloads, and
+`EMBER_MAP_BACKEND=generic` then fails. Before creating a new generic
+source tree, Ember checks the active driver version and runs the
+two-count inference example above.
+
+Install the SDK into a dedicated Python 3.12 environment from the
+release's hash-pinned requirements file:
+
+```bash
+B=https://github.com/nico-byte/modular/releases/download/mojo/v1.3.0%2Bember.1
+curl -fsSLO "$B/requirements-linux-x86_64-py312.txt"
+uv venv --python 3.12 sdk
+uv pip install --python sdk/bin/python --link-mode copy --no-build \
+  --require-hashes -r requirements-linux-x86_64-py312.txt
+sdk/bin/ember-sdk exec mojo --version  # Mojo 1.3.0+ember.1 (10bc34d0)
+```
 
 With an Ember wheel containing `ember-build`, run these commands from a
 directory without a neighboring `ember/` package. Mojo can resolve that
@@ -373,7 +385,7 @@ It refuses existing paths and paths in this checkout. Run Python tests
 against the installed wheel with no source overrides.
 
 ```bash
-# Start with official Mojo 1.2.0 to check stock calls and refusal to stage.
+# Start with official Mojo 1.3.0 to check stock calls and refusal to stage.
 python test/check_map.py
 
 repo=$PWD

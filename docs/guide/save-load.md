@@ -149,6 +149,60 @@ restoring. See the [toolchain dependency](../mojo-limitations.md#random-state).
 Legacy positional model archives with duplicate entries for a tied
 parameter still load when all copies agree byte for byte.
 
+## Resume a schedule
+
+Save the [scheduler](training.md#learning-rate-schedulers) **separately**
+after the update and any scheduler call due at that point. Pass the same
+completed update count to both saves. For example, after two epochs of
+25 updates each, `step` is 50 even if `schedule.last_epoch` is only 2.
+
+```python
+from ember.optim.lr_scheduler import StepLR
+
+model = build()
+opt = ember.optim.SGD(model.parameters(), lr=0.1)
+schedule = StepLR(opt, step_size=3, gamma=0.5)
+
+# ... two epochs, calling schedule.step() after each epoch ...
+completed = 50
+ember.checkpoint.save("run7-50.npz", model, opt, step=completed)
+np.savez("run7-50-lr.npz", **schedule.state_dict(step=completed))
+```
+
+Use unique names for each run and step. If you keep a manifest pointing
+to the latest pair, publish it only after both writes succeed. A step
+check catches a mismatched step even when rates agree, but cannot tell
+two identical configurations from different runs apart.
+
+Rebuild the same groups and scheduler **before loading**. Constructors
+such as `OneCycleLR` set rates and momentum. Loading the optimizer second
+replaces those initial settings with the ones used at the save point.
+
+```python
+model = build()
+opt = ember.optim.SGD(model.parameters(), lr=0.1)
+schedule = StepLR(opt, step_size=3, gamma=0.5)
+completed = ember.checkpoint.load("run7-50.npz", model, opt)
+with np.load("run7-50-lr.npz", allow_pickle=False) as state:
+    schedule.load_state_dict(state, step=completed)
+```
+
+Resume **without another scheduler call**. Here update 51 still uses 0.1.
+The call after epoch 3 halves the rate for update 76. Recapture graphs
+that recorded the optimizer step before replaying them.
+
+Scheduler state v1 contains numeric arrays for configuration, base,
+current and last rates, progress and history, including the children of
+`SequentialLR`. Rebuild `LambdaLR` functions and restore their external
+state yourself. Loading checks the step, optimizer kind, ordered group
+sizes, rates and schedule configuration. If it fails, reload a matching
+pair before continuing. The optimizer has already been restored.
+
+To **start a new schedule** instead, load the optimizer first and then
+construct the scheduler. Optimizer state v3 keeps the current rates but
+no scheduler progress or PyTorch `initial_lr`. The restored rates become
+the new bases unless the schedule supplies its own, as `OneCycleLR` does.
+
 ## Optimizer state format
 
 `opt.state_dict()` and the `optimizer.` entries of a checkpoint use format
@@ -243,6 +297,25 @@ saved.restore(model.named_parameters(), buffers.named_buffers())
 optimizer.load_state_dict(optimizer_state)
 set_rng_state(rng)
 ```
+
+With a scheduler, take a `SchedulerState` alongside the optimizer snapshot.
+Keep the completed update count with the pair. As in the
+[Python example](#resume-a-schedule), construct the matching scheduler
+before restoring and pass the original optimizer to both scheduler calls:
+
+```mojo
+var completed = 50
+var optimizer_state = optimizer.state_dict()
+var schedule_state = schedule.state_dict(optimizer, step=completed)
+
+# After restoring the model, before the next update or capture:
+optimizer.load_state_dict(optimizer_state)
+schedule.load_state_dict(optimizer, schedule_state, step=completed)
+```
+
+For native SGD and RMSprop, the optimizer snapshot alone can retain only
+the precision of its stored rates. The paired scheduler snapshot restores
+the Float64 rates used for scheduling.
 
 An `OptimizerState` holds the same entries as the
 [format](#optimizer-state-format). Read `state.kind` against

@@ -3,12 +3,12 @@ and the group settings they hold."""
 
 from std.collections import Set
 from std.math import isinf, isnan
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
 
 from ember.kernels.cpu.optim import _mul_rn
 from ember.nn.param import ParamRef
 from ember.tensor import Device, Tensor
-from ember.tensor._gpu import is_recording
+from ember.tensor._gpu import _OptimizerGuard, _record_optimizer, is_recording
 
 comptime _LR = 0
 """The column of the learning rate, first in every settings row."""
@@ -1132,6 +1132,7 @@ struct _Groups[dtype: DType](Movable):
     var slot_buffers: List[Tensor[DType.int32]]
     var device_slots: Bool
     var started: Bool
+    var guard: ArcPointer[_OptimizerGuard]
 
     def __init__(
         out self,
@@ -1172,6 +1173,7 @@ struct _Groups[dtype: DType](Movable):
         self.slot_buffers = List[Tensor[DType.int32]]()
         self.device_slots = device_slots
         self.started = False
+        self.guard = ArcPointer(_OptimizerGuard(0, 0))
         var remaining = len(params)
         for i in range(groups):
             if sizes[i] <= 0 or sizes[i] > remaining:
@@ -1223,6 +1225,15 @@ struct _Groups[dtype: DType](Movable):
                 for j in range(len(params)):
                     slots.store(j, Int32(self.slots[j]))
                 self.slot_buffers.append(slots.to(p.device()))
+
+    def replace(mut self, var table: Self):
+        table.guard = self.guard
+        self = table^
+        self.guard[].replaced()
+
+    def begin_step(mut self) raises:
+        _record_optimizer(self.guard)
+        self.started = True
 
     @always_inline
     def slot(self, i: Int) -> Int:

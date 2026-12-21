@@ -18,6 +18,7 @@ collects that memory (`keep_for_graph`) and the graph shares its
 ownership (`take_kept`).
 """
 
+from std.atomic import Atomic
 from std.ffi import _Global
 from std.memory import ArcPointer
 from std.sys import has_accelerator
@@ -52,6 +53,34 @@ comptime GpuMemory = ArcPointer[_GpuMemory]
 """Shared ownership of the GPU memory of one tensor allocation."""
 
 
+@fieldwise_init
+struct _OptimizerGuard(Movable):
+    """Shared by the optimizer and every recording of its step. Like a
+    tensor version, these counters outlive the original owner."""
+
+    var _generation: Int64
+    var _incomplete: Int64
+
+    def generation(self) -> Int64:
+        return Atomic[Int64].load(Pointer(to=self._generation))
+
+    def check(self) raises:
+        if Atomic[Int64].load(Pointer(to=self._incomplete)):
+            raise Error("incomplete optimizer update: recover or restore and recapture")
+
+    def mark(self, incomplete: Bool):
+        var ptr = Pointer(to=self._incomplete).unsafe_mut_cast[True]()
+        Atomic[Int64].store(ptr, Int64(incomplete))
+
+    def replaced(self):
+        var ptr = Pointer(to=self._generation).unsafe_mut_cast[True]()
+        _ = Atomic[Int64].fetch_add(ptr, 1)
+        self.mark(False)
+
+
+comptime _RecordedOptimizer = Tuple[ArcPointer[_OptimizerGuard], Int64]
+
+
 struct _Contexts(Movable):
     var contexts: List[Optional[DeviceContext[]]]
     var transfers: List[Optional[DeviceContext[]]]
@@ -63,6 +92,7 @@ struct _Contexts(Movable):
     """How many recordings have started. During a recording, its number."""
     var kept: List[GpuMemory]
     """The memory from before the current recording that its step uses."""
+    var optimizers: List[_RecordedOptimizer]
 
     def __init__(out self):
         self.contexts = List[Optional[DeviceContext[]]]()
@@ -71,6 +101,7 @@ struct _Contexts(Movable):
         self.recording_gpu = -1
         self.recordings = 0
         self.kept = List[GpuMemory]()
+        self.optimizers = List[_RecordedOptimizer]()
 
 
 def _new_contexts() -> _Contexts:
@@ -189,6 +220,20 @@ def keep_for_graph(memory: GpuMemory):
         pass
 
 
+def _record_optimizer(guard: ArcPointer[_OptimizerGuard]) raises:
+    guard[].check()
+    if is_recording():
+        var state = _CONTEXTS.get_or_create_ptr()
+        state[].optimizers.append((guard, guard[].generation()))
+
+
+def _take_optimizers() raises -> List[_RecordedOptimizer]:
+    var state = _CONTEXTS.get_or_create_ptr()
+    var optimizers = List[_RecordedOptimizer]()
+    swap(optimizers, state[].optimizers)
+    return optimizers^
+
+
 def take_kept() raises -> List[GpuMemory]:
     """The memory collected by `keep_for_graph` since the recording began.
     Internal: `capture` gives it to the graph.
@@ -214,6 +259,7 @@ def _set_recording(device: Device, var ctx: Optional[DeviceContext[]]) raises:
     if state[].recording:
         state[].recordings += 1
         state[].kept.clear()
+        state[].optimizers.clear()
 
 
 def is_recording() raises -> Bool:

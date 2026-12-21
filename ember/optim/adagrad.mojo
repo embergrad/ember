@@ -245,7 +245,7 @@ struct Adagrad[dtype_: DType](Optimizer):
             exact=exact,
         )
         var sums = self._staged(table, host)
-        self._groups = table^
+        self._groups.replace(table^)
         self._sum = sums^
         self.lr = values[_LR]
 
@@ -482,7 +482,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         self._sum = sums^
         self._steps = state.steps.copy()
         self._counts = counts^
-        self._groups = restored^
+        self._groups.replace(restored^)
         self.lr = state.settings[_LR]
 
     def step(mut self) raises:
@@ -493,7 +493,7 @@ struct Adagrad[dtype_: DType](Optimizer):
         """
         if self.lr != self._groups.value(0, _LR):
             self._groups.change(0, self.lr)
-        self._groups.started = True
+        self._groups.begin_step()
         spark.push[spark.ADAGRAD_STEP]()
         try:
             self._step()

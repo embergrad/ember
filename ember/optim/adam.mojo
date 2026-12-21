@@ -275,7 +275,7 @@ struct Adam[dtype_: DType](Optimizer):
             device_slots=True,
             exact=exact,
         )
-        self._groups = table^
+        self._groups.replace(table^)
         self.lr = values[_LR]
 
     def group(self, index: Int) raises -> AdamGroup[Self.state_dtype]:
@@ -465,7 +465,7 @@ struct Adam[dtype_: DType](Optimizer):
         self._v = variances^
         self._steps = state.steps.copy()
         self._master = masters^
-        self._groups = restored^
+        self._groups.replace(restored^)
         self.lr = state.settings[_LR]
 
     def step(mut self) raises:
@@ -488,7 +488,7 @@ struct Adam[dtype_: DType](Optimizer):
     def _step(mut self) raises:
         if self.lr != self._groups.value(0, _LR):
             self._groups.change(0, self.lr)
-        self._groups.started = True
+        self._groups.begin_step()
         if len(self._counts) > 0:
             self._step_gpu()
 

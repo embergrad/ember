@@ -305,7 +305,7 @@ struct RMSprop[dtype_: DType](Optimizer):
         var grad_avg = List[Tensor[Self.state_dtype]]()
         var counts = List[Tensor[DType.int64]]()
         var made = self._stage(table, square, buffers, grad_avg, counts)
-        self._groups = table^
+        self._groups.replace(table^)
         self._square = square^
         self._momentum = buffers^
         self._grad_avg = grad_avg^
@@ -570,7 +570,7 @@ struct RMSprop[dtype_: DType](Optimizer):
         self._grad_avg = grad_avg^
         self._steps = state.steps.copy()
         self._counts = counts^
-        self._groups = restored^
+        self._groups.replace(restored^)
         self.lr = state.settings[_LR]
 
     def step(mut self) raises:
@@ -581,7 +581,7 @@ struct RMSprop[dtype_: DType](Optimizer):
         """
         if self.lr != self._groups.value(0, _LR):
             self._groups.change(0, self.lr)
-        self._groups.started = True
+        self._groups.begin_step()
         spark.push[spark.RMSPROP_STEP]()
         try:
             self._step()

@@ -14,7 +14,7 @@ from ember.optim import (
     SGD,
     StepLR,
 )
-from ember.optim.lr_scheduler import _step_rates
+from ember.optim.lr_scheduler import _Schedule, _step_rates
 from ember.tensor import Device, StepGraph, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
@@ -163,13 +163,26 @@ def _validate(device: Device) raises:
     var opt = Adam[F32]([ParamRef(p), ParamRef(q)])
     opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
     var before = opt._groups.exact.copy()
-    with assert_raises():
-        opt._set_rates([0.4, 0.3], [0.7, 1.0])
+    opt.lr = 0.125
+    opt._groups._fail_after = 1
+    with assert_raises(contains="betas"):
+        _ = _Schedule(opt, [0.4, 0.3], [0.7, 1.0], [0.2, 0.15])
     assert_true(before == opt._groups.exact)
-    opt._set_rates([0.4, 0.3], [0.7, 0.0])
+    assert_equal(opt.lr, Float32(0.125))
+    assert_equal(len(opt._groups.bases), 0)
+    assert_equal(opt._groups._fail_after, 1)
+    opt._groups._fail_after = -1
+    var initial = _Schedule(opt, [0.4, 0.3], [0.7, 0.0], [0.2, 0.15])
+    assert_true(initial.progress.rates == [Float64(0.4), Float64(0.3)])
+    assert_true(opt._groups.bases == [Float64(0.2), Float64(0.15)])
     assert_equal(opt._groups.exact[1], Float64(0.7))
     assert_equal(opt._groups.exact[2], before[2])
     assert_equal(opt._groups.values[5], Float32(0.3))
+    before = opt._groups.exact.copy()
+    with assert_raises():
+        _ = _Schedule(opt, [0.5, -0.2], [], [0.15, 0.1])
+    assert_true(before == opt._groups.exact)
+    assert_true(opt._groups.bases == [Float64(0.2), Float64(0.15)])
     var sgd = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.1)
     sgd.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
     sgd._set_rates([0.1, 0.2], [0.8, 0.9])
@@ -192,6 +205,16 @@ def _failure(after: Int) raises:
         opt.step()
 
     var graph = capture(device, step)
+    opt._groups._fail_after = after
+    with assert_raises(contains="injected"):
+        _ = _Schedule(opt, [0.2, 0.1], [], [0.2, 0.1])
+    assert_true(opt._groups.bases == [Float64(0.5), Float64(0.25)])
+    assert_equal(opt.lr, Float32(0.5))
+    with assert_raises(contains="incomplete"):
+        graph.replay()
+    opt.recover()
+    assert_equal(opt.group_lr_exact(1), Float64(0.1))
+    opt._set_rates([0.5, 0.25], [])
     opt._groups._fail_after = after
     with assert_raises(contains="injected"):
         s.step(opt)

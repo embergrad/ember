@@ -51,13 +51,41 @@ struct _Schedule(Movable):
 
     def __init__(out self, mut opt: Some[_Schedulable]) raises:
         var current = opt._rates()
+        var bases = opt._table().bases.copy()
+        if not len(bases):
+            bases = current.copy()
+        self = Self(opt, current, [], bases)
+
+    def __init__(
+        out self,
+        mut opt: Some[_Schedulable],
+        rates: List[Float64],
+        momentum: List[Float64],
+        bases: List[Float64],
+    ) raises:
+        """Commit tick zero once, including optional momentum or beta1. The
+        caller supplies the shared bases or OneCycle's replacement bases.
+        """
+        opt._table().writable()
+        if len(bases) != opt._table().groups():
+            raise Error("expected one scheduler base per group")
+        for base in bases:
+            if not (base >= 0) or isinf(type_of(opt._mirror())(base)):
+                raise Error("invalid scheduler base")
+        var owner = ArcPointer(Int(0))
+        try:
+            opt._set_rates(rates, momentum, owner)
+        except e:
+            # No scheduler survives failed construction. A partial enqueue
+            # still poisons the table; opt.recover() can finish its rows.
+            if opt._table().pending:
+                opt._table().pending_owner = None
+            raise e^
+        opt._table().bases = bases.copy()
         self.replay_guard = opt._table().replay_guard
-        self.owner = ArcPointer(Int(0))
+        self.owner = owner
         self.pending = None
-        opt._set_rates(current, [], self.owner)
-        if not len(opt._table().bases):
-            opt._table().bases = current.copy()
-        self.progress = _Progress(0, 1, current^)
+        self.progress = _Progress(0, 1, rates.copy())
 
     def check(self, opt: Some[_Schedulable]) raises:
         if Int(self.replay_guard.ptr()) != Int(opt._table().replay_guard.ptr()):

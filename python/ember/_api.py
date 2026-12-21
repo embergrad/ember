@@ -2508,13 +2508,17 @@ class _Optimizer:
         first step."""
         return ()
 
-    def _transition(self, settings, write, *args, scheduler=None, progress=None):
+    def _transition(
+        self, settings, write, *args, scheduler=None, progress=None, initializing=False
+    ):
         if self._pending is not None:
             raise RuntimeError("incomplete optimizer update: recover or restore")
         try:
             write(*args)
         except Exception:
             if self._opt.incomplete():
+                if initializing:
+                    scheduler = progress = None
                 self._pending = (settings, scheduler, progress)
             raise
         if scheduler is not None:
@@ -2532,11 +2536,12 @@ class _Optimizer:
         self._pending = None
 
     def recover(self) -> None:
-        """Finish a failed manual group write. Use the scheduler's ``recover``
-        for a failed tick. A later error at a wait or readback instead requires
+        """Finish a failed manual write or scheduler construction enqueue.
+        Use the scheduler's ``recover`` for a failed tick after construction.
+        A later error at a wait or readback instead requires
         restoring every optimizer on that GPU and recapturing its graphs.
 
-        :raises RuntimeError: If there is no pending manual write, during
+        :raises RuntimeError: If there is no pending optimizer-owned write, during
             capture or if the retry fails.
         """
         self._recover(None)

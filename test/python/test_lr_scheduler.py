@@ -8,7 +8,8 @@ import pytest
 import ember
 from ember.optim import Adagrad, Adam, AdamW, RMSprop, SGD
 from ember.optim.lr_scheduler import StepLR
-from ember.optim.lr_scheduler.base import _Progress
+from ember.optim.lr_scheduler.base import _Progress, _Schedule
+from ember.optim.lr_scheduler.state import _SEQUENTIAL_KINDS
 from ember.optim.lr_scheduler.step import _step_rates
 
 GPU = pytest.param("gpu", marks=pytest.mark.skipif(not ember.gpu_count(), reason="GPU"))
@@ -212,6 +213,41 @@ def test_paired_resume(tmp_path, kind, device, ticks):
         resumed.step()
         _same(s.state_dict(step=k + 1), resumed.state_dict(step=k + 1))
         k += 1
+
+
+def test_tick_zero_validates_before_seeding():
+    assert _SEQUENTIAL_KINDS == {1, 2, 3, 4, 5, 6, 9}
+    _, opt, _ = _build(Adam)
+    before = opt.state_dict()
+    with pytest.raises(ValueError, match="betas"):
+        _Schedule(opt, (0.2, 0.3), (0.7, 1.0), (0.4, 0.5))
+    assert opt._bases is None
+    _same(before, opt.state_dict())
+    s = _Schedule(opt, (0.2, 0.3), (0.7, 0.0), (0.4, 0.5))
+    assert opt._bases == (0.4, 0.5)
+    assert s.get_last_lr() == opt._opt.rates() == [0.2, 0.3]
+    assert opt.param_groups[1]["betas"] == (0.0, 0.999)
+
+
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_failed_constructor_is_optimizer_owned():
+    _, opt, update = _build(Adam, "gpu")
+    existing = StepLR(opt, 1)
+    graph = ember.capture(update)
+    opt._opt._fail_after(1)
+    with pytest.raises(Exception, match="injected"):
+        _Schedule(opt, (0.2, 0.3), (0.7, 0.0), (0.4, 0.5))
+    assert opt._bases == (0.1, 0.25) and opt.lr == 0.1
+    with pytest.raises(Exception, match="incomplete"):
+        graph.replay()
+    with pytest.raises(RuntimeError, match="no matching"):
+        existing.recover()
+    opt.recover()
+    assert opt._bases == (0.1, 0.25)
+    assert opt._opt.rates() == [0.2, 0.3]
+    assert [group["lr"] for group in opt.param_groups] == [0.2, 0.3]
+    assert opt.param_groups[1]["betas"] == (0.0, 0.999)
+    graph.replay()
 
 
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")

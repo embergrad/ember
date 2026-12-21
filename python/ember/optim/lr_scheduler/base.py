@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..._api import _Optimizer
+from ..._api import _Optimizer, _rate
 from .state import _checked, _snapshot
 
 
@@ -16,14 +16,27 @@ class _Progress:
 
 
 class _Schedule:
-    def __init__(self, optimizer):
+    def __init__(self, optimizer, rates=None, momentum=(), bases=None):
+        """Pass the evaluated tick-zero proposal for schedules that change rows.
+        Only OneCycle replaces existing bases. An interrupted constructor has
+        no surviving scheduler, so the optimizer owns the proposed rows.
+        """
         if not isinstance(optimizer, _Optimizer):
             raise TypeError("expected an Ember optimizer")
         self.optimizer = optimizer
         current = tuple(optimizer._opt.rates())
-        if optimizer._bases is None:
-            optimizer._bases = current
-        self._progress = _Progress(0, 1, current)
+        if bases is None:
+            bases = optimizer._bases if optimizer._bases is not None else current
+        else:
+            bases = tuple(map(_rate, bases))
+            if len(bases) != len(current):
+                raise ValueError("expected one scheduler base per group")
+        if rates is None and not len(momentum):
+            self._progress = _Progress(0, 1, current)
+        else:
+            initial = current if rates is None else tuple(rates)
+            self._apply(_Progress(0, 1, initial), momentum, initializing=True)
+        optimizer._bases = bases
 
     @property
     def last_epoch(self) -> int:
@@ -42,7 +55,7 @@ class _Schedule:
             raise RuntimeError("restore the paired scheduler state before stepping")
         return self.optimizer._opt.rates()
 
-    def _apply(self, progress, momentum=()):
+    def _apply(self, progress, momentum=(), *, initializing=False):
         opt = self.optimizer
         n = len(opt._settings)
         if len(progress.rates) != n or len(momentum) not in (0, n):
@@ -65,6 +78,7 @@ class _Schedule:
             momentum,
             scheduler=self,
             progress=progress,
+            initializing=initializing,
         )
 
     def recover(self) -> None:

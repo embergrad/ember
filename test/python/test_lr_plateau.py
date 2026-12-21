@@ -55,6 +55,28 @@ def test_live_history(device, replay, mode, threshold_mode):
     assert s.get_last_lr() == [0.02, 0.1]
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"mode": "auto"},
+        {"threshold_mode": "fraction"},
+        {"threshold": math.nan},
+        {"cooldown": -1},
+        {"patience": True},
+        {"factor": 1},
+        {"factor": -0.2},
+        {"min_lr": [0.1]},
+        {"min_lr": [0.1, math.inf]},
+        {"eps": -1},
+    ],
+)
+def test_invalid_configuration(kwargs):
+    _, opt, _ = _build(SGD)
+    with pytest.raises(ValueError):
+        ReduceLROnPlateau(opt, **kwargs)
+    assert opt._bases is None
+
+
 def test_strict_eps_and_host_input():
     _, opt, _ = _build(SGD)
     s = ReduceLROnPlateau(opt, patience=0, factor=0.5, eps=0.0625)

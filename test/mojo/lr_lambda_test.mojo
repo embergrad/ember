@@ -50,6 +50,7 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     var x = Float32(0)
     var y = Float32(0)
     for t in range(5):
+        assert_equal(s.last_epoch, t)
         var rates = reference.get_last_lr()
         for i in range(2):
             assert_equal(

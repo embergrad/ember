@@ -71,7 +71,7 @@ We tried both PyTorch modes above with cuDNN autotuning on and off, twice per
 setting. We chose the lowest median training time over 30 epochs on MNIST
 and three on SD19, then ran fresh 30-epoch comparisons on both.
 
-A separate runner used the models and training steps from
+The [comparison runner](benchmarks/readme.py) used the models and training steps from
 [`train_gpu.py`](benchmarks/train_gpu.py). It kept each dataset in RAM
 (60,000 training and 10,000 test images), warmed up for three steps, then
 created a fresh model and recaptured any CUDA graph. We dropped the last
@@ -79,10 +79,24 @@ partial batch. Times include batch preparation, transfers and a synchronized
 loss read per step. They exclude setup, warmup and evaluation. WSL driver
 overhead varies.
 
-Closest public command after `make mnist-data`:
+To rerun both models on an NVIDIA GPU, start at the root of a Git checkout.
+The runner selects the PyTorch modes above and defaults to 30 epochs.
+Append `--epochs 1` to a training command for a quick check.
 
 ```sh
-python benchmarks/train_gpu.py mnist mlp ember --mode graph --epochs 30
+uv sync --frozen
+make mnist-data sd19-data
+uv run --frozen python benchmarks/readme.py mnist torch
+uv run --frozen python benchmarks/readme.py sd19 torch
+```
+
+For the matching Ember runs, build the wheel from the same checkout:
+
+```sh
+make wheel
+wheel=$(ls -t dist/*.whl | head -1)
+uv run --frozen --with "$wheel" python benchmarks/readme.py mnist ember
+uv run --frozen --with "$wheel" python benchmarks/readme.py sd19 ember
 ```
 
 The [GPU benchmark reports](https://nico-byte.github.io/ember/performance/results/)

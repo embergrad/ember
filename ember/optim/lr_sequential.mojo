@@ -5,6 +5,7 @@ from std.memory import ArcPointer, bitcast
 from ember.optim import LRScheduler
 from ember.optim.lr_decay import _Chain
 from ember.optim.lr_lambda import LambdaLR, _evaluate
+from ember.optim.lr_restarts import CosineAnnealingWarmRestarts, _grow
 from ember.optim.lr_scheduler import StepLR, _Progress, _Schedule, _step_rates
 from ember.optim.lr_state import SchedulerState
 from ember.optim.state import _Schedulable
@@ -67,6 +68,28 @@ def _proposal(
     return _Progress(epoch, epoch + 1, rates^)
 
 
+def _proposal(
+    child: CosineAnnealingWarmRestarts,
+    epoch: Int,
+    bases: List[Float64],
+    current: List[Float64],
+    explicit: Bool,
+) raises -> _Progress:
+    var jump = Optional[Float64]()
+    if epoch == 0:
+        jump = Float64(0)
+    return child._proposal(child._schedule.progress, bases, jump, epoch == 0)
+
+
+def _parent(epoch: Int, index: Int, child: _Progress) -> _Progress:
+    var history = [index]
+    for x in child.integers:
+        history.append(x)
+    return _Progress(
+        epoch, epoch + 1, child.rates.copy(), history^, child.floats.copy()
+    )
+
+
 def _propose(
     child: LRScheduler,
     epoch: Int,
@@ -102,6 +125,25 @@ def _matches(child: Some[_Chain], state: SchedulerState) -> Bool:
         state.kind == type_of(child)._kind
         and state.integers == child._integers()
         and state.floats == child._floats()
+    )
+
+
+def _matches(
+    child: CosineAnnealingWarmRestarts, state: SchedulerState
+) raises -> Bool:
+    # A sequence advances by whole ticks only, even at rounded log boundaries.
+    var length = child._T_0
+    var position = max(0, state.last_epoch)
+    if child._T_mult == 1:
+        position %= length
+    else:
+        while position >= length:
+            position -= length
+            length = _grow(length, child._T_mult)
+    return (
+        state.kind == SchedulerState.WARM_RESTARTS
+        and state.integers == [child._T_0, child._T_mult, length]
+        and state.floats == [child._eta_min, Float64(position)]
     )
 
 
@@ -168,14 +210,14 @@ struct SequentialLR(Movable):
         for i in range(len(schedulers)):
             ref core = _core(schedulers[i])
             core.check(opt)
-            if core.progress.epoch != 0:
+            if core.progress.epoch != 0 or core.progress.calls != 1:
                 raise Error("expected a fresh child")
             core.progress.epoch = -1
         var active = _index(milestones, 0)
         var bases = opt._table().bases.copy()
         var initial = _propose(schedulers[active], 0, bases, bases, False)
         self._schedule = _Schedule(opt, initial.rates, [], bases)
-        self._schedule.progress.integers = [active]
+        self._schedule.progress = _parent(0, active, initial)
         _core(schedulers[active]).progress = initial^
         self._schedulers = schedulers^
         self._milestones = milestones^
@@ -207,8 +249,7 @@ struct SequentialLR(Movable):
         var proposal = _propose(
             self._schedulers[i], local, opt._table().bases, current, local == 0
         )
-        var next = _Progress(epoch, epoch + 1, proposal.rates.copy(), [i], [])
-        self._schedule.apply(opt, next^)
+        self._schedule.apply(opt, _parent(epoch, i, proposal))
         _core(self._schedulers[i]).progress = proposal^
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
@@ -223,8 +264,15 @@ struct SequentialLR(Movable):
         self._schedule.recover(opt)
         var i = self._schedule.progress.integers[0]
         var local = _local(self._milestones, i, self.last_epoch)
+        var history = List[Int]()
+        for j in range(1, len(self._schedule.progress.integers)):
+            history.append(self._schedule.progress.integers[j])
         _core(self._schedulers[i]).progress = _Progress(
-            local, local + 1, self.get_last_lr()
+            local,
+            local + 1,
+            self.get_last_lr(),
+            history^,
+            self._schedule.progress.floats.copy(),
         )
 
     def state_dict(
@@ -304,13 +352,13 @@ struct SequentialLR(Movable):
                 comptime T = LRScheduler.Ts[j]
                 if child.isa[T]() and not _matches(child[T], saved):
                     raise Error("mismatched SequentialLR child")
-            staged.append(_Progress(local, saved.calls, saved.last.copy()))
+            var progress = _Progress(local, saved.calls, saved.last.copy())
+            if saved.kind == SchedulerState.WARM_RESTARTS:
+                progress.integers = [saved.integers[2]]
+                progress.floats = [saved.floats[1]]
+            staged.append(progress^)
         self._schedule.restore(
-            opt,
-            state,
-            _Progress(
-                state.last_epoch, state.calls, state.last.copy(), [active], []
-            ),
+            opt, state, _parent(state.last_epoch, active, staged[active])
         )
         while len(staged):
             ref core = _core(self._schedulers[len(staged) - 1])

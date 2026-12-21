@@ -18,6 +18,10 @@ def _proposal(child, epoch, bases, current, *, explicit):
         )
     elif child._kind == _Kind.LAMBDA:
         rates = child._evaluate(epoch, bases)
+    elif child._kind == _Kind.WARM_RESTARTS:
+        return child._proposal(
+            child._progress, bases, 0 if epoch == 0 else None, explicit=epoch == 0
+        )
     else:
         rates = child._rates(epoch, bases, current, explicit=explicit)
     return _Progress(epoch, epoch + 1, rates)
@@ -50,7 +54,11 @@ class SequentialLR(_Schedule):
         for child in children:
             if not isinstance(child, _Schedule) or child._kind not in _SEQUENTIAL_KINDS:
                 raise ValueError("SequentialLR requires epoch schedules")
-            if child.optimizer is not optimizer or child.last_epoch != 0:
+            if (
+                child.optimizer is not optimizer
+                or child.last_epoch != 0
+                or child._progress.calls != 1
+            ):
                 raise ValueError("expected fresh children on the same optimizer")
         children[0]._current()  # Check capture and restore before any callbacks.
         self._schedulers, self._milestones = children, marks
@@ -162,17 +170,24 @@ class SequentialLR(_Schedule):
                 or (i == active and data["last"].tobytes() != parent["last"].tobytes())
             ):
                 raise ValueError("invalid SequentialLR child progress")
-            if local < 0:
-                staged.append(
-                    replace(
-                        child._progress,
-                        epoch=-1,
-                        calls=1,
-                        rates=tuple(data["last"].tolist()),
-                    )
+            progress = _Progress(
+                local, int(data["calls"]), tuple(data["last"].tolist())
+            )
+            if child._kind == _Kind.WARM_RESTARTS:
+                # Only integer, implicit ticks follow the switch, never log jumps.
+                length, position = child.T_0, max(0, local)
+                if child.T_mult == 1:
+                    position %= length
+                else:
+                    while position >= length:
+                        position -= length
+                        length *= child.T_mult
+                if int(data["T_i"]) != length or float(data["T_cur"]) != position:
+                    raise ValueError("invalid SequentialLR restart phase")
+                progress = replace(
+                    progress, integers=(length,), floats=(float(position),)
                 )
-            else:
-                staged.append(child._unpack(data))
+            staged.append(progress)
         if remaining:
             raise ValueError("unexpected SequentialLR state members")
         selected = staged[active]

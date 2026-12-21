@@ -8,6 +8,7 @@ from ember import gpu_count
 from ember.nn import ParamRef
 from ember.optim import (
     CosineAnnealingLR,
+    CosineAnnealingWarmRestarts,
     LambdaLR,
     LinearLR,
     LRScheduler,
@@ -20,34 +21,56 @@ from test.mojo.lr_scheduler_test import _capture, _parameter
 from test.utils.test_results import TensorTestResults
 
 
-def _warmup(mut opt: SGD[DType.float32]) raises -> SequentialLR:
+def _warmup(mut opt: SGD[DType.float32], restart: Bool) raises -> SequentialLR:
     var children = List[LRScheduler]()
     children.append(LRScheduler(LinearLR(opt, start_factor=0.2, total_iters=3)))
-    children.append(LRScheduler(CosineAnnealingLR(opt, T_max=3, eta_min=0.003)))
+    if restart:
+        children.append(
+            LRScheduler(CosineAnnealingWarmRestarts(opt, 2, 2, 0.003))
+        )
+    else:
+        children.append(
+            LRScheduler(CosineAnnealingLR(opt, T_max=3, eta_min=0.003))
+        )
     return SequentialLR(opt, children^, [3])
 
 
-def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
+def _check(
+    device: Device, replay: Bool, restart: Bool, mut results: TensorTestResults
+) raises:
     var p = _parameter(device)
     var q = _parameter(device)
     var opt = SGD[DType.float32]([ParamRef(p), ParamRef(q)], lr=0.1)
     opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
     opt.set_group_lr_exact(0, 0.1)
-    var s = _warmup(opt)
+    var s = _warmup(opt, restart)
     var torch = Python.import_module("torch")
     var reference = Python.evaluate(
-        "lambda t: (lambda o,lr: lr.SequentialLR(o, ["
+        "lambda t,r: (lambda o,lr: lr.SequentialLR(o, ["
         "lr.LinearLR(o, start_factor=0.2, total_iters=3), "
+        "lr.CosineAnnealingWarmRestarts(o, 2, 2, 0.003) if r else "
         "lr.CosineAnnealingLR(o, T_max=3, eta_min=0.003)], [3]))("
         "t.optim.SGD([dict(params=[t.zeros(1)], lr=r) for r in (0.1, 0.25)]), "
         "t.optim.lr_scheduler)"
-    )(torch)
+    )(torch, restart)
     var graph = Optional[StepGraph]()
     if replay:
         graph = _capture(opt)
     var x = Float32(0)
     var y = Float32(0)
     for epoch in range(12):
+        if epoch == 2 or epoch == 3 or epoch == 6:
+            var saved = opt.state_dict()
+            var snapshot = s.state_dict(opt, step=epoch)
+            s = _warmup(opt, restart)
+            opt.load_state_dict(saved)
+            s.load_state_dict(opt, snapshot, step=epoch)
+            if restart:
+                snapshot.children[1][].floats[1] += 1
+                with assert_raises():
+                    s.load_state_dict(opt, snapshot, step=epoch)
+            if replay:
+                graph = _capture(opt)
         var rates = reference.get_last_lr()
         assert_equal(s.last_epoch, epoch)
         assert_true(s.get_last_lr() == opt._rates())
@@ -68,11 +91,11 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         results.assert_close(
             Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0
         )
-        if replay and epoch == 2:
+        if replay and (epoch == 2 or (restart and epoch == 4)):
             opt._groups._fail_after = 1
             with assert_raises(contains="injected"):
                 s.step(opt)
-            assert_equal(s.last_epoch, 2)
+            assert_equal(s.last_epoch, epoch)
             s.recover(opt)
         else:
             s.step(opt)
@@ -126,11 +149,18 @@ def lr_sequential_test() raises:
     )
     var results = TensorTestResults()
     _zero()
-    _check(Device.cpu(), False, results)
-    if gpu_count():
-        _check(Device.gpu(), False, results)
-        _check(Device.gpu(), True, results)
-    else:
+    print(
+        "SequentialLR GPU count:",
+        gpu_count(),
+        "torch",
+        Python.import_module("torch").__version__,
+    )
+    for restart in [False, True]:
+        _check(Device.cpu(), False, restart, results)
+        if gpu_count():
+            _check(Device.gpu(), False, restart, results)
+            _check(Device.gpu(), True, restart, results)
+    if not gpu_count():
         print("Skipped SequentialLR replay (no GPU)")
     results.print_summary()
     if results.failed:

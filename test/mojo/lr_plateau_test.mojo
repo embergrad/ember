@@ -112,6 +112,12 @@ def lr_plateau_test() raises:
     _ = Python.import_module("builtins").exec(
         "import sys; sys.modules['triton'] = None", Python.dict()
     )
+    print(
+        "Plateau GPU count:",
+        gpu_count(),
+        "torch",
+        Python.import_module("torch").__version__,
+    )
     var results = TensorTestResults()
     _check(Device.cpu(), False, results)
     if gpu_count():

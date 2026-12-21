@@ -124,6 +124,19 @@ def test_validate_every_child_before_restoring():
         _same(state, s.state_dict(step=12))
 
 
+@pytest.mark.parametrize("epoch", [1, 6])
+def test_restart_position_matches_local_epoch(epoch):
+    _, opt, _ = _build(SGD)
+    s = _warmup(lr_scheduler, opt, restart=True)
+    for _ in range(epoch):
+        s.step()
+    state = s.state_dict(step=epoch)
+    for key in ("child.1.T_i", "child.1.T_cur"):
+        with pytest.raises(ValueError, match="phase"):
+            s.load_state_dict({**state, key: np.array(state[key] + 1)}, step=epoch)
+        _same(state, s.state_dict(step=epoch))
+
+
 @FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 def test_failed_switch_preserves_both_children():
@@ -145,7 +158,7 @@ def test_failed_switch_preserves_both_children():
     assert calls == [0, 0]
 
 
-@pytest.mark.parametrize("ticks", [2, 3])
+@pytest.mark.parametrize("ticks", [2, 3, 6])
 @pytest.mark.parametrize(
     "device,replay", [("cpu", False), ("gpu", False), ("gpu", True)]
 )

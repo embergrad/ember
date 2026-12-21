@@ -171,6 +171,10 @@ python = "optim.lr_scheduler.SequentialLR"
 status = "bound"
 python = "optim.lr_scheduler.CosineAnnealingWarmRestarts"
 
+["ember.optim.OneCycleLR"]
+status = "bound"
+python = "optim.lr_scheduler.OneCycleLR"
+
 ["ember.optim.LRScheduler"]
 status = "skip"
 note = "The Mojo child variant of SequentialLR; Python checks each child at construction."

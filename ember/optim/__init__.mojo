@@ -16,6 +16,7 @@ from .lr_lambda import LambdaLR
 from .lr_plateau import ReduceLROnPlateau
 from .lr_sequential import SequentialLR
 from .lr_restarts import CosineAnnealingWarmRestarts
+from .lr_onecycle import OneCycleLR
 from .lr_state import SchedulerState
 from .state import (
     AdagradGroup,

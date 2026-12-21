@@ -2,7 +2,6 @@
 
 from std.memory import bitcast
 from std.python import Python
-from std.sys.defines import get_defined_int
 from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import gpu_count
@@ -17,6 +16,7 @@ from ember.optim import (
     SGD,
     StepLR,
 )
+from ember.optim.state import _OPTIM_TEST
 from ember.tensor import Device, StepGraph
 from test.mojo.lr_scheduler_test import _capture, _parameter
 from test.utils.test_results import TensorTestResults
@@ -92,11 +92,7 @@ def _check(
         results.assert_close(
             Float64(q.value.cpu().load(0)), Float64(y), "second", rtol=0, atol=0
         )
-        if (
-            replay
-            and (epoch == 2 or (restart and epoch == 4))
-            and get_defined_int["EMBER_OPTIM_TEST", 0]() == 1
-        ):
+        if _OPTIM_TEST and replay and (epoch == 2 or (restart and epoch == 4)):
             opt._groups._fail_after = 1
             with assert_raises(contains="injected"):
                 s.step(opt)

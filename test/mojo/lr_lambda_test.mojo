@@ -2,13 +2,13 @@
 
 from std.memory import bitcast
 from std.python import Python
-from std.sys.defines import get_defined_int
 from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import gpu_count
 from ember.nn import ParamRef
 from ember.optim import SGD
 from ember.optim.lr_lambda import LambdaLR
+from ember.optim.state import _OPTIM_TEST
 from ember.tensor import Device, StepGraph
 from test.mojo.lr_scheduler_test import _capture, _parameter
 from test.utils.test_results import TensorTestResults
@@ -93,7 +93,7 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     assert_equal(invalid.last_epoch, 0)
     assert_true(opt._rates() == invalid.get_last_lr())
     var shared = LambdaLR(opt, _first)
-    if replay and get_defined_int["EMBER_OPTIM_TEST", 0]() == 1:
+    if _OPTIM_TEST and replay:
         opt._groups._fail_after = 1
         with assert_raises(contains="injected"):
             shared.step(opt)

@@ -37,6 +37,9 @@ FAULT_TESTS = {
     "test_lr_scheduler.py::test_failed_enqueue_recovery[SGD-1]",
     "test_lr_scheduler.py::test_failed_enqueue_recovery[Adam-1]",
     "test_lr_scheduler.py::test_failed_enqueue_recovery[Adam-2]",
+    "test_lr_lambda.py::test_no_callback_on_recovery",
+    "test_lr_plateau.py::test_failed_write_stages_history",
+    "test_lr_sequential.py::test_failed_switch_preserves_both_children",
 }
 
 # Reviewed skips that are expected in every run, as (test, reason) patterns.

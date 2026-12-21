@@ -69,8 +69,17 @@ uv run --isolated --no-project --with "$(ls -t dist/*.whl | head -1)" \
 
 The wheel merges native and Python sources. Test a fresh install outside the
 source import path. Check `ember.__file__`, `ember._ext.__file__` and
-`ember.gpu_count()` when diagnosing stale builds or skips. Report skipped GPU
-coverage. Use `make test` and `make test-python` for the full suites.
+`ember.gpu_count()` when diagnosing stale builds or skips. Use `make test` and
+`make test-python` for the full suites.
+
+A skip gate in `test/run.py` and `test/python/conftest.py` fails runs that
+skip coverage they require. `EMBER_REQUIRE_GPU=1` fails on a missing GPU or a
+GPU skip, `EMBER_REQUIRE_TORCH=1` on a missing torch, and `EMBER_OPTIM_TEST=1`
+on a fault-injection skip; any other skip outside the reviewed list in
+`conftest.py` always fails. Queue jobs set `EMBER_REQUIRE_GPU` from `--gpu`
+and require torch unless `--env EMBER_REQUIRE_TORCH=0`. The stable gate also
+runs the optimizer test build: `EMBER_OPTIM_TEST=1 make test` and
+`make test-python-optim`.
 
 - For hot paths, compare warmed, synchronized before/after runs on the RTX
   5060 Ti. Alternate order, avoid competing builds and GPU jobs, and check

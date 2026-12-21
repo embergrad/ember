@@ -12,7 +12,7 @@ BATCH ?= 1
 MOJO_DOC_TOLERATED := is deprecated, use |warning: Use `[^`]*` instead|has AnyOrigin, which the closure does not track
 .PHONY: test-benchmarks bench-inference visualize clean-build clean-cache clean-docs
 
-.PHONY: help test test-python wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
+.PHONY: help test test-python test-python-optim wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
 
 help:
 	@echo "Ember Build System"
@@ -22,6 +22,7 @@ help:
 	@echo "  benchmark-verify - Check coverage in RESULTS=build/results"
 	@echo "  test        - Run all Mojo tests"
 	@echo "  test-python - Build the ember-mojo wheel and test it in a clean environment"
+	@echo "  test-python-optim - Test the wheel with the optimizer fault-injection build"
 	@echo "  wheel       - Build the ember-mojo wheel and sdist into dist/"
 	@echo "  release     - Commit and tag a release (asks for the version; or VERSION=0.3.0)"
 	@echo "  changelog   - Rewrite CHANGELOG.md from the git history"
@@ -55,10 +56,23 @@ wheel:
 	@uv build --out-dir dist
 
 # Installs the newest built wheel into a temporary environment, so the tests
-# see the package exactly as pip users get it.
+# see the package exactly as pip users get it. test/python/conftest.py gates
+# skips: set EMBER_REQUIRE_GPU=1 and EMBER_REQUIRE_TORCH=1 to require them.
 test-python: wheel
 	@uv run --isolated --no-project --with "$$(ls -t dist/*.whl | head -1)" \
-		--with pytest python -m pytest -q test/python
+		--with pytest --with torch==2.15.0 python -m pytest -q -rs test/python
+
+# Runs the Python suite against the wheel's sources with the native module
+# built with -D EMBER_OPTIM_TEST=1, so the fault-injection tests run. Pair it
+# with `EMBER_OPTIM_TEST=1 make test` for the native suites.
+test-python-optim: wheel
+	@set -e; stage=$$(mktemp -d); wheel=$$(realpath "$$(ls -t dist/*.whl | head -1)"); \
+	uv run python -m zipfile -e "$$wheel" "$$stage"; \
+	uv run mojo build "$$stage/ember/_ext.mojo" --emit shared-lib -I "$$stage" \
+		-D EMBER_OPTIM_TEST=1 -o "$$stage/ember/_ext.so"; \
+	status=0; cd "$$stage"; EMBER_OPTIM_TEST=1 uv run --isolated --no-project --with "$$wheel" \
+		--with pytest --with torch==2.15.0 python -m pytest -q -rs "$(CURDIR)/test/python" \
+		|| status=$$?; rm -rf "$$stage"; exit $$status
 
 # Makes the commit and the tag v$(VERSION). It does not push. Without
 # VERSION it asks for the version interactively.

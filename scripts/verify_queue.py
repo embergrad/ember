@@ -24,6 +24,10 @@ and a surviving worker keeps the queue blocked until it is found and killed.
   ember-queue cancel ID        drop a queued job
   ember-queue build [--worktree DIR] -- CMD    compile-only, shared build lock
   ember-queue run [--loop]     dispatcher (Integration only)
+
+Jobs run under the skip gate: EMBER_REQUIRE_GPU follows --gpu (1 for
+visible, 0 for masked) and EMBER_REQUIRE_TORCH defaults to 1; pass
+--env EMBER_REQUIRE_TORCH=0 or --env EMBER_OPTIM_TEST=1 to change the rest.
 """
 
 from __future__ import annotations
@@ -158,7 +162,10 @@ def cmd_submit(a) -> None:
         if not sep:
             sys.exit(f"ember-queue: --env needs K=V, got {item}")
         env[key] = value
-    for reserved in ("EMBER_QUEUE_JOB", "EMBER_QUEUE_RESULTS", "MODULAR_CACHE_DIR", "CUDA_VISIBLE_DEVICES"):
+    for reserved in (
+        "EMBER_QUEUE_JOB", "EMBER_QUEUE_RESULTS", "MODULAR_CACHE_DIR", "CUDA_VISIBLE_DEVICES",
+        "EMBER_REQUIRE_GPU",
+    ):
         if reserved in env:
             sys.exit(f"ember-queue: {reserved} is set by the queue")
     if a.in_place:
@@ -523,9 +530,17 @@ def cmd_exec(a) -> None:
         f.write(f"# {job['id']} {job['title']}\n# tree {tree}\n# {job['command']}\n")
         f.flush()
         record = TREES / f"{tree.name}.json"
-        env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CUDA_VISIBLE_DEVICES")}
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("VIRTUAL_ENV", "CUDA_VISIBLE_DEVICES", "EMBER_OPTIM_TEST")
+            and not k.startswith("EMBER_REQUIRE_")
+        }
+        # Skip gate (test/run.py, test/python/conftest.py): visible jobs must
+        # run their GPU cases, and every job needs torch unless --env opts out.
+        env["EMBER_REQUIRE_TORCH"] = "1"
         env.update(job["env"])
         env.update(
+            EMBER_REQUIRE_GPU="1" if job["gpu"] == "visible" else "0",
             EMBER_QUEUE_JOB=job["id"],
             EMBER_QUEUE_RESULTS=str(artifacts),
             MODULAR_CACHE_DIR=str(CACHE / job["toolchain"] / job["rev"][:12]),

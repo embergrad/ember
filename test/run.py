@@ -9,6 +9,27 @@ import os
 import re
 import argparse
 
+# Native suites report skipped coverage as printed lines. The skip gate reads
+# them: a GPU skip fails with EMBER_REQUIRE_GPU=1, a skip that needs the
+# optimizer test build fails with EMBER_OPTIM_TEST=1 (which also builds with
+# -D EMBER_OPTIM_TEST=1), and any other skip always fails.
+SKIP_LINE = re.compile(r"^\s*(Skipped\b.*|No GPU: skipping.*)$", re.M)
+
+
+def required(name):
+    return os.environ.get(name, "") not in ("", "0")
+
+
+def skip_problem(line):
+    """Return why a native skip line fails the gate, or None when it is expected."""
+    if line.endswith("(no GPU)") or line.startswith("No GPU: skipping"):
+        return "EMBER_REQUIRE_GPU=1 requires a GPU" if required("EMBER_REQUIRE_GPU") else None
+    if line.endswith("(requires -D EMBER_OPTIM_TEST=1)"):
+        if required("EMBER_OPTIM_TEST"):
+            return "EMBER_OPTIM_TEST=1 requires the optimizer test build"
+        return None
+    return "not an expected skip"
+
 
 def discover_test_files():
     """Discover native test suites under test/mojo."""
@@ -178,11 +199,19 @@ def run_tests(module_name=None, filter_pattern=None):
         print("Please ensure Mojo is installed and in your PATH")
         return False
 
+    defines = ["-D", "EMBER_OPTIM_TEST=1"] if required("EMBER_OPTIM_TEST") else []
+    print(
+        "Skip gate: "
+        f"EMBER_REQUIRE_GPU={int(required('EMBER_REQUIRE_GPU'))} "
+        f"EMBER_OPTIM_TEST={int(required('EMBER_OPTIM_TEST'))}"
+    )
+
     print(f"\n🔄 Running {len(discovered_tests)} test function(s)...")
     print("=" * 50)
 
     # Run each test function individually to get per-function results
     test_results_by_function = {}
+    skip_records = []
     overall_success = True
 
     for test_info in discovered_tests:
@@ -218,23 +247,39 @@ def main() raises:
 
             # Run this specific test function
             result = subprocess.run(
-                ["mojo", "run", "-I", "..", temp_main_file], capture_output=True, text=True, check=False
+                ["mojo", "run", *defines, "-I", "..", temp_main_file],
+                capture_output=True,
+                text=True,
+                check=False,
             )
 
             # Parse the results for this test function
             parsed_result = parse_test_output(result.stdout or "")
+            blocked = []
+            for line in SKIP_LINE.findall(result.stdout or ""):
+                line = line.strip()
+                problem = skip_problem(line)
+                skip_records.append((test_info["name"], line, problem))
+                print(f"⏭️  {line}" + (f"  ❌ skip gate: {problem}" if problem else ""))
+                if problem:
+                    blocked.append(line)
             if result.returncode:
                 parsed_result["success"] = False
                 print(result.stdout, result.stderr, file=sys.stderr)
             elif (
-                test_info["function"] == "training_gpu_test"
+                not blocked
+                and test_info["function"] == "training_gpu_test"
                 and "No GPU: skipping the GPU training tests" in result.stdout
                 and "Test function completed!" in result.stdout
                 and not parsed_result["total"]
                 and not parsed_result["failed"]
             ):
-                print("Skipped GPU training tests (no GPU)")
                 continue
+            if blocked:
+                parsed_result["success"] = False
+                parsed_result["failures"] += [
+                    {"test_name": f"skip gate: {line}", "details": line} for line in blocked
+                ]
             test_results_by_function[test_info["name"]] = parsed_result
 
             if not parsed_result["success"]:
@@ -265,6 +310,9 @@ def main() raises:
 
     # Print pytest-style summary
     print_pytest_style_summary(test_results_by_function, overall_success)
+    print(f"SKIPPED {len(skip_records)} native case(s):")
+    for name, line, problem in skip_records:
+        print(f"  {'FAILED' if problem else 'expected'} {name}: {line}")
 
     return overall_success
 

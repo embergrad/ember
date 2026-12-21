@@ -7,6 +7,9 @@ import pytest
 
 import ember_backend as backend
 
+# A stand-in SDK build with generic maps; no real SDK supports Mojo 1.3.0 yet.
+SDK = "1.3.0+ember.test"
+
 
 @pytest.fixture
 def package(monkeypatch, tmp_path):
@@ -27,6 +30,11 @@ def package(monkeypatch, tmp_path):
     return root
 
 
+@pytest.fixture
+def supported(monkeypatch):
+    monkeypatch.setattr(backend, "_SUPPORTED", {SDK})
+
+
 def activate(monkeypatch, package, version, counts="3 2"):
     driver = package / "driver"
     driver.write_text(
@@ -37,24 +45,25 @@ def activate(monkeypatch, package, version, counts="3 2"):
     monkeypatch.setenv("MODULAR_MOJO_MAX_DRIVER_PATH", str(driver))
 
 
-def test_install_alone_keeps_stock(package, monkeypatch):
+def test_install_alone_keeps_stock(package, supported, monkeypatch):
     monkeypatch.setenv("PATH", str(package))
     (package / "ember-mojo").touch()
-    assert backend.select() == backend.Selection(package, False, "1.2.0", None)
-    activate(monkeypatch, package, "1.2.0+ember.5")
+    assert backend.select() == backend.Selection(package, False, "1.3.0", None)
+    activate(monkeypatch, package, SDK)
     assert backend.select().root == package  # frozen until interpreter restart
     with pytest.raises(RuntimeError, match="Mojo driver changed"):
         backend.select().check_driver()
 
 
-def test_prebuilt_extension_requires_explicit_rebuild(package, monkeypatch):
-    activate(monkeypatch, package, "1.2.0+ember.5")
+def test_prebuilt_extension_requires_explicit_rebuild(package, supported, monkeypatch):
+    activate(monkeypatch, package, SDK)
     (package / "ember/_ext.so").touch()
     with pytest.raises(ImportError, match="prebuilt"):
         backend.extension(backend.select())
 
 
-@pytest.mark.parametrize("version", [None, "1.2.0+ember.4"])
+# 1.2.0+ember.5 generated generic maps for Mojo 1.2.0; it must fall back on 1.3.0.
+@pytest.mark.parametrize("version", [None, "1.2.0+ember.4", "1.2.0+ember.5", "1.3.0"])
 def test_unsupported_generic_rejected(package, monkeypatch, version):
     if version:
         activate(monkeypatch, package, version)
@@ -66,18 +75,18 @@ def test_unsupported_generic_rejected(package, monkeypatch, version):
         backend.select()
 
 
-def test_reject_invalid_or_incapable_driver(package, monkeypatch):
+def test_reject_invalid_or_incapable_driver(package, supported, monkeypatch):
     monkeypatch.setenv("EMBER_MAP_BACKEND", "typo")
     with pytest.raises(ValueError, match="EMBER_MAP_BACKEND"):
         backend.select()
     monkeypatch.setenv("EMBER_MAP_BACKEND", "auto")
-    activate(monkeypatch, package, "1.2.0+ember.5", "2 3")
+    activate(monkeypatch, package, SDK, "2 3")
     with pytest.raises(ValueError, match="inference check"):
         backend.select()
 
 
-def test_overlay_isolation_and_reuse(package, monkeypatch):
-    activate(monkeypatch, package, "1.2.0+ember.5")
+def test_overlay_isolation_and_reuse(package, supported, monkeypatch):
+    activate(monkeypatch, package, SDK)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     source = "ember/ops/map.mojo"
     original = (package / source).read_bytes()
@@ -105,7 +114,7 @@ def test_overlay_isolation_and_reuse(package, monkeypatch):
 
 
 @pytest.mark.parametrize("sdk", [False, True])
-def test_spark_prebuilt_identity(package, monkeypatch, sdk):
+def test_spark_prebuilt_identity(package, supported, monkeypatch, sdk):
     folder = package / "ember"
     binary = folder / "_ext.so"
     manifest = folder / "_ext.spark.json"
@@ -113,7 +122,7 @@ def test_spark_prebuilt_identity(package, monkeypatch, sdk):
     library = package / "libspark.so"
     library.write_bytes(b"collector")
     if sdk:
-        activate(monkeypatch, package, "1.2.0+ember.5")
+        activate(monkeypatch, package, SDK)
     selected = backend.select()
 
     def compile_extension(command, *, check):
@@ -154,7 +163,7 @@ def test_spark_prebuilt_identity(package, monkeypatch, sdk):
             backend.instrumented_extension(backend.select())
         monkeypatch.delenv("MODULAR_MOJO_MAX_DRIVER_PATH")
     else:
-        activate(monkeypatch, package, "1.2.0+ember.5")
+        activate(monkeypatch, package, SDK)
     backend.select.cache_clear()
     with pytest.raises(ImportError):
         backend.instrumented_extension(backend.select())

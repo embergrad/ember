@@ -204,29 +204,14 @@ result dtype.
 
 Ember 0.5.1 can run the same multi-output formulas with
 either the generated Mojo functions or one generic implementation that infers
-the number of inputs and outputs. The default installation still uses
-`mojo==1.2.0` and `max==26.7.0`. Installing the optional SDK leaves that default
-in place.
+the number of inputs and outputs. The default installation uses
+`mojo==1.3.0` and `max==26.8.0` with the generated functions, and needs no SDK.
 
-On Linux x86-64 with glibc 2.35 or later, run these commands from the Ember
-checkout in a fresh environment. The SDK lock below targets Python 3.12.
-
-```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python --link-mode copy --no-build --require-hashes \
-  -r 'https://github.com/nico-byte/modular/releases/download/mojo/v1.2.0%2Bember.5/requirements-linux-x86_64-py312.txt'
-uv pip install --python .venv/bin/python --link-mode copy .
-.venv/bin/ember-build include
-.venv/bin/ember-sdk exec ember-build include
-.venv/bin/ember-sdk exec python -c "import ember; print(ember.gpu_count())"
-```
-
-`ember-build include` prints the selected Mojo source directory without
-compiling the Python extension. With `EMBER_MAP_BACKEND=auto` (the default),
-`ember-sdk exec` activates Mojo 1.2.0+ember.5 and selects generic maps.
-Use `EMBER_MAP_BACKEND=generated` with that command to compare the generated
-functions under the same compiler. Setting `EMBER_MAP_BACKEND=generic` requires
-a compatible active SDK and fails if it is missing.
+No SDK supports generic maps with Mojo 1.3.0 yet. The `1.2.0+ember.5` SDK
+belongs to Ember 0.5.3 and Mojo 1.2.0. Do not activate it with this release:
+Ember no longer selects generic maps for it, and Mojo 1.2.0 is unsupported. `ember-build include` prints the selected Mojo
+source directory without compiling the Python extension. Setting
+`EMBER_MAP_BACKEND=generic` fails until a supported SDK is released.
 
 Start a new process to change the selection. SDK runs build a separate copy
 of the native extension under `${XDG_CACHE_HOME:-$HOME/.cache}/ember-mojo/sdk`.

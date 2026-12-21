@@ -1586,10 +1586,21 @@ trait _Schedulable(Optimizer):
 
     def _rates(self) raises -> List[Float64]:
         self._table().writable()
+        if self._mirror() != self._table().value(0, _LR):
+            # Validate a pending direct edit before a decay can mask it.
+            self._table().check_group_lr(0, Float64(self._mirror()))
         var rates = List[Float64]()
         for i in range(self._table().groups()):
             rates.append(self.group_lr_exact(i))
         return rates^
+
+    def _edited_lr(
+        self, index: Int, lr: Scalar[_Groups[Self.dtype].S]
+    ) raises -> Float64:
+        # Editing another setting through group() must not round a scheduled
+        # rate. Use set_group_lr_exact for edits hidden by the narrow type.
+        var current = self.group_lr_exact(index)
+        return current if lr == type_of(lr)(current) else Float64(lr)
 
     def _apply(
         mut self,

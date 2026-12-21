@@ -88,6 +88,17 @@ def _chain(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     assert_true(s.get_last_lr() == current)
     s._advance(opt, 6, True)
     assert_true(s.get_last_lr() == proposed)
+    assert_equal(proposed[0], Float64(0.0729))
+    var group = opt.group(0)
+    group.weight_decay = 0.125
+    opt.set_group(0, group)
+    assert_equal(opt.group_lr_exact(0), proposed[0])
+    var zero = StepLR(opt, 1, 0.0)
+    opt.lr = -1
+    with assert_raises():
+        zero.step(opt)
+    assert_equal(zero.last_epoch, 0)
+    assert_true(zero.get_last_lr() == proposed)
 
 
 def _resume(device: Device) raises:

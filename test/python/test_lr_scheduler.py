@@ -101,6 +101,23 @@ def test_rates_used_across_boundaries(device, replay):
     assert s.get_last_lr() == list(proposal)
 
 
+def test_explicit_epoch_uses_torch_closed_form():
+    torch = pytest.importorskip("torch")
+    _, opt, _ = _build(SGD)
+    s = StepLR(opt, 2, 0.9)
+    ref = torch.optim.SGD(
+        [{"params": [torch.zeros(1)], "lr": lr} for lr in (0.1, 0.25)]
+    )
+    schedule = torch.optim.lr_scheduler.StepLR(ref, 2, 0.9)
+    opt.lr = 0.5
+    for epoch in (6, 0, 1, 2, 3):
+        ref.step()
+        with pytest.warns(UserWarning, match="epoch"):
+            schedule.step(epoch)
+        s._advance(epoch, explicit=True)
+        assert s.get_last_lr() == schedule.get_last_lr()
+
+
 def test_validation_precedes_every_write():
     _, opt, _ = _build(AdamW, betas=(0.81234567891, 0.99123456789))
     for size, gamma in [

@@ -323,9 +323,9 @@ struct Adam[dtype_: DType](_Schedulable):
             For invalid settings, during capture, for a changed decay mode
             after the first step or if a device update fails.
         """
-        self._set_group_exact(
-            index, group._exact(), group.decoupled_weight_decay
-        )
+        var exact = group._exact()
+        exact[_LR] = self._edited_lr(index, group.lr)
+        self._set_group_exact(index, exact, group.decoupled_weight_decay)
 
     def _set_group_exact(
         mut self, index: Int, exact: List[Float64], decoupled: Bool

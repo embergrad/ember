@@ -342,13 +342,10 @@ struct Adagrad[dtype_: DType](_Schedulable):
             `initial_accumulator_value` after the first step, or if a
             device update fails.
         """
+        var exact = group._exact()
+        exact[_LR] = self._edited_lr(index, group.lr)
         self._set_row_exact(
-            index,
-            group._row(),
-            [],
-            group._host(),
-            group._exact(),
-            Float64(group.lr),
+            index, group._row(), [], group._host(), exact, exact[_LR]
         )
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:

@@ -366,7 +366,12 @@ struct SGD[dtype_: DType](_Schedulable):
             device update fails.
         """
         self._set_row_exact(
-            index, group._row(), [group.nesterov], [], [], Float64(group.lr)
+            index,
+            group._row(),
+            [group.nesterov],
+            [],
+            [],
+            self._edited_lr(index, group.lr),
         )
 
     def group_lr(self, index: Int) raises -> Scalar[Self.state_dtype]:

@@ -14,7 +14,7 @@ from ember.optim import (
     SGD,
     StepLR,
 )
-from ember.optim.lr_scheduler import _Schedule, _step_rates
+from ember.optim.lr_scheduler import _Progress, _Schedule, _step_rates
 from ember.tensor import Device, StepGraph, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
@@ -193,6 +193,71 @@ def _validate(device: Device) raises:
     assert_equal(sgd.group(0).momentum, Float32(0.8))
 
 
+def _other_group(device: Device) raises:
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var opt = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.25)
+    opt.set_groups([1, 1], [Float32(0.25), Float32(0.125)])
+    opt.lr = -1
+    opt.set_group_lr(1, 0.5)
+    var group = opt.group(1)
+    group.momentum = 0.5
+    opt.set_group(1, group)
+    assert_equal(opt.lr, Float32(-1))
+    assert_equal(opt._groups.rate(0), Float64(0.25))
+    with assert_raises():
+        opt.step()
+    opt.lr = 0.25
+    if device == Device.gpu():
+        var graph = _capture(opt)
+        opt.lr = 0.75
+        opt._groups._fail_after = 1
+        with assert_raises(contains="injected"):
+            opt.set_group_lr_exact(1, 0.125)
+        opt.recover()
+        assert_equal(opt.lr, Float32(0.75))
+        graph.replay()
+        assert_equal(p.value.cpu().load(0), Float32(-0.25))
+        opt.step()
+        assert_equal(p.value.cpu().load(0), Float32(-1))
+
+
+def _history_and_restore() raises:
+    var p = _parameter(Device.gpu())
+    var opt = SGD[F32]([ParamRef(p)], lr=0.25)
+    var schedule = _Schedule(opt)
+    opt._groups._fail_after = 1
+    with assert_raises(contains="injected"):
+        schedule.apply(opt, _Progress(1, 2, [0.5], [3, 4], [0.875]))
+    assert_equal(len(schedule.progress.integers), 0)
+    assert_equal(len(schedule.progress.floats), 0)
+    schedule.recover(opt)
+    assert_true(schedule.progress.integers == [3, 4])
+    assert_equal(schedule.progress.floats[0], Float64(0.875))
+
+    var s = StepLR(opt, 1, 0.5)
+    var saved = opt.state_dict()
+    opt.lr = 0.75
+    var state = s.state_dict(opt, step=3)
+    opt._groups._fail_after = 1
+    with assert_raises(contains="injected"):
+        s.step(opt)
+    opt.load_state_dict(saved)
+    # The direct edit matches the snapshot but differs from the device row.
+    opt.lr = 0.75
+    opt._groups._fail_after = 1
+    with assert_raises(contains="injected"):
+        s.load_state_dict(opt, state, step=3)
+    with assert_raises():
+        s.recover(opt)
+    opt.recover()
+    assert_equal(s.last_epoch, 0)
+    assert_equal(opt._groups.rate(0), Float64(0.75))
+    s.load_state_dict(opt, state, step=3)
+    s.step(opt)
+    assert_equal(opt.group_lr_exact(0), Float64(0.375))
+
+
 def _failure(after: Int) raises:
     var device = Device.gpu()
     var p = _parameter(device)
@@ -306,11 +371,14 @@ def lr_scheduler_test() raises:
     _chain(Device.cpu(), False, results)
     _resume(Device.cpu())
     _validate(Device.cpu())
+    _other_group(Device.cpu())
     if gpu_count():
         _chain(Device.gpu(), False, results)
         _chain(Device.gpu(), True, results)
         _resume(Device.gpu())
         _validate(Device.gpu())
+        _other_group(Device.gpu())
+        _history_and_restore()
         _failure(1)
         _failure(2)
         _graphs()

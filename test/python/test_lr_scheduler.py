@@ -9,7 +9,7 @@ import ember
 from ember.optim import Adagrad, Adam, AdamW, RMSprop, SGD
 from ember.optim.lr_scheduler import StepLR
 from ember.optim.lr_scheduler.base import _Progress, _Schedule
-from ember.optim.lr_scheduler.state import _SEQUENTIAL_KINDS
+from ember.optim.lr_scheduler.state import _SEQUENTIAL_KINDS, _checked
 from ember.optim.lr_scheduler.step import _step_rates
 
 GPU = pytest.param("gpu", marks=pytest.mark.skipif(not ember.gpu_count(), reason="GPU"))
@@ -175,6 +175,17 @@ def test_strict_snapshot_rejects_before_mutation():
         with pytest.raises(ValueError):
             s.load_state_dict({**snapshot, key: np.array(bad)}, step=71)
         _same(snapshot, s.state_dict(step=71))
+
+
+def test_history_keeps_schema_and_configuration_checks():
+    template = {"best": np.array(1.0), "factor": np.array(0.25)}
+    saved = {**template, "best": np.array(0.75)}
+    with pytest.raises(ValueError, match="best"):
+        _checked(saved, template)
+    assert _checked(saved, template, history_keys=("best",))["best"] == 0.75
+    for key, bad in [("best", [0.75]), ("best", np.float32(0.75)), ("factor", 0.5)]:
+        with pytest.raises(ValueError, match=key):
+            _checked({**saved, key: np.array(bad)}, template, history_keys=("best",))
 
 
 @pytest.mark.parametrize("kind", KINDS)

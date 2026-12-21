@@ -57,7 +57,8 @@ def _snapshot(scheduler, step, current):
     return state
 
 
-def _checked(state, expected):
+def _checked(state, expected, *, history_keys=()):
+    """Families validate history values after the common schema check."""
     if set(state.keys()) != expected.keys():
         raise ValueError("unexpected scheduler state members")
     # Materialize NPZ entries once, before touching either live object.
@@ -74,7 +75,9 @@ def _checked(state, expected):
             if not ((value >= 0) & (value <= _F32_MAX)).all():
                 raise ValueError(f"invalid scheduler rates: {key}")
         elif (
-            key not in ("last_epoch", "calls") and value.tobytes() != template.tobytes()
+            key not in ("last_epoch", "calls")
+            and key not in history_keys
+            and value.tobytes() != template.tobytes()
         ):
             raise ValueError(f"scheduler snapshot mismatch: {key}")
     return data

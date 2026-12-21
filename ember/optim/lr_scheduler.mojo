@@ -38,6 +38,30 @@ struct _Progress(Movable):
     var epoch: Int
     var calls: Int
     var rates: List[Float64]
+    var integers: List[Int]
+    var floats: List[Float64]
+
+    def __init__(out self, epoch: Int, calls: Int, var rates: List[Float64]):
+        self = Self(epoch, calls, rates^, [], [])
+
+
+def _install(
+    mut opt: Some[_Schedulable],
+    rates: List[Float64],
+    momentum: List[Float64],
+    bases: List[Float64],
+    owner: ArcPointer[Int],
+) raises:
+    # Construction and restore have no recoverable scheduler tick. Leave
+    # incomplete rows with the optimizer, without publishing new bases.
+    opt._table().writable()
+    try:
+        opt._set_rates(rates, momentum, owner)
+    except e:
+        if opt._table().pending:
+            opt._table().pending_owner = None
+        raise e^
+    opt._table().bases = bases.copy()
 
 
 struct _Schedule(Movable):
@@ -73,15 +97,7 @@ struct _Schedule(Movable):
             if not (base >= 0) or isinf(type_of(opt._mirror())(base)):
                 raise Error("invalid scheduler base")
         var owner = ArcPointer(Int(0))
-        try:
-            opt._set_rates(rates, momentum, owner)
-        except e:
-            # No scheduler survives failed construction. A partial enqueue
-            # still poisons the table; opt.recover() can finish its rows.
-            if opt._table().pending:
-                opt._table().pending_owner = None
-            raise e^
-        opt._table().bases = bases.copy()
+        _install(opt, rates, momentum, bases, owner)
         self.replay_guard = opt._table().replay_guard
         self.owner = owner
         self.pending = None
@@ -90,6 +106,19 @@ struct _Schedule(Movable):
     def check(self, opt: Some[_Schedulable]) raises:
         if Int(self.replay_guard.ptr()) != Int(opt._table().replay_guard.ptr()):
             raise Error("scheduler belongs to another optimizer")
+
+    def restore(
+        mut self,
+        mut opt: Some[_Schedulable],
+        state: SchedulerState,
+        var progress: _Progress,
+    ) raises:
+        """Install a validated snapshot, discarding any pre-restore tick."""
+        self.check(opt)
+        opt._table().writable()
+        self.pending = None
+        _install(opt, state.current, [], state.bases, self.owner)
+        self.progress = progress^
 
     def apply(
         mut self,
@@ -125,8 +154,22 @@ struct StepLR(Movable):
     var _schedule: _Schedule
     var _step_size: Int
     var _gamma: Float64
-    var last_epoch: Int
-    """Most recent completed tick. Construction initializes epoch zero."""
+
+    def __getattr__(self, name: StaticString) raises -> Int:
+        """Read `last_epoch` from the most recent committed tick.
+
+        Args:
+            name: The attribute name.
+
+        Returns:
+            The epoch, starting at zero.
+
+        Raises:
+            For any other attribute.
+        """
+        if name != "last_epoch":
+            raise Error("unknown StepLR attribute: ", name)
+        return self._schedule.progress.epoch
 
     def __init__(
         out self,
@@ -148,7 +191,6 @@ struct StepLR(Movable):
             raise Error("invalid StepLR interval or multiplier")
         self._step_size = step_size
         self._gamma = gamma
-        self.last_epoch = 0
         self._schedule = _Schedule(opt)
 
     def get_last_lr(self) -> List[Float64]:
@@ -168,7 +210,7 @@ struct StepLR(Movable):
         Raises:
             For a different optimizer, invalid rates, capture or a failed write.
         """
-        self._advance(opt, self.last_epoch + 1, False)
+        self._advance(opt, self._schedule.progress.epoch + 1, False)
 
     def _advance(
         mut self, mut opt: Some[_Schedulable], epoch: Int, explicit: Bool
@@ -187,7 +229,6 @@ struct StepLR(Movable):
         )
         var calls = self._schedule.progress.calls + Int(not explicit)
         self._schedule.apply(opt, _Progress(epoch, calls, rates^))
-        self.last_epoch = epoch
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
         """Finish the failed tick without evaluating the decay again.
@@ -201,7 +242,6 @@ struct StepLR(Movable):
             Without a matching failed tick, during capture or on device failure.
         """
         self._schedule.recover(opt)
-        self.last_epoch = self._schedule.progress.epoch
 
     def state_dict(
         self, opt: Some[_Schedulable], *, step: Int
@@ -233,7 +273,7 @@ struct StepLR(Movable):
             opt._table().bases.copy(),
             current^,
             self.get_last_lr(),
-            self.last_epoch,
+            self._schedule.progress.epoch,
             self._schedule.progress.calls,
             True,
             [self._step_size],
@@ -270,10 +310,6 @@ struct StepLR(Movable):
             or state.floats != [self._gamma]
         ):
             raise Error("invalid StepLR configuration or progress")
-        opt._set_rates(state.current, [], self._schedule.owner)
-        opt._table().bases = state.bases.copy()
-        self._schedule.progress = _Progress(
-            state.last_epoch, state.calls, state.last.copy()
+        self._schedule.restore(
+            opt, state, _Progress(state.last_epoch, state.calls, state.last.copy())
         )
-        self._schedule.pending = None
-        self.last_epoch = state.last_epoch

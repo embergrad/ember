@@ -16,6 +16,8 @@ class _Progress:
 
 
 class _Schedule:
+    _history_keys = ()
+
     def __init__(self, optimizer, rates=None, momentum=(), bases=None):
         """Pass the evaluated tick-zero proposal for schedules that change rows.
         Only OneCycle replaces existing bases. An interrupted constructor has
@@ -108,7 +110,7 @@ class _Schedule:
         :raises ValueError: For an invalid or mismatched snapshot.
         """
         expected = _snapshot(self, step, self.optimizer._opt.rates())
-        data = _checked(state, expected)
+        data = _checked(state, expected, history_keys=self._history_keys)
         progress = self._unpack(data)
         self.optimizer._bases = tuple(data["bases"].tolist())
         self._progress = progress

@@ -264,6 +264,9 @@ struct StepLR(Movable):
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
         """Finish the failed tick without evaluating the decay again.
+        If construction failed, `opt.recover()` applies tick zero without
+        creating a scheduler. Reset the original rates or restore the
+        optimizer before constructing again.
         After an error at a later wait or readback, restore every optimizer
         on that GPU and recapture instead.
 

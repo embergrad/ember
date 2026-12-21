@@ -91,9 +91,11 @@ class _Schedule:
         )
 
     def recover(self) -> None:
-        """Finish a failed enqueue without computing another tick. If a later
-        wait or readback reports a device error, restore all optimizers on that
-        GPU and recapture instead.
+        """Finish a failed enqueue without computing another tick.
+        If construction failed, ``optimizer.recover()`` applies tick zero
+        without creating a scheduler. Reset the original rates or restore
+        the optimizer before constructing again. If a later wait or readback
+        reports a device error, restore all optimizers on that GPU and recapture.
 
         :raises RuntimeError: If no tick is pending, during capture or on failure.
         """

@@ -1,5 +1,6 @@
 """Scheduler transitions, paired resume and optimizer graph lifetime."""
 
+from std.sys import size_of
 from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import gpu_count
@@ -16,6 +17,7 @@ from ember.optim import (
     StepLR,
 )
 from ember.optim.lr_scheduler import _Progress, _Schedule, _step_rates
+from ember.optim.state import _FillFailure, _OPTIM_TEST
 from ember.tensor import Device, StepGraph, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
@@ -165,14 +167,16 @@ def _validate(device: Device) raises:
     opt.set_groups([1, 1], [Float32(0.1), Float32(0.25)])
     var before = opt._groups.exact.copy()
     opt.lr = 0.125
-    opt._groups._fail_after = 1
+    comptime if _OPTIM_TEST:
+        opt._groups._fail_after = 1
     with assert_raises(contains="betas"):
         _ = _Schedule(opt, [0.4, 0.3], [0.7, 1.0], [0.2, 0.15])
     assert_true(before == opt._groups.exact)
     assert_equal(opt.lr, Float32(0.125))
     assert_equal(len(opt._groups.bases), 0)
-    assert_equal(opt._groups._fail_after, 1)
-    opt._groups._fail_after = -1
+    comptime if _OPTIM_TEST:
+        assert_equal(opt._groups._fail_after.count[0], 1)
+        opt._groups._fail_after = -1
     var initial = _Schedule(opt, [0.4, 0.3], [0.7, 0.0], [0.2, 0.15])
     assert_true(initial.progress.rates == [Float64(0.4), Float64(0.3)])
     assert_true(opt._groups.bases == [Float64(0.2), Float64(0.15)])
@@ -212,10 +216,13 @@ def _other_group(device: Device) raises:
     if device == Device.gpu():
         var graph = _capture(opt)
         opt.lr = 0.75
-        opt._groups._fail_after = 1
-        with assert_raises(contains="injected"):
+        comptime if _OPTIM_TEST:
+            opt._groups._fail_after = 1
+            with assert_raises(contains="injected"):
+                opt.set_group_lr_exact(1, 0.125)
+            opt.recover()
+        else:
             opt.set_group_lr_exact(1, 0.125)
-        opt.recover()
         assert_equal(opt.lr, Float32(0.75))
         graph.replay()
         assert_equal(p.value.cpu().load(0), Float32(-0.25))
@@ -227,7 +234,7 @@ def _history_and_restore(device: Device) raises:
     var p = _parameter(device)
     var opt = SGD[F32]([ParamRef(p)], lr=0.25)
     var schedule = _Schedule(opt)
-    if device.is_gpu():
+    if _OPTIM_TEST and device.is_gpu():
         opt._groups._fail_after = 1
         with assert_raises(contains="injected"):
             schedule.apply(opt, _Progress(1, 2, [0.5], [3, 4], [0.875]))
@@ -264,7 +271,7 @@ def _history_and_restore(device: Device) raises:
     assert_equal(resumed.progress.floats[0], Float64(0.875))
     assert_equal(resumed.progress.epoch, 1)
     assert_equal(fresh.group_lr_exact(0), Float64(0.5))
-    if not device.is_gpu():
+    if not _OPTIM_TEST or not device.is_gpu():
         return
 
     var s = StepLR(opt, 1, 0.5)
@@ -397,6 +404,7 @@ def _graphs() raises:
 
 
 def lr_scheduler_test() raises:
+    comptime assert size_of[_FillFailure]() == Int(_OPTIM_TEST) * size_of[Int]()
     print("scheduler GPU count:", gpu_count())
     var results = TensorTestResults()
     _children()
@@ -412,8 +420,11 @@ def lr_scheduler_test() raises:
         _validate(Device.gpu())
         _other_group(Device.gpu())
         _history_and_restore(Device.gpu())
-        _failure(1)
-        _failure(2)
+        comptime if _OPTIM_TEST:
+            _failure(1)
+            _failure(2)
+        else:
+            print("Skipped enqueue failures (requires -D EMBER_OPTIM_TEST=1)")
         _graphs()
     else:
         print("Skipped scheduler replay and enqueue failures (no GPU)")

@@ -2538,6 +2538,10 @@ class _Optimizer:
     def recover(self) -> None:
         """Finish a failed manual write or scheduler construction enqueue.
         Use the scheduler's ``recover`` for a failed tick after construction.
+
+        After failed construction, recovery applies the tick-zero rates
+        without creating a scheduler. Reset the original rates or restore
+        the optimizer before constructing again to avoid applying tick zero twice.
         A later error at a wait or readback instead requires
         restoring every optimizer on that GPU and recapturing its graphs.
 

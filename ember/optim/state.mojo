@@ -4,6 +4,7 @@ and the group settings they hold."""
 from std.collections import Set
 from std.math import isinf, isnan
 from std.memory import ArcPointer, bitcast
+from std.sys.defines import get_defined_int
 
 import ember._spark as spark
 from ember.kernels.cpu.optim import _mul_rn
@@ -1115,6 +1116,19 @@ struct _Rows[S: DType](Movable):
     """Only a write to group zero supersedes a pending direct `lr` edit."""
 
 
+comptime _OPTIM_TEST = get_defined_int["EMBER_OPTIM_TEST", 0]() == 1
+
+
+struct _FillFailure(Movable):
+    # Mojo cannot conditionally declare fields. Use zero bytes in stock
+    # builds while retaining the tests' `_fail_after = n` syntax.
+    var count: Array[Int, Int(_OPTIM_TEST)]
+
+    @implicit
+    def __init__(out self, n: Int):
+        self.count = Array[Int, Int(_OPTIM_TEST)](fill=n)
+
+
 struct _Groups[dtype: DType](Movable):
     """A fixed partition of the parameters into groups and their settings.
 
@@ -1154,7 +1168,7 @@ struct _Groups[dtype: DType](Movable):
     var rates: List[Float64]
     var pending: Optional[_Rows[Self.S]]
     var pending_owner: Optional[ArcPointer[Int]]
-    var _fail_after: Int
+    var _fail_after: _FillFailure
     """Test hook: fail after this many device fills, once."""
 
     def __init__(
@@ -1433,7 +1447,7 @@ struct _Groups[dtype: DType](Movable):
         i: Int,
         width: Int,
         force: Bool,
-        mut remaining: Int,
+        mut remaining: _FillFailure,
         scheduled: Bool,
         mut tracing: Bool,
     ) raises:
@@ -1451,10 +1465,11 @@ struct _Groups[dtype: DType](Movable):
                         spark.push[17]()
                         tracing = True
                 cell.fill(after[k])
-                if remaining > 0:
-                    remaining -= 1
-                    if not remaining:
-                        raise Error("injected optimizer write failure")
+                comptime if _OPTIM_TEST:
+                    if remaining.count[0] > 0:
+                        remaining.count[0] -= 1
+                        if not remaining.count[0]:
+                            raise Error("injected optimizer write failure")
 
     def update(
         mut self,
@@ -1465,8 +1480,9 @@ struct _Groups[dtype: DType](Movable):
     ) raises:
         """Publish validated mirrors only after all devices accept the writes.
         """
-        var remaining = self._fail_after
-        self._fail_after = -1
+        var remaining = _FillFailure(-1)
+        comptime if _OPTIM_TEST:
+            swap(remaining, self._fail_after)
         var tracing = False
         try:
             try:
@@ -1714,11 +1730,18 @@ trait _Schedulable(Optimizer):
             self._mirror() = self._table().value(0, _LR)
 
     def recover(mut self) raises:
-        """Finish a failed manual settings enqueue. For a scheduler tick use
-        the scheduler's `recover`. After a delayed device error, restore
-        every optimizer on that GPU and recapture instead.
+        """Finish a settings write interrupted during a manual edit, scheduler
+        construction or scheduler restore. For a failed tick use the
+        scheduler's `recover`.
+
+        After failed construction, recovery applies the tick-zero rates
+        without creating a scheduler. Reset the original rates or restore
+        the optimizer before constructing again to avoid applying tick zero
+        twice. After a failed scheduler restore, retry the scheduler load.
+        After a delayed device error, restore every optimizer on that GPU
+        and recapture instead.
 
         Raises:
-            During capture, without a pending setter, or on a failed retry.
+            During capture, without an optimizer-owned write, or on a failed retry.
         """
         self._recover(None)

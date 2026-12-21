@@ -34,8 +34,6 @@ struct CosineAnnealingLR(_Chain):
     var _schedule: _Schedule
     var _T_max: Int
     var _eta_min: Float64
-    var last_epoch: Int
-    """Most recent completed tick, starting at zero."""
 
     def __init__(
         out self,
@@ -57,14 +55,10 @@ struct CosineAnnealingLR(_Chain):
             raise Error("invalid cosine duration or minimum")
         self._T_max = T_max
         self._eta_min = eta_min
-        self.last_epoch = 0
         self._schedule = _Schedule(opt)
 
     def _core(ref self) -> ref[self] _Schedule:
         return self._schedule
-
-    def _epoch(ref self) -> ref[self] Int:
-        return self.last_epoch
 
     def _integers(self) -> List[Int]:
         return [self._T_max]

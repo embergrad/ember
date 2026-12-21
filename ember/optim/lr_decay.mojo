@@ -15,49 +15,6 @@ def _bases(opt: Some[_Schedulable], current: List[Float64]) -> List[Float64]:
     return current.copy()
 
 
-def _snapshot(
-    schedule: _Schedule,
-    opt: Some[_Schedulable],
-    step: Int,
-    kind: Int,
-    var integers: List[Int],
-    var floats: List[Float64],
-) raises -> SchedulerState:
-    schedule.check(opt)
-    if step < 0 or not len(opt._table().bases):
-        raise Error("invalid training step or missing scheduler bases")
-    var current = opt._rates()
-    for i in range(len(current)):
-        opt._table().check_group_lr(i, current[i])
-    return SchedulerState(
-        1,
-        kind,
-        step,
-        opt._table().kind,
-        opt._table().sizes.copy(),
-        opt._table().bases.copy(),
-        current^,
-        schedule.progress.rates.copy(),
-        schedule.progress.epoch,
-        schedule.progress.calls,
-        True,
-        integers^,
-        floats^,
-        [],
-    )
-
-
-def _restore(
-    mut schedule: _Schedule, mut opt: Some[_Schedulable], state: SchedulerState
-) raises:
-    opt._set_rates(state.current, [], schedule.owner)
-    opt._table().bases = state.bases.copy()
-    schedule.progress = _Progress(
-        state.last_epoch, state.calls, state.last.copy()
-    )
-    schedule.pending = None
-
-
 trait _Chain(Movable):
     """Ordinary schedules have one call per epoch, plus initialization."""
 
@@ -66,8 +23,21 @@ trait _Chain(Movable):
     def _core(ref self) -> ref[self] _Schedule:
         ...
 
-    def _epoch(ref self) -> ref[self] Int:
-        ...
+    def __getattr__(self, name: StaticString) raises -> Int:
+        """Read `last_epoch` from the most recent committed tick.
+
+        Args:
+            name: The attribute name.
+
+        Returns:
+            The epoch, starting at zero.
+
+        Raises:
+            For any other attribute.
+        """
+        if name != "last_epoch":
+            raise Error("unknown scheduler attribute: ", name)
+        return self._core().progress.epoch
 
     def _integers(self) -> List[Int]:
         ...
@@ -102,7 +72,7 @@ trait _Chain(Movable):
         Raises:
             For a different optimizer, capture, invalid rates or a failed write.
         """
-        self._advance(opt, self._epoch() + 1, False)
+        self._advance(opt, self._core().progress.epoch + 1, False)
 
     def _advance(
         mut self, mut opt: Some[_Schedulable], epoch: Int, explicit: Bool
@@ -116,7 +86,6 @@ trait _Chain(Movable):
         )
         var calls = self._core().progress.calls + Int(not explicit)
         self._core().apply(opt, _Progress(epoch, calls, rates^))
-        self._epoch() = epoch
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
         """Finish an interrupted write without repeating the calculation.
@@ -128,7 +97,6 @@ trait _Chain(Movable):
             Without a matching failed tick, during capture or on device failure.
         """
         self._core().recover(opt)
-        self._epoch() = self._core().progress.epoch
 
     def state_dict(
         self, opt: Some[_Schedulable], *, step: Int
@@ -145,8 +113,7 @@ trait _Chain(Movable):
         Raises:
             For invalid pairing, capture or an incomplete update.
         """
-        return _snapshot(
-            self._core(),
+        return self._core().snapshot(
             opt,
             step,
             Self._kind,
@@ -183,8 +150,11 @@ trait _Chain(Movable):
             or state.floats != self._floats()
         ):
             raise Error("invalid scheduler configuration or progress")
-        _restore(self._core(), opt, state)
-        self._epoch() = state.last_epoch
+        self._core().restore(
+            opt,
+            state,
+            _Progress(state.last_epoch, state.calls, state.last.copy()),
+        )
 
 
 def _scale(rates: List[Float64], factor: Float64) -> List[Float64]:
@@ -209,8 +179,6 @@ struct MultiStepLR(_Chain):
     var _schedule: _Schedule
     var _milestones: List[Int]
     var _gamma: Float64
-    var last_epoch: Int
-    """Most recent completed tick, starting at zero."""
 
     def __init__(
         out self,
@@ -237,7 +205,6 @@ struct MultiStepLR(_Chain):
             raise Error("invalid multiplier")
         self._milestones = milestones.copy()
         self._gamma = gamma
-        self.last_epoch = 0
         var current = opt._rates()
         var rates = _scale(current, _power(gamma, zeros))
         var bases = _bases(opt, current)
@@ -245,9 +212,6 @@ struct MultiStepLR(_Chain):
 
     def _core(ref self) -> ref[self] _Schedule:
         return self._schedule
-
-    def _epoch(ref self) -> ref[self] Int:
-        return self.last_epoch
 
     def _integers(self) -> List[Int]:
         return self._milestones.copy()
@@ -280,8 +244,6 @@ struct ExponentialLR(_Chain):
     comptime _kind = SchedulerState.EXPONENTIAL
     var _schedule: _Schedule
     var _gamma: Float64
-    var last_epoch: Int
-    """Most recent completed tick, starting at zero."""
 
     def __init__(out self, mut opt: Some[_Schedulable], gamma: Float64) raises:
         """Initialize without changing the rates.
@@ -296,14 +258,10 @@ struct ExponentialLR(_Chain):
         if not (gamma >= 0) or isinf(gamma):
             raise Error("invalid multiplier")
         self._gamma = gamma
-        self.last_epoch = 0
         self._schedule = _Schedule(opt)
 
     def _core(ref self) -> ref[self] _Schedule:
         return self._schedule
-
-    def _epoch(ref self) -> ref[self] Int:
-        return self.last_epoch
 
     def _integers(self) -> List[Int]:
         return []

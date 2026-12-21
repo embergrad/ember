@@ -17,8 +17,6 @@ struct LinearLR(_Chain):
     var _start_factor: Float64
     var _end_factor: Float64
     var _total_iters: Int
-    var last_epoch: Int
-    """Most recent completed tick, starting at zero."""
 
     def __init__(
         out self,
@@ -47,7 +45,6 @@ struct LinearLR(_Chain):
         self._start_factor = start_factor
         self._end_factor = end_factor
         self._total_iters = total_iters
-        self.last_epoch = 0
         var current = opt._rates()
         var bases = _bases(opt, current)
         var rates = _scale(current, start_factor)
@@ -55,9 +52,6 @@ struct LinearLR(_Chain):
 
     def _core(ref self) -> ref[self] _Schedule:
         return self._schedule
-
-    def _epoch(ref self) -> ref[self] Int:
-        return self.last_epoch
 
     def _integers(self) -> List[Int]:
         return [self._total_iters]

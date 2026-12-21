@@ -68,7 +68,7 @@ def _check_chain(
     var x = Float32(0)
     var y = Float32(0)
     for t in range(15):
-        assert_equal(s._epoch(), t)
+        assert_equal(s.last_epoch, t)
         var copy = s.get_last_lr()
         copy[0] = 99
         _bits(s.get_last_lr(), reference)

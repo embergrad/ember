@@ -28,8 +28,22 @@ struct LambdaLR(Movable):
     var _schedule: _Schedule
     var _callbacks: List[_Callback]
     var _shared: Bool
-    var last_epoch: Int
-    """Last completed epoch, starting at zero."""
+
+    def __getattr__(self, name: StaticString) raises -> Int:
+        """Read the committed `last_epoch`.
+
+        Args:
+            name: The attribute name.
+
+        Returns:
+            Last completed epoch, starting at zero.
+
+        Raises:
+            For any other attribute.
+        """
+        if name != "last_epoch":
+            raise Error("unknown LambdaLR attribute: ", name)
+        return self._schedule.progress.epoch
 
     def __init__(
         out self, mut opt: Some[_Schedulable], lr_lambda: _Callback
@@ -69,7 +83,6 @@ struct LambdaLR(Movable):
         var rates = _evaluate(lr_lambda, bases, 0)
         self._callbacks = lr_lambda^
         self._shared = False
-        self.last_epoch = 0
         self._schedule = _Schedule(opt, rates, [], bases)
 
     def get_last_lr(self) -> List[Float64]:
@@ -101,7 +114,6 @@ struct LambdaLR(Movable):
         var rates = _evaluate(self._callbacks, opt._table().bases, epoch)
         var calls = self._schedule.progress.calls + Int(not explicit)
         self._schedule.apply(opt, _Progress(epoch, calls, rates^))
-        self.last_epoch = epoch
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
         """Finish a failed tick without reevaluating callbacks.
@@ -113,7 +125,6 @@ struct LambdaLR(Movable):
             Without a matching failed tick, during capture or on device failure.
         """
         self._schedule.recover(opt)
-        self.last_epoch = self._schedule.progress.epoch
 
     def state_dict(
         self, opt: Some[_Schedulable], *, step: Int
@@ -179,10 +190,8 @@ struct LambdaLR(Movable):
             or state.integers != [Int(self._shared)]
         ):
             raise Error("invalid LambdaLR configuration or progress")
-        opt._set_rates(state.current, [], self._schedule.owner)
-        opt._table().bases = state.bases.copy()
-        self._schedule.progress = _Progress(
-            state.last_epoch, state.calls, state.last.copy()
+        self._schedule.restore(
+            opt,
+            state,
+            _Progress(state.last_epoch, state.calls, state.last.copy()),
         )
-        self._schedule.pending = None
-        self.last_epoch = state.last_epoch

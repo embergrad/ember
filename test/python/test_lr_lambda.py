@@ -6,7 +6,7 @@ import pytest
 import ember
 from ember.optim import SGD
 from ember.optim.lr_scheduler.lr_lambda import LambdaLR
-from test_lr_scheduler import _build, _same
+from test_lr_scheduler import FAULT_INJECTION, _build, _same
 
 
 @pytest.mark.parametrize(
@@ -80,10 +80,18 @@ def test_bad_second_result_is_atomic(invalid):
     _same(before, s.state_dict(step=0))
 
 
+@FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 def test_no_callback_on_capture_or_recovery():
     _, opt, _ = _build(SGD, "gpu")
     calls = []
+    opt._opt._fail_after(1)
+    with pytest.raises(Exception, match="injected"):
+        LambdaLR(opt, lambda t: calls.append(t) or 0.5)
+    opt.recover()
+    assert calls == [0, 0] and opt._bases is None
+    assert opt._opt.rates() == [0.05, 0.125]
+    calls.clear()
     s = LambdaLR(opt, lambda t: calls.append(t) or 1 / (1 + t))
     with pytest.raises(Exception, match="capture"):
         ember.capture(s.step)
@@ -93,4 +101,4 @@ def test_no_callback_on_capture_or_recovery():
     assert s.last_epoch == 0
     s.recover()
     assert calls == [0, 0, 1, 1]
-    assert s.get_last_lr() == [0.05, 0.125]
+    assert s.get_last_lr() == [0.025, 0.0625]

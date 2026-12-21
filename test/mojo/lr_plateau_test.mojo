@@ -73,7 +73,7 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
         else:
             s.step(opt, metric)
         _ = reference.step(metric)
-        assert_equal(s.best, Float64(py=reference.best))
+        assert_equal(s.best(), Float64(py=reference.best))
         assert_equal(s.num_bad_epochs, Int(py=reference.num_bad_epochs))
         assert_equal(s.cooldown_counter, Int(py=reference.cooldown_counter))
     assert_true(s.get_last_lr() == floors)
@@ -87,7 +87,7 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     assert_equal(resumed.cooldown_counter, 1)
     resumed.step(opt, 0.7)
     assert_equal(resumed.num_bad_epochs, 0)
-    assert_equal(resumed.best, Float64(0.5))
+    assert_equal(resumed.best(), Float64(0.5))
     state.integers[4] = 2
     with assert_raises():
         resumed.load_state_dict(opt, state, step=19)
@@ -104,7 +104,7 @@ def _check(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     )
     high.step(opt, 1)
     high.step(opt, 1.5)
-    assert_equal(high.best, Float64(1))
+    assert_equal(high.best(), Float64(1))
     assert_equal(opt.group_lr_exact(0), Float64(0.25))
 
 

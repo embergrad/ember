@@ -10,13 +10,6 @@ from ember.optim.lr_state import SchedulerState
 from ember.optim.state import _Schedulable
 
 
-@fieldwise_init
-struct _History(Movable):
-    var best: Float64
-    var bad: Int
-    var remaining: Int
-
-
 def _worst(maximize: Bool) -> Float64:
     var infinity = bitcast[DType.float64](UInt64(0x7FF0000000000000))
     return -infinity if maximize else infinity
@@ -37,15 +30,34 @@ struct ReduceLROnPlateau(Movable):
     var _factor: Float64
     var _eps: Float64
     var _floors: List[Float64]
-    var _pending: Optional[_History]
-    var last_epoch: Int
-    """Number of completed validation epochs."""
-    var best: Float64
-    """Best metric observed, initially the worst infinity for this mode."""
-    var num_bad_epochs: Int
-    """Consecutive bad epochs outside cooldown."""
-    var cooldown_counter: Int
-    """Remaining cooldown epochs."""
+
+    def __getattr__(self, name: StaticString) raises -> Int:
+        """Read the counters of the last successful transition.
+
+        Args:
+            name: `last_epoch`, `num_bad_epochs` or `cooldown_counter`.
+
+        Returns:
+            Completed epochs, consecutive bad epochs or cooldown remaining.
+
+        Raises:
+            For any other attribute.
+        """
+        if name == "last_epoch":
+            return self._schedule.progress.epoch
+        if name == "num_bad_epochs":
+            return self._schedule.progress.integers[0]
+        if name == "cooldown_counter":
+            return self._schedule.progress.integers[1]
+        raise Error("unknown ReduceLROnPlateau attribute: ", name)
+
+    def best(self) -> Float64:
+        """Read the best validation metric.
+
+        Returns:
+            The best metric, initially the worst infinity for this mode.
+        """
+        return self._schedule.progress.floats[0]
 
     def __init__(
         out self,
@@ -105,12 +117,9 @@ struct ReduceLROnPlateau(Movable):
         self._eps = eps
         self._patience = patience
         self._cooldown = cooldown
-        self.last_epoch = 0
-        self.best = _worst(self._maximize)
-        self.num_bad_epochs = 0
-        self.cooldown_counter = 0
-        self._pending = None
         self._schedule = _Schedule(opt)
+        self._schedule.progress.integers = [0, 0]
+        self._schedule.progress.floats = [_worst(self._maximize)]
 
     def get_last_lr(self) -> List[Float64]:
         """Read rates without changing the metric history.
@@ -135,12 +144,11 @@ struct ReduceLROnPlateau(Movable):
         if not len(opt._table().bases):
             raise Error("restore the paired scheduler state before stepping")
         var delta = self._threshold if self._maximize else -self._threshold
-        var limit = (
-            _mul_rn(self.best, 1 + delta) if self._relative else self.best
-            + delta
-        )
+        var best = self.best()
+        var limit = _mul_rn(best, 1 + delta) if self._relative else best + delta
         var better = metrics > limit if self._maximize else metrics < limit
-        var best = metrics if better else self.best
+        if better:
+            best = metrics
         var bad = (
             0 if better or self.cooldown_counter else self.num_bad_epochs + 1
         )
@@ -156,21 +164,13 @@ struct ReduceLROnPlateau(Movable):
             bad = 0
             remaining = self._cooldown
         var next = _Progress(
-            self.last_epoch + 1, self._schedule.progress.calls + 1, rates^
+            self.last_epoch + 1,
+            self._schedule.progress.calls + 1,
+            rates^,
+            [bad, remaining],
+            [best],
         )
-        try:
-            self._schedule.apply(opt, next^)
-        except e:
-            if self._schedule.pending:
-                self._pending = _History(best, bad, remaining)
-            raise e^
-        self._commit(_History(best, bad, remaining))
-
-    def _commit(mut self, history: _History):
-        self.last_epoch = self._schedule.progress.epoch
-        self.best = history.best
-        self.num_bad_epochs = history.bad
-        self.cooldown_counter = history.remaining
+        self._schedule.apply(opt, next^)
 
     def recover(mut self, mut opt: Some[_Schedulable]) raises:
         """Finish a failed tick without consuming a second metric.
@@ -182,8 +182,6 @@ struct ReduceLROnPlateau(Movable):
             Without a matching failed tick, during capture or on device failure.
         """
         self._schedule.recover(opt)
-        var history = self._pending.take()
-        self._commit(history)
 
     def _integers(self, bad: Int, remaining: Int) -> List[Int]:
         return [
@@ -237,7 +235,7 @@ struct ReduceLROnPlateau(Movable):
             self._schedule.progress.calls,
             True,
             self._integers(self.num_bad_epochs, self.cooldown_counter),
-            self._floats(self.best),
+            self._floats(self.best()),
             [],
         )
 
@@ -292,11 +290,14 @@ struct ReduceLROnPlateau(Movable):
             )
         ):
             raise Error("invalid plateau configuration or history")
-        opt._set_rates(state.current, [], self._schedule.owner)
-        opt._table().bases = state.bases.copy()
-        self._schedule.progress = _Progress(
-            state.last_epoch, state.calls, state.last.copy()
+        self._schedule.restore(
+            opt,
+            state,
+            _Progress(
+                state.last_epoch,
+                state.calls,
+                state.last.copy(),
+                [bad, remaining],
+                [best],
+            ),
         )
-        self._schedule.pending = None
-        self._pending = None
-        self._commit(_History(best, bad, remaining))

@@ -8,7 +8,7 @@ import pytest
 import ember
 from ember.optim import SGD
 from ember.optim.lr_scheduler.lr_plateau import ReduceLROnPlateau
-from test_lr_scheduler import _build, _same
+from test_lr_scheduler import FAULT_INJECTION, _build, _same
 
 
 @pytest.mark.parametrize(
@@ -119,6 +119,7 @@ def test_resume_and_invalid_history(tmp_path, ticks):
         _same(s.state_dict(step=t + 18), resumed.state_dict(step=t + 18))
 
 
+@FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 def test_failed_write_stages_history():
     _, opt, _ = _build(SGD, "gpu")

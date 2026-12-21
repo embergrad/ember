@@ -219,24 +219,12 @@ struct ReduceLROnPlateau(Movable):
         Raises:
             On optimizer mismatch, invalid step, capture or incomplete update.
         """
-        self._schedule.check(opt)
-        if step < 0 or not len(opt._table().bases):
-            raise Error("invalid training step or missing scheduler bases")
-        return SchedulerState(
-            1,
-            SchedulerState.PLATEAU,
+        return self._schedule.snapshot(
+            opt,
             step,
-            opt._table().kind,
-            opt._table().sizes.copy(),
-            opt._table().bases.copy(),
-            opt._rates(),
-            self.get_last_lr(),
-            self.last_epoch,
-            self._schedule.progress.calls,
-            True,
+            SchedulerState.PLATEAU,
             self._integers(self.num_bad_epochs, self.cooldown_counter),
             self._floats(self.best()),
-            [],
         )
 
     def load_state_dict(

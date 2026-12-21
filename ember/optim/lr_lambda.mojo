@@ -141,24 +141,8 @@ struct LambdaLR(Movable):
         Raises:
             On optimizer mismatch, invalid step, capture or incomplete update.
         """
-        self._schedule.check(opt)
-        if step < 0 or not len(opt._table().bases):
-            raise Error("invalid training step or missing scheduler bases")
-        return SchedulerState(
-            1,
-            SchedulerState.LAMBDA,
-            step,
-            opt._table().kind,
-            opt._table().sizes.copy(),
-            opt._table().bases.copy(),
-            opt._rates(),
-            self.get_last_lr(),
-            self.last_epoch,
-            self._schedule.progress.calls,
-            True,
-            [Int(self._shared)],
-            [],
-            [],
+        return self._schedule.snapshot(
+            opt, step, SchedulerState.LAMBDA, [Int(self._shared)], []
         )
 
     def load_state_dict(

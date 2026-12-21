@@ -1,21 +1,13 @@
 """Reduce group rates after consecutive non-improving validation metrics."""
 
 import math
-from dataclasses import dataclass
 from numbers import Integral, Real
 
 import numpy as np
 
 from ..._api import _Optimizer, _rate
 from .base import _Progress, _Schedule
-from .state import _checked, _Kind, _snapshot
-
-
-@dataclass(frozen=True)
-class _PlateauProgress(_Progress):
-    best: float
-    bad: int
-    cooldown: int
+from .state import _Kind
 
 
 def _nonnegative(name, value):
@@ -48,6 +40,7 @@ class ReduceLROnPlateau(_Schedule):
     """
 
     _kind = _Kind.PLATEAU
+    _history_keys = ("best", "num_bad_epochs", "cooldown_counter")
 
     def __init__(
         self,
@@ -85,23 +78,22 @@ class ReduceLROnPlateau(_Schedule):
             raise ValueError("expected one min_lr per group")
         self.min_lrs = tuple(_rate(_nonnegative("min_lr", f)) for f in floors)
         self._worst = math.inf if mode == "min" else -math.inf
-        super().__init__(optimizer)
-        self._progress = _PlateauProgress(0, 1, self._progress.rates, self._worst, 0, 0)
+        super().__init__(optimizer, integers=(0, 0), floats=(self._worst,))
 
     @property
     def best(self) -> float:
         """Best metric so far, initially the worst infinity for this mode."""
-        return self._progress.best
+        return self._progress.floats[0]
 
     @property
     def num_bad_epochs(self) -> int:
         """Consecutive bad epochs outside cooldown."""
-        return self._progress.bad
+        return self._progress.integers[0]
 
     @property
     def cooldown_counter(self) -> int:
         """Remaining cooldown epochs."""
-        return self._progress.cooldown
+        return self._progress.integers[1]
 
     def step(self, metrics: float) -> None:
         """Record one host metric after validation, outside capture.
@@ -128,13 +120,12 @@ class ReduceLROnPlateau(_Schedule):
                     rates[i] = new
             bad, remaining = 0, self.cooldown
         self._apply(
-            _PlateauProgress(
+            _Progress(
                 self.last_epoch + 1,
                 self._progress.calls + 1,
                 tuple(rates),
-                best,
-                bad,
-                remaining,
+                (bad, remaining),
+                (best,),
             )
         )
 
@@ -148,44 +139,12 @@ class ReduceLROnPlateau(_Schedule):
             "threshold": np.array(self.threshold, np.float64),
             "eps": np.array(self.eps, np.float64),
             "min_lrs": np.array(self.min_lrs, np.float64),
-        }
-
-    def state_dict(self, *, step: int) -> dict[str, np.ndarray]:
-        """Save rate and metric history after validation.
-
-        :param step: Completed training step paired with the optimizer save.
-        :return: Independent numeric arrays in scheduler format v1.
-        """
-        return {
-            **super().state_dict(step=step),
             "best": np.array(self.best, np.float64),
             "num_bad_epochs": np.array(self.num_bad_epochs, np.int64),
             "cooldown_counter": np.array(self.cooldown_counter, np.int64),
         }
 
-    def load_state_dict(self, state, *, step: int) -> None:
-        """Restore metric history without consuming a new metric.
-
-        :param state: Numeric arrays from ``state_dict``.
-        :param step: Completed training step from the optimizer checkpoint.
-        :raises ValueError: For incompatible snapshots or invalid counters.
-        """
-        expected = _snapshot(self, step, self.optimizer._opt.rates())
-        data = dict(state)
-        for key, dtype in (
-            ("best", np.float64),
-            ("num_bad_epochs", np.int64),
-            ("cooldown_counter", np.int64),
-        ):
-            value = data.get(key)
-            if (
-                not isinstance(value, np.ndarray)
-                or value.shape != ()
-                or value.dtype != dtype
-            ):
-                raise ValueError(f"invalid plateau history: {key}")
-            expected[key] = value
-        _checked(data, expected)
+    def _unpack(self, data):
         epoch, calls = int(data["last_epoch"]), int(data["calls"])
         best = float(data["best"])
         bad, remaining = int(data["num_bad_epochs"]), int(data["cooldown_counter"])
@@ -202,7 +161,6 @@ class ReduceLROnPlateau(_Schedule):
             )
         ):
             raise ValueError("invalid plateau progress")
-        self.optimizer._bases = tuple(data["bases"].tolist())
-        self._progress = _PlateauProgress(
-            epoch, calls, tuple(data["last"].tolist()), best, bad, remaining
+        return _Progress(
+            epoch, calls, tuple(data["last"].tolist()), (bad, remaining), (best,)
         )

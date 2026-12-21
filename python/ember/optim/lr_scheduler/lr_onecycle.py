@@ -136,9 +136,13 @@ class OneCycleLR(_Schedule):
         rates, momentum = self._proposal(0)
         if cycle_momentum and "momentum" in optimizer._keys:
             # Tick one catches a rise from zero even with a fractional peak.
-            for end in (1, *ends):
-                if 0 < end < self.total_steps and end == int(end):
-                    _, row = self._proposal(int(end))
+            ticks = {1}
+            # Cosine can round to the endpoint on either neighboring tick.
+            for end in ends:
+                ticks.update((math.floor(end), math.ceil(end)))
+            for tick in ticks:
+                if 0 < tick < self.total_steps:
+                    _, row = self._proposal(tick)
                     if any((a == 0) != (b == 0) for a, b in zip(momentum, row)):
                         raise ValueError(
                             "SGD and RMSprop momentum cannot switch between zero "

@@ -1,7 +1,7 @@
 """One cycle of batch rates and optional inverse momentum."""
 
 from std.ffi import external_call
-from std.math import isinf
+from std.math import ceil, floor, isinf
 from std.utils import Variant
 
 from ember.kernels.cpu.optim import _mul_rn
@@ -206,9 +206,15 @@ struct OneCycleLR(Movable):
         if cycle_momentum and opt._table().kind != _Kinds.ADAM:
             # Tick one catches a rise from zero even with a fractional peak.
             var ticks: List[Int] = [1] if total > 1 else []
+            # Cosine can round to the endpoint on either neighboring tick.
             for end in cycle.ends:
-                if end > 1 and end < Float64(total) and Float64(Int(end)) == end:
-                    ticks.append(Int(end))
+                for tick in [floor(end), ceil(end)]:
+                    if (
+                        tick > 1
+                        and tick < Float64(total)
+                        and Int(tick) not in ticks
+                    ):
+                        ticks.append(Int(tick))
             for tick in ticks:
                 var row = cycle.proposal(tick)
                 for i in range(n):

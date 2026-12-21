@@ -98,6 +98,38 @@ def test_structural_change_rejected_before_initialization(kind, strategy):
 
 
 @pytest.mark.parametrize("kind", [SGD, RMSprop])
+@pytest.mark.parametrize("pct_start", [0.29, 0.07])
+def test_cosine_rounds_to_zero_on_either_side_of_peak(kind, pct_start):
+    _, opt, update = _build(kind)
+    before = opt.state_dict()
+    options = dict(total_steps=100, pct_start=pct_start, base_momentum=0)
+    with pytest.raises(ValueError, match="momentum cannot switch"):
+        OneCycleLR(opt, 0.1, **options)
+    _same(before, opt.state_dict())
+    assert opt._bases is None
+
+    # The same tick on the linear curve still has positive momentum.
+    s = OneCycleLR(opt, 0.1, anneal_strategy="linear", **options)
+    for _ in range(round(pct_start * 100) - 1):
+        update()
+        s.step()
+    assert 0 < opt.param_groups[0]["momentum"] < 1e-15
+
+
+@pytest.mark.parametrize("kind", [SGD, RMSprop])
+def test_manual_buffer_change_before_first_update_still_blocks_tick(kind):
+    _, opt, update = _build(kind)
+    s = OneCycleLR(opt, [0.1, 0.2], 10)
+    opt.param_groups[1]["momentum"] = 0
+    update()
+    before = opt.state_dict()
+    with pytest.raises(ValueError, match="momentum buffers"):
+        s.step()
+    assert s.last_epoch == 0
+    _same(before, opt.state_dict())
+
+
+@pytest.mark.parametrize("kind", [SGD, RMSprop])
 def test_fractional_peak_and_constant_zero_keep_buffer_layout(kind):
     _, opt, update = _build(kind)
     s = OneCycleLR(opt, 0.1, 11, base_momentum=0, max_momentum=[0, 0.95])

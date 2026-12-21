@@ -132,6 +132,13 @@ def _adam(device: Device, replay: Bool, mut results: TensorTestResults) raises:
 def _momentum(device: Device) raises:
     var p = _parameter(device)
     var opt = SGD[F32]([ParamRef(p)], lr=0.25)
+    # Peaks just below tick 28 and just above tick 6 both round to zero.
+    for pct in [Float64(0.29), Float64(0.07)]:
+        with assert_raises(contains="momentum cannot switch"):
+            _ = OneCycleLR(opt, 0.1, 100, pct_start=pct, base_momentum=0.0)
+    assert_equal(opt.group_lr_exact(0), Float64(0.25))
+    assert_equal(len(opt._groups.bases), 0)
+    assert_true(not opt.state_dict().has_buffer("momentum_buffer", 0))
     _ = StepLR(opt, 2)
     var s = OneCycleLR(opt, 0.1, total_steps=10, anneal_strategy="linear")
     assert_equal(opt._groups.bases[0], Float64(0.004))

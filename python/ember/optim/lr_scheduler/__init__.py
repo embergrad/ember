@@ -3,10 +3,12 @@
 from .step import StepLR
 from .lr_decay import MultiStepLR, ExponentialLR
 from .lr_linear import LinearLR
+from .lr_cosine import CosineAnnealingLR
 
 __all__ = [
     "StepLR",
     "MultiStepLR",
     "ExponentialLR",
     "LinearLR",
+    "CosineAnnealingLR",
 ]

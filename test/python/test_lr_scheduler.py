@@ -9,7 +9,7 @@ import ember
 from ember.optim import Adagrad, Adam, AdamW, RMSprop, SGD
 from ember.optim.lr_scheduler import StepLR
 from ember.optim.lr_scheduler.base import _Progress, _Schedule
-from ember.optim.lr_scheduler.state import _SEQUENTIAL_KINDS, _checked
+from ember.optim.lr_scheduler.state import _SEQUENTIAL_KINDS, _Kind
 from ember.optim.lr_scheduler.step import _step_rates
 
 GPU = pytest.param("gpu", marks=pytest.mark.skipif(not ember.gpu_count(), reason="GPU"))
@@ -180,15 +180,59 @@ def test_strict_snapshot_rejects_before_mutation():
         _same(snapshot, s.state_dict(step=71))
 
 
-def test_history_keeps_schema_and_configuration_checks():
-    template = {"best": np.array(1.0), "factor": np.array(0.25)}
-    saved = {**template, "best": np.array(0.75)}
-    with pytest.raises(ValueError, match="best"):
-        _checked(saved, template)
-    assert _checked(saved, template, history_keys=("best",))["best"] == 0.75
-    for key, bad in [("best", [0.75]), ("best", np.float32(0.75)), ("factor", 0.5)]:
+@pytest.mark.parametrize("device", ["cpu", GPU])
+def test_history_round_trip(tmp_path, device):
+    class History(_Schedule):
+        _kind = _Kind.PLATEAU
+        _history_keys = ("counters", "best")
+
+        def _configuration(self):
+            return {
+                "factor": np.array(0.25),
+                "counters": np.array(self._progress.integers, np.int64),
+                "best": np.array(self._progress.floats[0], np.float64),
+            }
+
+        def _unpack(self, data):
+            if (data["counters"] < 0).any():
+                raise ValueError("invalid counters")
+            return _Progress(
+                int(data["last_epoch"]),
+                int(data["calls"]),
+                tuple(data["last"].tolist()),
+                tuple(data["counters"].tolist()),
+                (float(data["best"]),),
+            )
+
+    _, opt, _ = _build(SGD, device)
+    s = History(opt, integers=(0, 0), floats=(math.inf,))
+    tick = _Progress(1, 2, (0.5, 0.125), (3, 4), (0.875,))
+    if device == "gpu" and hasattr(opt._opt, "_fail_after"):
+        opt._opt._fail_after(1)
+        with pytest.raises(Exception, match="injected"):
+            s._apply(tick)
+        assert s._progress == _Progress(0, 1, (0.1, 0.25), (0, 0), (math.inf,))
+        s.recover()
+    else:
+        s._apply(tick)
+    saved = s.state_dict(step=9)
+    np.savez(tmp_path / "history.npz", **saved)
+    _, fresh, _ = _build(SGD, device)
+    resumed = History(fresh, integers=(0, 0), floats=(math.inf,))
+    fresh.load_state_dict(opt.state_dict())
+    for key, bad in [
+        ("best", [0.75]),
+        ("best", np.float32(0.75)),
+        ("counters", [1, -1]),
+        ("factor", 0.5),
+    ]:
         with pytest.raises(ValueError, match=key):
-            _checked({**saved, key: np.array(bad)}, template, history_keys=("best",))
+            resumed.load_state_dict({**saved, key: np.array(bad)}, step=9)
+        assert resumed.last_epoch == 0 and fresh._bases is None
+    with np.load(tmp_path / "history.npz", allow_pickle=False) as data:
+        resumed.load_state_dict(data, step=9)
+    assert resumed._progress == tick
+    _same(saved, resumed.state_dict(step=9))
 
 
 @pytest.mark.parametrize("kind", KINDS)

@@ -12,6 +12,7 @@ from ember.optim import (
     Optimizer,
     RMSprop,
     SGD,
+    SchedulerState,
     StepLR,
 )
 from ember.optim.lr_scheduler import _Progress, _Schedule, _step_rates
@@ -222,18 +223,49 @@ def _other_group(device: Device) raises:
         assert_equal(p.value.cpu().load(0), Float32(-1))
 
 
-def _history_and_restore() raises:
-    var p = _parameter(Device.gpu())
+def _history_and_restore(device: Device) raises:
+    var p = _parameter(device)
     var opt = SGD[F32]([ParamRef(p)], lr=0.25)
     var schedule = _Schedule(opt)
-    opt._groups._fail_after = 1
-    with assert_raises(contains="injected"):
+    if device.is_gpu():
+        opt._groups._fail_after = 1
+        with assert_raises(contains="injected"):
+            schedule.apply(opt, _Progress(1, 2, [0.5], [3, 4], [0.875]))
+        assert_equal(len(schedule.progress.integers), 0)
+        assert_equal(len(schedule.progress.floats), 0)
+        schedule.recover(opt)
+    else:
         schedule.apply(opt, _Progress(1, 2, [0.5], [3, 4], [0.875]))
-    assert_equal(len(schedule.progress.integers), 0)
-    assert_equal(len(schedule.progress.floats), 0)
-    schedule.recover(opt)
-    assert_true(schedule.progress.integers == [3, 4])
-    assert_equal(schedule.progress.floats[0], Float64(0.875))
+    var history = schedule.snapshot(
+        opt,
+        9,
+        SchedulerState.PLATEAU,
+        schedule.progress.integers.copy(),
+        schedule.progress.floats.copy(),
+    )
+    var q = _parameter(device)
+    var fresh = SGD[F32]([ParamRef(q)], lr=0.125)
+    var resumed = _Schedule(fresh)
+    fresh.load_state_dict(opt.state_dict())
+    history._check(fresh, 9, SchedulerState.PLATEAU)
+    resumed.restore(
+        fresh,
+        history,
+        _Progress(
+            history.last_epoch,
+            history.calls,
+            history.last.copy(),
+            history.integers.copy(),
+            history.floats.copy(),
+        ),
+    )
+    history.integers[0] = 0
+    assert_true(resumed.progress.integers == [3, 4])
+    assert_equal(resumed.progress.floats[0], Float64(0.875))
+    assert_equal(resumed.progress.epoch, 1)
+    assert_equal(fresh.group_lr_exact(0), Float64(0.5))
+    if not device.is_gpu():
+        return
 
     var s = StepLR(opt, 1, 0.5)
     var saved = opt.state_dict()
@@ -372,13 +404,14 @@ def lr_scheduler_test() raises:
     _resume(Device.cpu())
     _validate(Device.cpu())
     _other_group(Device.cpu())
+    _history_and_restore(Device.cpu())
     if gpu_count():
         _chain(Device.gpu(), False, results)
         _chain(Device.gpu(), True, results)
         _resume(Device.gpu())
         _validate(Device.gpu())
         _other_group(Device.gpu())
-        _history_and_restore()
+        _history_and_restore(Device.gpu())
         _failure(1)
         _failure(2)
         _graphs()

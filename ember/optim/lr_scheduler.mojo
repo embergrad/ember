@@ -107,6 +107,38 @@ struct _Schedule(Movable):
         if Int(self.replay_guard.ptr()) != Int(opt._table().replay_guard.ptr()):
             raise Error("scheduler belongs to another optimizer")
 
+    def snapshot(
+        self,
+        opt: Some[_Schedulable],
+        step: Int,
+        kind: Int,
+        var integers: List[Int],
+        var floats: List[Float64],
+    ) raises -> SchedulerState:
+        """Each family packs its configuration and history in the two vectors."""
+        self.check(opt)
+        if step < 0 or not len(opt._table().bases):
+            raise Error("invalid training step or missing scheduler bases")
+        var current = opt._rates()
+        for i in range(len(current)):
+            opt._table().check_group_lr(i, current[i])
+        return SchedulerState(
+            1,
+            kind,
+            step,
+            opt._table().kind,
+            opt._table().sizes.copy(),
+            opt._table().bases.copy(),
+            current^,
+            self.progress.rates.copy(),
+            self.progress.epoch,
+            self.progress.calls,
+            True,
+            integers^,
+            floats^,
+            [],
+        )
+
     def restore(
         mut self,
         mut opt: Some[_Schedulable],
@@ -258,27 +290,8 @@ struct StepLR(Movable):
         Raises:
             For a mismatched optimizer, capture, incomplete update or invalid step.
         """
-        self._schedule.check(opt)
-        if step < 0 or not len(opt._table().bases):
-            raise Error("invalid training step or missing scheduler bases")
-        var current = opt._rates()
-        for i in range(len(current)):
-            opt._table().check_group_lr(i, current[i])
-        return SchedulerState(
-            1,
-            SchedulerState.STEP,
-            step,
-            opt._table().kind,
-            opt._table().sizes.copy(),
-            opt._table().bases.copy(),
-            current^,
-            self.get_last_lr(),
-            self._schedule.progress.epoch,
-            self._schedule.progress.calls,
-            True,
-            [self._step_size],
-            [self._gamma],
-            [],
+        return self._schedule.snapshot(
+            opt, step, SchedulerState.STEP, [self._step_size], [self._gamma]
         )
 
     def load_state_dict(

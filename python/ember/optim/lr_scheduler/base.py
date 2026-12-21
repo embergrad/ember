@@ -13,15 +13,21 @@ class _Progress:
     epoch: int
     calls: int
     rates: tuple[float, ...]
+    integers: tuple[int, ...] = ()
+    floats: tuple[float, ...] = ()
 
 
 class _Schedule:
     _history_keys = ()
 
-    def __init__(self, optimizer, rates=None, momentum=(), bases=None):
+    def __init__(
+        self, optimizer, rates=None, momentum=(), bases=None, *, integers=(), floats=()
+    ):
         """Pass the evaluated tick-zero proposal for schedules that change rows.
         Only OneCycle replaces existing bases. An interrupted constructor has
         no surviving scheduler, so the optimizer owns the proposed rows.
+        Pack history into named arrays in `_configuration`, list their keys in
+        `_history_keys` and validate their values in `_unpack` before restoring.
         """
         if not isinstance(optimizer, _Optimizer):
             raise TypeError("expected an Ember optimizer")
@@ -33,11 +39,12 @@ class _Schedule:
             bases = tuple(map(_rate, bases))
             if len(bases) != len(current):
                 raise ValueError("expected one scheduler base per group")
+        initial = current if rates is None else tuple(rates)
+        progress = _Progress(0, 1, initial, tuple(integers), tuple(floats))
         if rates is None and not len(momentum):
-            self._progress = _Progress(0, 1, current)
+            self._progress = progress
         else:
-            initial = current if rates is None else tuple(rates)
-            self._apply(_Progress(0, 1, initial), momentum, initializing=True)
+            self._apply(progress, momentum, initializing=True)
         optimizer._bases = bases
 
     @property

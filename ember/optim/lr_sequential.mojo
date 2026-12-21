@@ -3,8 +3,10 @@
 from std.memory import ArcPointer, bitcast
 
 from ember.optim import LRScheduler
-from ember.optim.lr_decay import _Chain
+from ember.optim.lr_cosine import CosineAnnealingLR
+from ember.optim.lr_decay import ExponentialLR, MultiStepLR, _Chain
 from ember.optim.lr_lambda import LambdaLR, _evaluate
+from ember.optim.lr_linear import LinearLR
 from ember.optim.lr_restarts import CosineAnnealingWarmRestarts, _grow
 from ember.optim.lr_scheduler import StepLR, _Progress, _Schedule, _step_rates
 from ember.optim.lr_state import SchedulerState
@@ -25,69 +27,19 @@ def _local(milestones: List[Int], i: Int, epoch: Int) -> Int:
 
 
 def _core(ref child: LRScheduler) raises -> ref[child] _Schedule:
-    comptime for i in range(len(LRScheduler.Ts)):
-        comptime T = LRScheduler.Ts[i]
-        if child.isa[T]():
-            return child[T]._schedule
-    raise Error("unknown SequentialLR child")
-
-
-def _proposal(
-    child: StepLR,
-    epoch: Int,
-    bases: List[Float64],
-    current: List[Float64],
-    explicit: Bool,
-) -> _Progress:
-    var rates = _step_rates(
-        epoch, child._step_size, child._gamma, bases, current, explicit=explicit
-    )
-    return _Progress(epoch, epoch + 1, rates^)
-
-
-def _proposal(
-    child: LambdaLR,
-    epoch: Int,
-    bases: List[Float64],
-    current: List[Float64],
-    explicit: Bool,
-) raises -> _Progress:
-    return _Progress(
-        epoch, epoch + 1, _evaluate(child._callbacks, bases, epoch)
-    )
-
-
-def _proposal(
-    child: Some[_Chain],
-    epoch: Int,
-    bases: List[Float64],
-    current: List[Float64],
-    explicit: Bool,
-) raises -> _Progress:
-    var rates = child._rates(epoch, bases, current, explicit=explicit)
-    return _Progress(epoch, epoch + 1, rates^)
-
-
-def _proposal(
-    child: CosineAnnealingWarmRestarts,
-    epoch: Int,
-    bases: List[Float64],
-    current: List[Float64],
-    explicit: Bool,
-) raises -> _Progress:
-    var jump = Optional[Float64]()
-    if epoch == 0:
-        jump = Float64(0)
-    return child._proposal(child._schedule.progress, bases, jump, epoch == 0)
-
-
-def _parent(epoch: Int, index: Int, child: _Progress) -> _Progress:
-    var history = [index]
-    for x in child.integers:
-        history.append(x)
-    return _Progress(
-        epoch, epoch + 1, child.rates.copy(), history^, child.floats.copy()
-    )
+    if child.isa[StepLR]():
+        return child[StepLR]._schedule
+    if child.isa[LambdaLR]():
+        return child[LambdaLR]._schedule
+    if child.isa[MultiStepLR]():
+        return child[MultiStepLR]._core()
+    if child.isa[ExponentialLR]():
+        return child[ExponentialLR]._core()
+    if child.isa[LinearLR]():
+        return child[LinearLR]._core()
+    if child.isa[CosineAnnealingLR]():
+        return child[CosineAnnealingLR]._core()
+    return child[CosineAnnealingWarmRestarts]._schedule
 
 
 def _propose(
@@ -97,27 +49,66 @@ def _propose(
     current: List[Float64],
     explicit: Bool,
 ) raises -> _Progress:
-    comptime for i in range(len(LRScheduler.Ts)):
-        comptime T = LRScheduler.Ts[i]
-        if child.isa[T]():
-            return _proposal(child[T], epoch, bases, current, explicit)
-    raise Error("unknown SequentialLR child")
+    var rates: List[Float64]
+    if child.isa[StepLR]():
+        ref s = child[StepLR]
+        rates = _step_rates(
+            epoch, s._step_size, s._gamma, bases, current, explicit=explicit
+        )
+    elif child.isa[LambdaLR]():
+        rates = _evaluate(child[LambdaLR]._callbacks, bases, epoch)
+    elif child.isa[MultiStepLR]():
+        rates = child[MultiStepLR]._rates(
+            epoch, bases, current, explicit=explicit
+        )
+    elif child.isa[ExponentialLR]():
+        rates = child[ExponentialLR]._rates(
+            epoch, bases, current, explicit=explicit
+        )
+    elif child.isa[LinearLR]():
+        rates = child[LinearLR]._rates(epoch, bases, current, explicit=explicit)
+    elif child.isa[CosineAnnealingLR]():
+        rates = child[CosineAnnealingLR]._rates(
+            epoch, bases, current, explicit=explicit
+        )
+    else:
+        ref restart = child[CosineAnnealingWarmRestarts]
+        var jump = Optional[Float64]()
+        if epoch == 0:
+            jump = Float64(0)
+        return restart._proposal(
+            restart._schedule.progress, bases, jump, epoch == 0
+        )
+    return _Progress(epoch, epoch + 1, rates^)
 
 
-def _matches(child: StepLR, state: SchedulerState) -> Bool:
-    return (
-        state.kind == SchedulerState.STEP
-        and state.integers == [child._step_size]
-        and state.floats == [child._gamma]
+def _parent(epoch: Int, index: Int, child: _Progress) -> _Progress:
+    var history: List[Int] = [index]
+    for x in child.integers:
+        history.append(x)
+    return _Progress(
+        epoch, epoch + 1, child.rates.copy(), history^, child.floats.copy()
     )
 
 
-def _matches(child: LambdaLR, state: SchedulerState) -> Bool:
-    return (
-        state.kind == SchedulerState.LAMBDA
-        and state.integers == [Int(child._shared)]
-        and not len(state.floats)
-    )
+def _snapshot(
+    child: LRScheduler,
+    opt: Some[_Schedulable],
+    step: Int,
+) raises -> SchedulerState:
+    if child.isa[StepLR]():
+        return child[StepLR].state_dict(opt, step=step)
+    if child.isa[LambdaLR]():
+        return child[LambdaLR].state_dict(opt, step=step)
+    if child.isa[MultiStepLR]():
+        return child[MultiStepLR].state_dict(opt, step=step)
+    if child.isa[ExponentialLR]():
+        return child[ExponentialLR].state_dict(opt, step=step)
+    if child.isa[LinearLR]():
+        return child[LinearLR].state_dict(opt, step=step)
+    if child.isa[CosineAnnealingLR]():
+        return child[CosineAnnealingLR].state_dict(opt, step=step)
+    return child[CosineAnnealingWarmRestarts].state_dict(opt, step=step)
 
 
 def _matches(child: Some[_Chain], state: SchedulerState) -> Bool:
@@ -128,9 +119,29 @@ def _matches(child: Some[_Chain], state: SchedulerState) -> Bool:
     )
 
 
-def _matches(
-    child: CosineAnnealingWarmRestarts, state: SchedulerState
-) raises -> Bool:
+def _matches(schedule: LRScheduler, state: SchedulerState) raises -> Bool:
+    if schedule.isa[StepLR]():
+        ref step = schedule[StepLR]
+        return (
+            state.kind == SchedulerState.STEP
+            and state.integers == [step._step_size]
+            and state.floats == [step._gamma]
+        )
+    if schedule.isa[LambdaLR]():
+        return (
+            state.kind == SchedulerState.LAMBDA
+            and state.integers == [Int(schedule[LambdaLR]._shared)]
+            and not len(state.floats)
+        )
+    if schedule.isa[MultiStepLR]():
+        return _matches(schedule[MultiStepLR], state)
+    if schedule.isa[ExponentialLR]():
+        return _matches(schedule[ExponentialLR], state)
+    if schedule.isa[LinearLR]():
+        return _matches(schedule[LinearLR], state)
+    if schedule.isa[CosineAnnealingLR]():
+        return _matches(schedule[CosineAnnealingLR], state)
+    ref child = schedule[CosineAnnealingWarmRestarts]
     # A sequence advances by whole ticks only, even at rounded log boundaries.
     var length = child._T_0
     var position = max(0, state.last_epoch)
@@ -294,12 +305,9 @@ struct SequentialLR(Movable):
             opt, step, SchedulerState.SEQUENTIAL, self._milestones.copy(), []
         )
         for child in self._schedulers:
-            comptime for j in range(len(LRScheduler.Ts)):
-                comptime T = LRScheduler.Ts[j]
-                if child.isa[T]():
-                    var saved = child[T].state_dict(opt, step=step)
-                    saved.initialized = saved.last_epoch >= 0
-                    state.children.append(ArcPointer(saved^))
+            var saved = _snapshot(child, opt, step)
+            saved.initialized = saved.last_epoch >= 0
+            state.children.append(ArcPointer(saved^))
         return state^
 
     def load_state_dict(
@@ -348,10 +356,8 @@ struct SequentialLR(Movable):
                 or (i == active and not _same(saved.last, state.last))
             ):
                 raise Error("invalid SequentialLR child progress")
-            comptime for j in range(len(LRScheduler.Ts)):
-                comptime T = LRScheduler.Ts[j]
-                if child.isa[T]() and not _matches(child[T], saved):
-                    raise Error("mismatched SequentialLR child")
+            if not _matches(child, saved):
+                raise Error("mismatched SequentialLR child")
             var progress = _Progress(local, saved.calls, saved.last.copy())
             if saved.kind == SchedulerState.WARM_RESTARTS:
                 progress.integers = [saved.integers[2]]

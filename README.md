@@ -99,6 +99,10 @@ uv run --frozen --with "$wheel" python benchmarks/readme.py mnist ember
 uv run --frozen --with "$wheel" python benchmarks/readme.py sd19 ember
 ```
 
+Repeat each pair, alternating which framework runs first, then compare
+medians. With the same settings, PyTorch’s 30-epoch MNIST runs ranged from
+5.9 to 7.8 seconds across the initial trials and the paired runs.
+
 The [GPU benchmark reports](https://nico-byte.github.io/ember/performance/results/)
 cover earlier releases and other execution modes.
 

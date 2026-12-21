@@ -7,6 +7,7 @@ from ember.nn import Parameter, ParamRef
 from ember.optim import Adagrad, Adam, AdamW, Optimizer, RMSprop, SGD, StepLR
 from ember.optim.lr_scheduler import _step_rates
 from ember.tensor import Device, StepGraph, Tensor, capture
+from test.utils.test_results import TensorTestResults
 
 comptime F32 = DType.float32
 
@@ -18,7 +19,7 @@ def _parameter(device: Device) raises -> Parameter[F32]:
     return p^
 
 
-def _chain(device: Device, replay: Bool) raises:
+def _chain(device: Device, replay: Bool, mut results: TensorTestResults) raises:
     var p = _parameter(device)
     var q = _parameter(device)
     var opt = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.1)
@@ -54,8 +55,20 @@ def _chain(device: Device, replay: Bool) raises:
             opt.step()
         x -= Float32(a)
         y -= Float32(b)
-        assert_equal(p.value.cpu().load(0), x)
-        assert_equal(q.value.cpu().load(0), y)
+        results.assert_close(
+            Float64(p.value.cpu().load(0)),
+            Float64(x),
+            "first rate",
+            rtol=0,
+            atol=0,
+        )
+        results.assert_close(
+            Float64(q.value.cpu().load(0)),
+            Float64(y),
+            "second rate",
+            rtol=0,
+            atol=0,
+        )
         s.step(opt)
         if t % 2:
             a *= 0.9
@@ -232,12 +245,13 @@ def _graphs() raises:
 
 def lr_scheduler_test() raises:
     print("scheduler GPU count:", gpu_count())
-    _chain(Device.cpu(), False)
+    var results = TensorTestResults()
+    _chain(Device.cpu(), False, results)
     _resume(Device.cpu())
     _validate(Device.cpu())
     if gpu_count():
-        _chain(Device.gpu(), False)
-        _chain(Device.gpu(), True)
+        _chain(Device.gpu(), False, results)
+        _chain(Device.gpu(), True, results)
         _resume(Device.gpu())
         _validate(Device.gpu())
         _failure(1)
@@ -245,6 +259,9 @@ def lr_scheduler_test() raises:
         _graphs()
     else:
         print("Skipped scheduler replay and enqueue failures (no GPU)")
+    results.print_summary()
+    if results.failed:
+        raise Error("unexpected StepLR update")
 
 
 def main() raises:

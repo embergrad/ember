@@ -27,19 +27,35 @@ def _local(milestones: List[Int], i: Int, epoch: Int) -> Int:
 
 
 def _core(ref child: LRScheduler) raises -> ref[child] _Schedule:
+    # The selected field lives inside the variant. Borrow the entire child so
+    # its tag cannot change while the caller holds the schedule reference.
     if child.isa[StepLR]():
-        return child[StepLR]._schedule
+        return Pointer(to=child[StepLR]._schedule).unsafe_origin_cast[
+            origin_of(child)
+        ]()[]
     if child.isa[LambdaLR]():
-        return child[LambdaLR]._schedule
+        return Pointer(to=child[LambdaLR]._schedule).unsafe_origin_cast[
+            origin_of(child)
+        ]()[]
     if child.isa[MultiStepLR]():
-        return child[MultiStepLR]._core()
+        return Pointer(to=child[MultiStepLR]._schedule).unsafe_origin_cast[
+            origin_of(child)
+        ]()[]
     if child.isa[ExponentialLR]():
-        return child[ExponentialLR]._core()
+        return Pointer(to=child[ExponentialLR]._schedule).unsafe_origin_cast[
+            origin_of(child)
+        ]()[]
     if child.isa[LinearLR]():
-        return child[LinearLR]._core()
+        return Pointer(to=child[LinearLR]._schedule).unsafe_origin_cast[
+            origin_of(child)
+        ]()[]
     if child.isa[CosineAnnealingLR]():
-        return child[CosineAnnealingLR]._core()
-    return child[CosineAnnealingWarmRestarts]._schedule
+        return Pointer(
+            to=child[CosineAnnealingLR]._schedule
+        ).unsafe_origin_cast[origin_of(child)]()[]
+    return Pointer(
+        to=child[CosineAnnealingWarmRestarts]._schedule
+    ).unsafe_origin_cast[origin_of(child)]()[]
 
 
 def _propose(

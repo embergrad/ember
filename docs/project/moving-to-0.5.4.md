@@ -20,11 +20,12 @@ and `max==26.8.0`. **Support for Mojo 1.2.0 ended with Ember 0.5.3.** To
 go back, install `ember-mojo==0.5.3` with Mojo 1.2.0 and MAX 26.7.0 in
 another environment.
 
-The official toolchain uses generated `map` overloads. No custom SDK is
-required. Ember 0.5.4 does not enable generic maps for the old Mojo 1.2.0
-SDK. If you used it, deactivate it and unset `EMBER_MAP_BACKEND` or set it
-to `generated`. Forcing `generic` without a supported active SDK raises
-an error.
+By default, Ember uses official Mojo 1.3.0 and generated `map` overloads.
+For generic maps in Python or `ember-build`, [activate the optional SDK](../mojo-limitations.md#select-a-map-implementation)
+at exactly `1.3.0+ember.1`. Installing it alone leaves the default unchanged.
+With any other driver, Ember uses generated overloads and
+`EMBER_MAP_BACKEND=generic` raises an error. The old Mojo 1.2.0 SDK
+(`1.2.0+ember.5`) is unsupported.
 
 ## Add a scheduler to an existing loop
 

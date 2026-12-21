@@ -487,11 +487,18 @@ then `schedule.step(opt)` on the same stream. Recording the graph consumes
 no tick. A rate change needs no recapture. Restoring the optimizer does:
 graphs that recorded its step reject replay after a restore.
 
-If a GPU write fails while queuing a tick, the optimizer blocks steps,
-snapshots and replay. Use `schedule.recover(opt)` (`schedule.recover()` in
-Python) to finish that tick without applying the decay twice, or restore
-and recapture. If a later wait or readback reports a device error, restore
-**every optimizer on that GPU** and recapture their graphs.
+If queuing a GPU settings write fails, the optimizer blocks steps,
+snapshots and replay. The recovery call depends on which write failed:
+
+- During a scheduler tick, call `schedule.recover(opt)` in Mojo or
+  `schedule.recover()` in Python to finish the tick without repeating it.
+- During a manual rate change or scheduler construction, call `opt.recover()`.
+  After a failed constructor, recovery applies the tick-zero rates without
+  creating a scheduler. Reset the original rates or restore the optimizer
+  before constructing the scheduler again.
+
+If a later wait or readback reports a device error, restore **every
+optimizer on that GPU** and recapture their graphs.
 
 See [step capture](../performance/gpu-training.md#step-capture) for implementation details
 and [training results](../performance/results.md) for throughput and accuracy.

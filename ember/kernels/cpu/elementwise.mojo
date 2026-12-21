@@ -34,6 +34,30 @@ Parameters:
 """
 
 
+@always_inline
+def convert[dst: DType, src: DType, w: Int](x: SIMD[src, w]) -> SIMD[dst, w]:
+    """Convert the elements to `dst`, as PyTorch does.
+
+    A float becomes `True` unless it is zero, so NaN is `True` and -0.0 is
+    `False`. `SIMD.cast` compares with `ne`, which Mojo 1.3 made true for
+    NaN and Mojo 1.2 kept false; `eq` is false for NaN on both.
+
+    Parameters:
+        dst: The element type to convert to.
+        src: The element type of `x`.
+        w: The SIMD width.
+
+    Args:
+        x: The values to convert.
+
+    Returns:
+        The converted values.
+    """
+    comptime if dst == DType.bool and src.is_floating_point():
+        return rebind[SIMD[dst, w]](~x.eq(0))
+    return x.cast[dst]()
+
+
 comptime MAP_VALUES = 8
 """The most values, tensors and scalars together, that a `ValuesFn` takes."""
 

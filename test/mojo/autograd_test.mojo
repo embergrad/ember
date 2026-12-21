@@ -94,7 +94,7 @@ def check_chain_against_torch(mut results: TensorTestResults) raises:
     results.assert_close(Float64(len(tape.nodes)), 5, "five nodes recorded")
     var text = tape.summary()
     results.assert_close(
-        Float64(text.find("mul  x, w") >= 0), 1, "summary names the inputs"
+        Float64("mul  x, w" in text), 1, "summary names the inputs"
     )
 
 

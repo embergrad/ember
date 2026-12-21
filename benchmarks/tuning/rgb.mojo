@@ -119,8 +119,7 @@ def compare(n: Int) raises:
     gy[2] = Int64(Int(bias._gpu_ptr()))
 
     @always_inline
-    @__parameter
-    def run(which: Int) raises:
+    def run(which: Int) raises {imm}:
         if which == 0:
             _forward[_Weight[False], Planes[True, True]](
                 ctx,

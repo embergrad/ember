@@ -34,6 +34,7 @@ from ember.kernels.cpu.elementwise import (
     binary,
     binary_inplace,
     binary_scalar,
+    convert,
     div,
     mul,
     pow,
@@ -504,7 +505,9 @@ struct Tensor[dtype: DType](Copyable):
                 if self._buffer.value()[].gpu:
                     keep_for_graph(self._buffer.value()[].gpu.value())
 
-    def _gpu_buffer(self, ctx: DeviceContext) -> DeviceBuffer[Self.dtype]:
+    def _gpu_buffer(
+        self, ctx: DeviceContext
+    ) raises -> DeviceBuffer[Self.dtype]:
         """A non-owning `DeviceBuffer` over the elements of a contiguous GPU
         tensor, for copies and kernels."""
         self._keep_for_graph()
@@ -821,10 +824,14 @@ struct Tensor[dtype: DType](Copyable):
         comptime W = 8
         var i = 0
         while i + W <= self.size:
-            out_.unsafe_store(i, src.unsafe_load[width=W](i).cast[dst]())
+            out_.unsafe_store(
+                i, convert[dst, Self.dtype, W](src.unsafe_load[width=W](i))
+            )
             i += W
         while i < self.size:
-            out_.unsafe_store(i, src.unsafe_load(i).cast[dst]())
+            out_.unsafe_store(
+                i, convert[dst, Self.dtype, 1](src.unsafe_load(i))
+            )
             i += 1
 
     def cpu(self) raises -> Self:

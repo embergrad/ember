@@ -442,8 +442,7 @@ def _conv16_kernel[
     var at_wrap = Int64(plane - Int(kh) * Int(ws))
 
     @always_inline
-    @__parameter
-    def issue(j: Int, stage: Int):
+    def issue(j: Int, stage: Int) {imm}:
         """Start the copies of tile j of the weight."""
         comptime for q in range(UA):
             var u = t + q * THREADS
@@ -457,8 +456,7 @@ def _conv16_kernel[
                 )
 
     @always_inline
-    @__parameter
-    def fetch() -> Array[_Raw[stride], UB]:
+    def fetch() {imm, mut ch, mut ky, mut at} -> Array[_Raw[stride], UB]:
         """Load this thread's windows of the next tile of the input, and
         step to the tile after it."""
         var out = Array[_Raw[stride], UB](fill=_Raw[stride](0))
@@ -475,8 +473,7 @@ def _conv16_kernel[
         return out^
 
     @always_inline
-    @__parameter
-    def put(raw: Array[_Raw[stride], UB], stage: Int):
+    def put(raw: Array[_Raw[stride], UB], stage: Int) {imm}:
         """Shift the chunks out of the windows and store them."""
         comptime for q in range(UB):
             var u = t + q * THREADS
@@ -714,16 +711,14 @@ def _conv16_wgrad_kernel[
     var tmask = _Words(0)
 
     @always_inline
-    @__parameter
-    def masks():
+    def masks() {imm, mut wmask, mut tmask}:
         """The masks of the tile to load: the window's columns inside the
         image, and the positions inside the row."""
         wmask = _window_mask[kw, stride](col * Int32(stride) - Int32(g[6]), w)
         tmask = _tail_mask[4](ow - col)
 
     @always_inline
-    @__parameter
-    def issue(stage: Int) -> Array[_Words, UA]:
+    def issue(stage: Int) {imm} -> Array[_Words, UA]:
         """Start the copies of the next tile of the output gradient, or
         load its windows."""
         var out = Array[_Words, UA](fill=_Words(0))
@@ -745,8 +740,7 @@ def _conv16_wgrad_kernel[
         return out^
 
     @always_inline
-    @__parameter
-    def put_a(raw: Array[_Words, UA], stage: Int):
+    def put_a(raw: Array[_Words, UA], stage: Int) {imm}:
         """Store the windows of the output gradient, masked past the row."""
         comptime if not aligned:
             comptime for q in range(UA):
@@ -760,8 +754,9 @@ def _conv16_wgrad_kernel[
                     )
 
     @always_inline
-    @__parameter
-    def fetch() -> Array[_Raw[stride], UB]:
+    def fetch() {
+        imm, mut k_at, mut img, mut row, mut col
+    } -> Array[_Raw[stride], UB]:
         """Load this thread's windows of the next tile of the input, and
         step to the tile after it."""
         var out = Array[_Raw[stride], UB](fill=_Raw[stride](0))
@@ -783,8 +778,7 @@ def _conv16_wgrad_kernel[
         return out^
 
     @always_inline
-    @__parameter
-    def put(raw: Array[_Raw[stride], UB], stage: Int):
+    def put(raw: Array[_Raw[stride], UB], stage: Int) {imm}:
         """Shift the chunks out of the windows and store them. Positions
         past the row are 0 in both tiles."""
         var tail = SIMD[_U32, 4](tmask[0], tmask[1], tmask[2], tmask[3])
@@ -1310,8 +1304,7 @@ def forward[
     g[15] = Int64(k)
 
     @always_inline
-    @__parameter
-    def run[T: GatherTiles, kw: Int = KERNEL_W, step: Int = 1]() raises:
+    def run[T: GatherTiles, kw: Int = KERNEL_W, step: Int = 1]() raises {imm}:
         if cols % 2 == 0 and Int(y) % 4 == 0:
             _launch_forward[True, has_bias, T, step, kw](
                 ctx, y, x, wt, bias, g, m
@@ -1534,8 +1527,7 @@ def _stride2_input_grad[
     comptime smem = shared_bytes[X, X, T, dtype]()
 
     @always_inline
-    @__parameter
-    def product(a: GpuPointer[dtype], b: GpuPointer[dtype]) raises:
+    def product(a: GpuPointer[dtype], b: GpuPointer[dtype]) raises {imm}:
         ctx.enqueue_function[
             _gemm_mma16_kernel[
                 dtype, X, X, StridedOutput[False], T, False, DType.float32
@@ -1561,8 +1553,7 @@ def _stride2_input_grad[
         )
 
     @always_inline
-    @__parameter
-    def with_weight(a: GpuPointer[dtype]) raises:
+    def with_weight(a: GpuPointer[dtype]) raises {imm}:
         if n % 8 or Int(dy) % 16:
             var packed = _pack[dtype, False](ctx, dy, batch * k, n, 1)
             product(
@@ -1792,8 +1783,7 @@ def weight_grad[
     var aligned = Int(g[8]) % 8 == 0 and Int(dy) % 16 == 0
 
     @always_inline
-    @__parameter
-    def run[T: GatherTiles, kw: Int = KERNEL_W, step: Int = 1]() raises:
+    def run[T: GatherTiles, kw: Int = KERNEL_W, step: Int = 1]() raises {imm}:
         var blocks = ceildiv(m, T.bm) * ceildiv(n, T.bn)
         var splits = max(
             1,

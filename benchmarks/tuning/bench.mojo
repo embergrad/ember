@@ -38,8 +38,7 @@ def matrix[
     ref ctx = gpu_context(Device.gpu())
 
     @always_inline
-    @__parameter
-    def run() raises -> Tensor[d]:
+    def run() raises {imm} -> Tensor[d]:
         if nt:
             return matmul_nt(x, y)
         return matmul(x, y)
@@ -72,8 +71,7 @@ def pool_relu(b: Int, c: Int, h: Int, rounds: Int, reps: Int) raises:
     ref ctx = gpu_context(Device.gpu())
 
     @always_inline
-    @__parameter
-    def run() raises -> Tensor[B]:
+    def run() raises {imm} -> Tensor[B]:
         var tape = ag.Tape[B]()
         var v = tape.leaf(x.view())
         var r = ag.relu(tape, v)

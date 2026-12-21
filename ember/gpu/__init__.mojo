@@ -92,8 +92,7 @@ def _measure(
     var output = _T.zeros(out_shape, device)
 
     @always_inline
-    @__parameter
-    def run(special: Bool) raises -> _T:
+    def run(special: Bool) raises {imm} -> _T:
         if pool:
             if special:
                 return _pool_backward[True](x, other, 2, 2)

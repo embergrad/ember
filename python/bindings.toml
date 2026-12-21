@@ -147,6 +147,10 @@ python = "optim.lr_scheduler.MultiStepLR"
 status = "bound"
 python = "optim.lr_scheduler.ExponentialLR"
 
+["ember.optim.LinearLR"]
+status = "bound"
+python = "optim.lr_scheduler.LinearLR"
+
 ["ember.optim.LRScheduler"]
 status = "skip"
 note = "The Mojo child variant of SequentialLR; Python checks each child at construction."

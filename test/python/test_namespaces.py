@@ -23,6 +23,7 @@ def test_training_namespaces():
         "StepLR",
         "MultiStepLR",
         "ExponentialLR",
+        "LinearLR",
     ]
     for name in schedules.__all__:
         assert getattr(schedules, name).__name__ == name

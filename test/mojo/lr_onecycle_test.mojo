@@ -8,6 +8,7 @@ from ember import gpu_count
 from ember.nn import ParamRef
 from ember.optim import Adagrad, Adam, AdamW, RMSprop, SGD, StepLR
 from ember.optim.lr_onecycle import OneCycleLR
+from ember.optim.state import _OPTIM_TEST
 from ember.tensor import Device, StepGraph
 from test.mojo.lr_scheduler_test import _capture, _parameter
 from test.utils.test_results import TensorTestResults
@@ -112,7 +113,7 @@ def _adam(device: Device, replay: Bool, mut results: TensorTestResults) raises:
             rtol=0,
             atol=0,
         )
-        if replay and t == 1:
+        if _OPTIM_TEST and replay and t == 1:
             opt._groups._fail_after = 3
             with assert_raises(contains="injected"):
                 s.step(opt)
@@ -120,6 +121,7 @@ def _adam(device: Device, replay: Bool, mut results: TensorTestResults) raises:
             with assert_raises(contains="incomplete"):
                 graph.value().replay()
             s.recover(opt)
+            print("Recovered OneCycleLR joint enqueue failure")
         else:
             s.step(opt)
     with assert_raises():
@@ -209,7 +211,7 @@ def _validate() raises:
     with assert_raises():
         _ = OneCycleLR(opt, 0.1, total_steps=0)
     with assert_raises():
-        _ = OneCycleLR(opt, 0.1, epochs=Int.MAX, steps_per_epoch=2)
+        _ = OneCycleLR(opt, 0.1, epochs=Int.max, steps_per_epoch=2)
     with assert_raises():
         _ = OneCycleLR(opt, 0.1, 10, pct_start=0.1)
     with assert_raises():
@@ -255,6 +257,8 @@ def lr_onecycle_test() raises:
         _momentum(Device.gpu())
         _adam(Device.gpu(), False, results)
         _adam(Device.gpu(), True, results)
+        comptime if not _OPTIM_TEST:
+            print("Skipped enqueue failure (requires -D EMBER_OPTIM_TEST=1)")
     else:
         print("Skipped OneCycleLR replay (no GPU)")
     results.print_summary()

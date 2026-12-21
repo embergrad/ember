@@ -30,7 +30,7 @@ def _total(
     total_steps: Optional[Int], epochs: Optional[Int], steps: Optional[Int]
 ) raises -> Int:
     if total_steps:
-        if total_steps.value() <= 0 or total_steps.value() == Int.MAX:
+        if total_steps.value() <= 0 or total_steps.value() == Int.max:
             raise Error("invalid OneCycleLR update count")
         return total_steps.value()
     if (
@@ -38,7 +38,7 @@ def _total(
         or not steps
         or epochs.value() <= 0
         or steps.value() <= 0
-        or epochs.value() > (Int.MAX - 1) // steps.value()
+        or epochs.value() > (Int.max - 1) // steps.value()
     ):
         raise Error("expected total_steps or positive epochs and steps_per_epoch")
     return epochs.value() * steps.value()

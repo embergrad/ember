@@ -135,6 +135,14 @@ python = "optim.RMSprop"
 status = "bound"
 python = "optim.Adagrad"
 
+["ember.optim.StepLR"]
+status = "bound"
+python = "optim.lr_scheduler.StepLR"
+
+["ember.optim.SchedulerState"]
+status = "skip"
+note = "Python returns numeric arrays through scheduler.state_dict(step=...)."
+
 ["ember.optim.SGDGroup"]
 status = "skip"
 note = "Python reads and changes group settings through `optimizer.param_groups`."

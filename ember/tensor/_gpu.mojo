@@ -222,11 +222,11 @@ def keep_for_graph(memory: GpuMemory):
         pass
 
 
-def _record_optimizer(guard: ArcPointer[_OptimizerGuard]) raises:
-    guard[].check()
+def _record_optimizer(replay_guard: ArcPointer[_OptimizerGuard]) raises:
+    replay_guard[].check()
     if is_recording():
         var state = _CONTEXTS.get_or_create_ptr()
-        state[].optimizers.append((guard, guard[].generation()))
+        state[].optimizers.append((replay_guard, replay_guard[].generation()))
 
 
 def _take_optimizers() raises -> List[_RecordedOptimizer]:

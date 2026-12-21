@@ -1,0 +1,100 @@
+"""Common host transitions. A failed enqueue retains the actual proposal."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..._api import _Optimizer
+from .state import _checked, _snapshot
+
+
+@dataclass(frozen=True)
+class _Progress:
+    epoch: int
+    calls: int
+    rates: tuple[float, ...]
+
+
+class _Schedule:
+    def __init__(self, optimizer):
+        if not isinstance(optimizer, _Optimizer):
+            raise TypeError("expected an Ember optimizer")
+        self.optimizer = optimizer
+        current = tuple(optimizer._opt.rates())
+        if optimizer._bases is None:
+            optimizer._bases = current
+        self._progress = _Progress(0, 1, current)
+
+    @property
+    def last_epoch(self) -> int:
+        """Most recent completed tick, starting at zero."""
+        return self._progress.epoch
+
+    def get_last_lr(self) -> list[float]:
+        """Read the most recently emitted rates without advancing.
+
+        :return: A fresh list in optimizer group order.
+        """
+        return list(self._progress.rates)
+
+    def _current(self):
+        if self.optimizer._bases is None:
+            raise RuntimeError("restore the paired scheduler state before stepping")
+        return self.optimizer._opt.rates()
+
+    def _apply(self, progress, momentum=()):
+        opt = self.optimizer
+        n = len(opt._settings)
+        if len(progress.rates) != n or len(momentum) not in (0, n):
+            raise ValueError("expected one setting per optimizer group")
+        settings = []
+        for i, group in enumerate(opt._settings):
+            row = {**group, "lr": progress.rates[i]}
+            if len(momentum):
+                if "betas" in row:
+                    row["betas"] = (momentum[i], row["betas"][1])
+                elif "momentum" in row:
+                    row["momentum"] = momentum[i]
+                else:
+                    raise ValueError("optimizer does not support momentum")
+            settings.append(opt._check(row))
+        opt._transition(
+            settings,
+            opt._opt.schedule,
+            progress.rates,
+            momentum,
+            scheduler=self,
+            progress=progress,
+        )
+
+    def recover(self) -> None:
+        """Finish a failed enqueue without computing another tick. If a later
+        wait or readback reports a device error, restore all optimizers on that
+        GPU and recapture instead.
+
+        :raises RuntimeError: If no tick is pending, during capture or on failure.
+        """
+        self.optimizer._recover(self)
+
+    def state_dict(self, *, step: int) -> dict[str, np.ndarray]:
+        """Snapshot after scheduling, alongside the optimizer checkpoint.
+        Save separately with ``np.savez`` and read with ``allow_pickle=False``.
+
+        :param step: Completed training step, independent of the scheduler tick.
+        :return: Independent numeric arrays in scheduler format v1.
+        """
+        return _snapshot(self, step, self._current())
+
+    def load_state_dict(self, state, *, step: int) -> None:
+        """Restore after loading the paired optimizer without taking a step.
+        Recapture training graphs after restoring the optimizer.
+
+        :param state: Numeric arrays returned by ``state_dict``.
+        :param step: Completed training step returned by ``checkpoint.load``.
+        :raises ValueError: For an invalid or mismatched snapshot.
+        """
+        expected = _snapshot(self, step, self.optimizer._opt.rates())
+        data = _checked(state, expected)
+        progress = self._unpack(data)
+        self.optimizer._bases = tuple(data["bases"].tolist())
+        self._progress = progress

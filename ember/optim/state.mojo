@@ -1147,7 +1147,7 @@ struct _Groups[dtype: DType](Movable):
     var slot_buffers: List[Tensor[DType.int32]]
     var device_slots: Bool
     var started: Bool
-    var guard: ArcPointer[_OptimizerGuard]
+    var replay_guard: ArcPointer[_OptimizerGuard]
     var bases: List[Float64]
     var rates: List[Float64]
     var pending: Optional[_Rows[Self.S]]
@@ -1194,7 +1194,7 @@ struct _Groups[dtype: DType](Movable):
         self.slot_buffers = List[Tensor[DType.int32]]()
         self.device_slots = device_slots
         self.started = False
-        self.guard = ArcPointer(_OptimizerGuard(0, 0))
+        self.replay_guard = ArcPointer(_OptimizerGuard(0, 0))
         self.bases = List[Float64]()
         self.rates = List[Float64]()
         self.pending = None
@@ -1257,16 +1257,16 @@ struct _Groups[dtype: DType](Movable):
     def replace(mut self, var table: Self, *, restore: Bool = False):
         if not restore:
             table.bases = self.bases.copy()
-        table.guard = self.guard
+        table.replay_guard = self.replay_guard
         self = table^
-        self.guard[].replaced()
+        self.replay_guard[].replaced()
 
     def begin_step(mut self) raises:
-        _record_optimizer(self.guard)
+        _record_optimizer(self.replay_guard)
         self.started = True
 
     def writable(self) raises:
-        self.guard[].check()
+        self.replay_guard[].check()
         if is_recording():
             raise Error("change optimizer settings outside graph capture")
 
@@ -1484,7 +1484,7 @@ struct _Groups[dtype: DType](Movable):
                 if owner:
                     spark.pop()
         except e:
-            self.guard[].mark(True)
+            self.replay_guard[].mark(True)
             self.pending = rows^
             self.pending_owner = owner
             raise e^
@@ -1495,7 +1495,7 @@ struct _Groups[dtype: DType](Movable):
         swap(self.rates, rows.rates)
         if force:
             self.pending_owner = None
-            self.guard[].mark(False)
+            self.replay_guard[].mark(False)
 
     def recover(mut self, owner: Optional[ArcPointer[Int]]) raises:
         if (
@@ -1526,7 +1526,7 @@ struct _Groups[dtype: DType](Movable):
         )
 
     def save(self, mut state: OptimizerState[Self.dtype]) raises:
-        self.guard[].check()
+        self.replay_guard[].check()
         state.group_sizes = self.sizes.copy()
         state.settings = self.values.copy()
         state.flags = self.flags.copy()

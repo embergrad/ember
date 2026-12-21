@@ -146,3 +146,15 @@ def test_decay_validation_and_empty_milestones():
     assert s.get_last_lr()[0] == 0.07290000000000002
     with pytest.raises(ValueError):
         ExponentialLR(opt, 0.8).load_state_dict(s.state_dict(step=8), step=8)
+
+
+def test_last_representable_call_does_not_wrap():
+    _, opt, _ = _build(SGD)
+    s = ExponentialLR(opt, 0.9)
+    state = s.state_dict(step=8)
+    state["calls"] = np.array(2**63 - 1, np.int64)
+    state["last_epoch"] = np.array(2**63 - 2, np.int64)
+    s.load_state_dict(state, step=8)
+    with pytest.raises(ValueError, match="call count"):
+        s.step()
+    _same(state, s.state_dict(step=8))

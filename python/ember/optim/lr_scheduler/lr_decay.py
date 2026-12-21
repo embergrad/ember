@@ -50,8 +50,11 @@ class _Chain(_Schedule):
 
     def _advance(self, epoch, *, explicit):
         current = self._current()
+        calls = self._progress.calls + int(not explicit)
+        if calls >= 2**63:
+            raise ValueError("scheduler call count exceeds signed 64-bit range")
         rates = self._rates(epoch, self.optimizer._bases, current, explicit=explicit)
-        self._apply(_Progress(epoch, self._progress.calls + int(not explicit), rates))
+        self._apply(_Progress(epoch, calls, rates))
 
     def _unpack(self, data):
         epoch, calls = int(data["last_epoch"]), int(data["calls"])

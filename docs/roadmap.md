@@ -341,10 +341,14 @@ together, replay the graph once per mini-batch without changing any optimizer
 update, then read the losses back together. Keep per-step loss reporting as
 the default because grouping delays feedback and requires extra buffers.
 
-Use the same grouping for Ember and PyTorch in benchmarks. In four pairs of
-30-epoch MNIST runs per framework on an RTX 5060 Ti, groups of 16 cut median
-training time from 6.84 s to 3.67 s for Ember and from 6.98 s to 4.32 s for
-PyTorch. Losses and predictions matched bit for bit within each framework.
+Use the same grouping for Ember and PyTorch in benchmarks. A separate script
+ran both frameworks in one process to measure the effect of grouping within
+each framework. The README compares the frameworks in separate processes.
+
+In four pairs of 30-epoch MNIST runs per framework on an RTX 5060 Ti,
+groups of 16 cut median training time from 6.84 s to 3.67 s for Ember and
+from 6.98 s to 4.32 s for PyTorch. Losses and predictions matched bit for
+bit within each framework.
 Measure SD19 separately. We have no grouped-transfer results for it yet.
 
 ### 0.6.0 — Review and release

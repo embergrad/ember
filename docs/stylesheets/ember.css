@@ -17,6 +17,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Open task list items: an empty ring the size of the finished check mark. */
+.md-typeset [type="checkbox"]:not(:checked) + .task-list-indicator::before {
+  box-sizing: border-box;
+  width: 1.05em;
+  height: 1.05em;
+  margin: 0.1em;
+  border: 0.1rem solid var(--md-default-fg-color--light);
+  border-radius: 50%;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+}
+
 /* Interactive figures (autograd stepper). */
 .ember-figure {
   border: 1px solid var(--md-default-fg-color--lightest);

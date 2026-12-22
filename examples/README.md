@@ -6,6 +6,8 @@ Run these commands from the repository root after `uv sync`.
 | --- | --- |
 | [Tensors, matrix products and layers](quickstart.mojo) | `make run` |
 | [Training with a tape and SGD](training.mojo) | `uv run mojo run -I . examples/training.mojo` |
+| [GELU on slices and in a captured step](activations.mojo) | `uv run mojo run -I . examples/activations.mojo` |
+| [The same activations from Python](activations.py) | `python examples/activations.py` with the `ember-mojo` package |
 | [Losses with padding and class weights](losses.mojo) | `uv run mojo run -I . examples/losses.mojo` |
 | [The same losses from Python](losses.py) | `python examples/losses.py` with the `ember-mojo` package |
 | [Convolutional network](cnn.mojo) | `uv run mojo run -I . examples/cnn.mojo` |

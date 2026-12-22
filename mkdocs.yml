@@ -91,6 +91,7 @@ nav:
           - Tensors: guide/tensors.md
           - Matrix products: guide/matmul.md
           - Training a network: guide/training.md
+          - Activations: guide/activations.md
           - Losses: guide/losses.md
           - Convolutional networks: guide/cnn.md
           - Save and load: guide/save-load.md

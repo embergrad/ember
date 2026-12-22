@@ -23,7 +23,8 @@ A model implements the `Module` trait: `__call__` applies the layers on a tape, 
 evaluation without a tape, `fc1.forward(batch)` takes and returns tensors.
 
 For a plain stack of layers, `Sequential` saves the struct. It holds the layers of `ember.nn`:
-`Linear`, `Conv2d`, `MaxPool2d`, `ReLU`, `Sigmoid`, `Tanh` and `Flatten`.
+`Linear`, `Conv2d`, `MaxPool2d`, `Flatten` and the [activations](activations.md) `ReLU`,
+`GELU`, `Sigmoid` and `Tanh`.
 
 ```mojo
 from ember.nn import Linear, ReLU, Sequential, seed

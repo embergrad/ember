@@ -1352,6 +1352,9 @@ def cross_entropy(
     label out of range raises an error on the CPU and gives an infinite loss on
     the GPU.
 
+    Integer tensors default to int32: use ``dtype="int64"`` when you create a
+    `Tensor` for wider labels, because the loss cannot restore lost bits.
+
     :param logits: Scores of shape (n, classes).
     :param labels: Vector of n integer class indices.
     :param weight: Optional weight of each class: an array for array logits, or

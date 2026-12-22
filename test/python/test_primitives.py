@@ -191,10 +191,10 @@ def test_cross_entropy_rejects_options():
     with pytest.raises(TypeError, match="Tensor"):
         cross_entropy(Tape().input(x), [0, 1], weight=[1, 1, 1])
     for bad, match in (
-        (dict(reduction="avg"), "reduction"),
-        (dict(label_smoothing=1.5), "label_smoothing"),
-        (dict(label_smoothing=float("nan")), "label_smoothing"),
-        (dict(weight=[1, 1]), "class weights"),
+        (dict(reduction="avg"), "cross_entropy: .*reduction"),
+        (dict(label_smoothing=1.5), "cross_entropy: label_smoothing"),
+        (dict(label_smoothing=float("nan")), "cross_entropy: label_smoothing"),
+        (dict(weight=[1, 1]), "cross_entropy: .*class weights"),
     ):
         with pytest.raises(Exception, match=match):
             cross_entropy(x, [0, 1], **bad)

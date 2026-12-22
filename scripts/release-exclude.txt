@@ -113,3 +113,30 @@ ea4a99983d742fa8795fe7640a917894e0e13b5a  # Show negative log-likelihood from a 
 af7999f201e98b962db6b3bfe59d711c85ce74a9  # Suggest capture recovery, BatchNorm, embedding, attention and diagnostic checks
 4fc7dfdcf71e08ecf53cb21e64513350bb52cd05  # Mark the 0.5.5 loss milestone complete
 fab48e59babeb0fa0f372e11e6b881be3fd2f5e8  # Explain which gradients become NaN when all target weights are zero
+
+# 0.5.6: native parts, tests, fixes before the release, guide sections and measurements
+deaffd038a0f1823c561431d6dd56f942f95af60  # Leave the 0.5.5 roadmap and guide follow-up out of the next release notes
+8d98fc2d65a0b8ad34f36c3b347e9e4baf94acab  # Add exact and tanh GELU with view gradients and keep activation options in float32
+67f7855631e8c30a068eaf11434a84a5c0854e26  # Widen option maps at the gradient call site and pin GELU at positive infinity
+0d77dea9f6089cbe0738dd26759b90db380799a8  # Compare eager GELU with taped rectangles and report native gradient checks
+52247a56bdd8faebb0dc366b9872bb68d7fe7b28  # Round uniform activation seeds like dense gradients on bfloat16 tapes
+ecef9fb94f82404c23300a2b47c4851faf426bdf  # Capture PyTorch activation values and gradients in vector and tail lanes
+e417a983d25f4cf9856c59ed59cb9354da17cb00  # Catch wrong backward seeds on sliced and transposed activation inputs
+6e808cb71e123da8fe6824520ab625d51466f91d  # Check both GELU modes against PyTorch and double-precision tails through replay
+093ff1b9f0c552c7c2da0bd5de2f57789caf07c7  # Report activation comparisons to the native test runner
+968344a019a09787ff7016b149b3cd9af24c9dc7  # Avoid a reserved Mojo keyword in the activation fixture
+dd0578ecd19ff6adb182fc05d6a06f7a59b3fb2b  # Compare native Sequential outputs, gradients and paired step times with 0.5.5
+2a603a893906d635c80cab7e888343c9c79939c1  # Account for activation maps, option casts and view packing in eager and replay
+a1d9a5ca7528225ba2c479916c6a1f646ee2a11b  # Show open checklist items as empty circles
+f47a5a0c0587448fd68d3ab238ba6c3e50ad96c0  # Show when to use exact and tanh GELU, with slices, small values and graph replay
+f5dc6c6342d9918f6647cd7ea9351948bdbaf636  # Turn the planned 0.5.6 activation items into checkboxes
+11c47bc5bd7fff16cb86b71e0261715ba4acd9f7  # Add SiLU and check seeded LeakyReLU and SiLU gradients through views
+a60ea575bb0a6c77356210159a5ea45325dd0d90  # Check SiLU tails, LeakyReLU rounding and module gradients in Python
+23171513ecab58b80261c401b6695d40a833def0  # Check SiLU tails and the LeakyReLU gradient shift from swapping weights
+7ec97e294beec58b9e1592fd2aa2073635024621  # Add ELU and Softplus with stable tails and seeded view gradients
+58dc1df79cbf5378106e148ca557d6203b793c36  # Check ELU and Softplus gradients, scalar options and replay in Python
+54b8d82a38ff513034aef0dce36928fe71b125e2  # Check ELU and Softplus view gradients, near-zero values and overflow limits
+e86685654a9734ea4d0fb08f05ca4c24a61f48d7  # Explain how to reproduce the Sequential and activation measurements
+41b8ede3b1049ba30b68a5ce638a942cd266d6c2  # Show SiLU and LeakyReLU with their slopes, small values and slices
+7922c8fd0ec5f99c7f450cf90738f6194a11b3af  # Show ELU and Softplus with their options, limits and stable tails
+a5b1ddf3649004066b61bd52a5afc42b44109003  # Name the activation option in the error when its value is not a number

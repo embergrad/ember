@@ -152,8 +152,11 @@ If the elements of the input are not next to each other in memory, Ember first c
 into a packed tensor on the same device. It does not copy a contiguous input.
 
 All activations on this page except ReLU read their input again in the backward pass. Do
-not overwrite the input before `backward`. The [rules for losses](losses.md#keep-the-operands-unchanged-until-backward) apply
-here too, also the one for NumPy arrays that the tape uses without a copy.
+not overwrite the input before `backward`. The
+[rules for losses](losses.md#keep-the-operands-unchanged-until-backward) apply here too, also
+the one for NumPy arrays that the tape uses without a copy. The exception is an input that
+Ember packed, as described above: the activation keeps the packed copy, so `backward` succeeds
+and uses the original values.
 
 ## Keep very small values
 
@@ -204,6 +207,7 @@ The results follow PyTorch 2.15.0, with these intentional differences:
 | SiLU at -90 | -7.4e-38 | 0 |
 | Softplus at 100 with `threshold=100` | 100, with a gradient of 1 | Infinity, with a gradient of NaN |
 | Softplus with a `beta` of 0 or less | Raises an error | No error |
+| Options that are not finite, such as `threshold=float("inf")` | Raise an error | No error |
 | Gradient of ELU at a NaN input | NaN | 1 on the GPU, NaN or 1 on the CPU |
 | Gradient of tanh GELU at very large finite inputs, such as 1e20 and -1e20 | 1 and 0 | NaN |
 | Options | Keyword only | Some can be positional |

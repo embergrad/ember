@@ -105,7 +105,7 @@ python = "nn.Linear"
 ["ember.nn.cross_entropy"]
 status = "bound"
 python = "nn.functional.cross_entropy"
-note = "On arrays it returns a float; on a `Value` it records the loss."
+note = "On arrays it returns a float, or an array of row losses with `reduction=\"none\"`; on a `Value` it records the loss."
 
 ["ember.nn.clip_grad_norm_"]
 status = "bound"

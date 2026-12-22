@@ -139,6 +139,67 @@ def test_labels(device):
         x.index_select(1, ember.Tensor([2**32], device, dtype="int64"))
 
 
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+def test_cross_entropy_options(device, dtype):
+    # Zero logits make every log-probability -log(3), so the weighted, smoothed
+    # targets of rows 0 and 2 can be summed by hand: 55/15 and 19/15.
+    y, w = np.array([2, -100, 0, -100]), [1, 2, 4]
+    options = dict(ignore_index=-100, label_smoothing=0.2)
+    labels = ember.Tensor(y, device, dtype=dtype)
+    weight = ember.Tensor(w, device, dtype="float32")
+    rows = np.array([55, 0, 19, 0]) / 15 * np.log(3)
+    local = np.array([[52, 49, -101], [0] * 3, [-20, 13, 7], [0] * 3]) / 45
+    cases = {
+        "none": (rows, [2, -3, -0.5, 7]),
+        "sum": (rows.sum(), 1),
+        "mean": (rows.sum() / 5, 1 / 5),
+    }
+    for reduction, (expected, seeds) in cases.items():
+        tape = Tape()
+        x = tape.param(ember.nn.Parameter(np.zeros((4, 3), np.float32), device=device))
+        x.retain()
+        loss = cross_entropy(x, labels, weight=weight, reduction=reduction, **options)
+        assert loss.shape == np.shape(expected)
+        np.testing.assert_allclose(loss.numpy(), expected, rtol=1e-6)
+        if reduction == "none":
+            seed = ember.Tensor(np.array(seeds, np.float32), device)
+            loss = (loss * tape.input(seed)).sum()
+        loss.backward()
+        grad = local * np.reshape(seeds, (-1, 1))
+        np.testing.assert_allclose(x.grad, grad, rtol=1e-5, atol=1e-7)
+        assert not x.grad[[1, 3]].any()
+
+        zeros = np.zeros((4, 3), np.float32)
+        out = cross_entropy(zeros, y, weight=w, reduction=reduction, **options)
+        np.testing.assert_allclose(out, expected, rtol=1e-6)
+        if reduction == "none":
+            assert out.dtype == np.float32
+        else:
+            assert isinstance(out, float)
+
+
+def test_cross_entropy_rejects_options():
+    x = np.zeros((2, 3), np.float32)
+    # int64 conversion would turn this label into the ignored -1.
+    for dtype in ("<u8", ">u8"):
+        with pytest.raises(ValueError, match="range"):
+            cross_entropy(x, np.array([0, 2**64 - 1], dtype), ignore_index=-1)
+    with pytest.raises(ValueError, match="int64"):
+        cross_entropy(x, [0, 1], ignore_index=2**63)
+    with pytest.raises(TypeError, match="array"):
+        cross_entropy(x, [0, 1], weight=ember.Tensor([1.0, 1.0, 1.0]))
+    with pytest.raises(TypeError, match="Tensor"):
+        cross_entropy(Tape().input(x), [0, 1], weight=[1, 1, 1])
+    for bad, match in (
+        (dict(reduction="avg"), "reduction"),
+        (dict(label_smoothing=1.5), "label_smoothing"),
+        (dict(label_smoothing=float("nan")), "label_smoothing"),
+        (dict(weight=[1, 1]), "class weights"),
+    ):
+        with pytest.raises(Exception, match=match):
+            cross_entropy(x, [0, 1], **bad)
+
+
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_broadcast_condition(device, dtype):
     p = ember.nn.Parameter(np.array([[1], [2]], np.float32), device=device)

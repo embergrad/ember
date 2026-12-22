@@ -1303,33 +1303,84 @@ def max_pool2d(x, kernel: int, stride: int | None = None):
     return _ext.max_pool2d(_f32(x), kernel, s)
 
 
-def cross_entropy(logits, labels):
-    """The mean cross-entropy of logits [n, classes] and n integer labels,
-    as `torch.nn.functional.cross_entropy`. On arrays it returns a float.
+def _class_options(name, taped, weight, ignore_index):
+    """The class weights as a raw tensor and the ignored index as an int64."""
+    if ignore_index is not None:
+        ignore_index = operator.index(ignore_index)
+        if not -(2**63) <= ignore_index < 2**63:
+            raise ValueError(f"{name}: ignore_index must fit in int64")
+    if weight is None:
+        return None, ignore_index
+    if taped:
+        if not isinstance(weight, Tensor) or weight.dtype != "float32":
+            raise TypeError(f"{name}: a taped call needs weight as a float32 Tensor")
+    elif isinstance(weight, (Tensor, Value, Parameter)):
+        raise TypeError(f"{name}: an array call needs weight as an array")
+    else:
+        weight = Tensor(weight, dtype="float32")
+    return weight._t, ignore_index
+
+
+def _class_labels(name, labels):
+    """Host labels as int64, without wrapping large unsigned labels."""
+    labels = np.asarray(labels)
+    if labels.ndim != 1 or labels.dtype.kind not in "iu":
+        raise ValueError(f"{name} requires a vector of integer labels")
+    if labels.dtype.kind == "u" and labels.size and int(labels.max()) > 2**63 - 1:
+        raise ValueError(f"{name}: label {labels.max()} out of range")
+    return np.ascontiguousarray(labels, dtype=np.int64)
+
+
+def cross_entropy(
+    logits,
+    labels,
+    *,
+    weight=None,
+    ignore_index: int | None = None,
+    reduction: str = "mean",
+    label_smoothing: float = 0.0,
+):
+    """The cross-entropy of logits [n, classes] and n integer labels, as
+    `torch.nn.functional.cross_entropy` with class indices.
+
+    Two defaults differ from PyTorch: no label is ignored unless
+    `ignore_index` is given, so pass -100 for padding, and the options are
+    keyword-only.
 
     On a GPU, labels in an int32 or int64 `Tensor` there stay on the GPU; an array of
-    labels is copied there at each call, which a captured step cannot do.
+    labels is copied there at each call, which a captured step cannot do. A
+    label out of range raises an error on the CPU and gives an infinite loss on
+    the GPU.
 
     :param logits: Scores of shape (n, classes).
     :param labels: Vector of n integer class indices.
-    :return: Scalar tape value for taped logits, or a float for arrays.
+    :param weight: Optional weight of each class: an array for array logits, or
+        a float32 `Tensor` on the device of taped logits. It gets no gradient.
+    :param ignore_index: Label whose rows add no loss, gradient or weight.
+    :param reduction: ``"mean"`` divides by the summed weights of the labels
+        that count, ``"sum"`` adds the rows and ``"none"`` returns each row.
+    :param label_smoothing: Share of each target spread evenly over all
+        classes, from 0 to 1.
+    :return: Tape value for taped logits. For arrays, a float, or a float32
+        array of n losses with ``reduction="none"``.
     """
+    taped = isinstance(logits, Value)
+    weight, ignore_index = _class_options("cross_entropy", taped, weight, ignore_index)
+    options = (weight, ignore_index, reduction, float(label_smoothing))
     if isinstance(labels, Tensor):
-        if not isinstance(logits, Value):
+        if not taped:
             raise TypeError("labels in a Tensor need logits on a tape")
         logits._tape._check(logits)
         t = logits._tape
-        return Value(t, t._tape.cross_entropy_tensor(logits._id, labels._t))
-    labels = np.asarray(labels)
-    if labels.ndim != 1 or labels.dtype.kind not in "iu":
-        raise ValueError("cross_entropy requires a vector of integer labels")
-    labels = np.ascontiguousarray(labels, dtype=np.int64)
-    if isinstance(logits, Value):
+        return Value(t, t._tape.cross_entropy_tensor(logits._id, labels._t, options))
+    labels = _class_labels("cross_entropy", labels)
+    if taped:
         logits._tape._check(logits)
         t = logits._tape
-        return Value(t, t._tape.cross_entropy(logits._id, labels))
+        return Value(t, t._tape.cross_entropy(logits._id, labels, options))
     t = Tape()
-    return t._tape.item(t._tape.cross_entropy(t._tape.input(_f32(logits), ""), labels))
+    loss = t._tape.cross_entropy(t._tape.input(_f32(logits), ""), labels, options)
+    return t._tape.value(loss) if reduction == "none" else t._tape.item(loss)
 
 
 def mse_loss(prediction, target):

@@ -1695,6 +1695,23 @@ def _id(v: Value) -> PythonObject:
     return PythonObject(v.id)
 
 
+def _class_weight(weight: PythonObject) raises -> Optional[Tensor[F32]]:
+    """A view of the class weights in a float32 `PyTensor`, or None."""
+    if weight is None:
+        return None
+    ref s = weight.downcast_value_ptr[PyTensor]()[]
+    if s.is_int:
+        raise Error("ember: class weights must be a float32 tensor")
+    return s.f.view()
+
+
+def _ignored(index: PythonObject) raises -> Optional[Int]:
+    """The ignored label, or None."""
+    if index is None:
+        return None
+    return Int(py=index)
+
+
 struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     """A tape of float32 or bfloat16. Methods take and return value ids, and
     take and return float32 data."""
@@ -2093,10 +2110,14 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
 
     @staticmethod
     def cross_entropy(
-        py_self: PythonObject, logits: PythonObject, labels: PythonObject
+        py_self: PythonObject,
+        logits: PythonObject,
+        labels: PythonObject,
+        options: PythonObject,
     ) raises -> PythonObject:
         """Cross-entropy of logits [n, classes] and an int64 C-contiguous
-        array of n labels."""
+        array of n labels. The options are a tuple (weight, ignored index,
+        reduction, label smoothing)."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var n = Int(py=labels.shape[0])
         var src = labels.ctypes.data.unsafe_get_as_pointer[DType.int64]()
@@ -2104,24 +2125,56 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         for i in range(n):
             list.append(Int(src.unsafe_load(i)))
         _ = labels
-        return _id(ag.cross_entropy(t, t._handle(Int(py=logits)), list))
+        return _id(
+            ag.cross_entropy(
+                t,
+                t._handle(Int(py=logits)),
+                list,
+                weight=_class_weight(options[0]),
+                ignore_index=_ignored(options[1]),
+                reduction=String(options[2]),
+                label_smoothing=Float64(py=options[3]),
+            )
+        )
 
     @staticmethod
     def cross_entropy_tensor(
-        py_self: PythonObject, logits: PythonObject, labels: PythonObject
+        py_self: PythonObject,
+        logits: PythonObject,
+        labels: PythonObject,
+        options: PythonObject,
     ) raises -> PythonObject:
-        """Cross-entropy with int32 or int64 labels on the logits device."""
+        """Cross-entropy with int32 or int64 labels on the logits device and
+        the options of `cross_entropy`."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         ref s = labels.downcast_value_ptr[PyTensor]()[]
         if s.wide:
             return _id(
-                ag.cross_entropy(t, t._handle(Int(py=logits)), s.wide[].view())
+                ag.cross_entropy(
+                    t,
+                    t._handle(Int(py=logits)),
+                    s.wide[].view(),
+                    weight=_class_weight(options[0]),
+                    ignore_index=_ignored(options[1]),
+                    reduction=String(options[2]),
+                    label_smoothing=Float64(py=options[3]),
+                )
             )
         if not s.is_int or s.mask:
             raise Error(
                 "cross_entropy: the labels must be an int32 or int64 tensor"
             )
-        return _id(ag.cross_entropy(t, t._handle(Int(py=logits)), s.i.view()))
+        return _id(
+            ag.cross_entropy(
+                t,
+                t._handle(Int(py=logits)),
+                s.i.view(),
+                weight=_class_weight(options[0]),
+                ignore_index=_ignored(options[1]),
+                reduction=String(options[2]),
+                label_smoothing=Float64(py=options[3]),
+            )
+        )
 
     @staticmethod
     def backward(

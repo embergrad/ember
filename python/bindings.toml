@@ -254,6 +254,21 @@ note = "On arrays it returns a float, or an array with `reduction=\"none\"`."
 status = "skip"
 note = "`ember.nn.functional.cross_entropy` takes values too."
 
+["ember.autograd.huber_loss"]
+status = "bound"
+python = "nn.functional.huber_loss"
+note = "On arrays it returns a float, or an array with `reduction=\"none\"`."
+
+["ember.autograd.kl_div"]
+status = "bound"
+python = "nn.functional.kl_div"
+note = "On arrays it returns a float, or an array with `reduction=\"none\"`."
+
+["ember.autograd.l1_loss"]
+status = "bound"
+python = "nn.functional.l1_loss"
+note = "On arrays it returns a float, or an array with `reduction=\"none\"`."
+
 ["ember.autograd.linear"]
 status = "bound"
 python = "nn.functional.linear"

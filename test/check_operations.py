@@ -32,6 +32,9 @@ GRADIENTS = {
     "test_gradient_coverage.py": {
         "test_index_select_and_layout_gradients": "transpose select narrow index_select",
     },
+    "test_huber_loss.py": {"test_huber_loss_gradients": "huber_loss"},
+    "test_kl_div.py": {"test_kl_div_gradients": "kl_div"},
+    "test_l1_loss.py": {"test_l1_loss_gradients": "l1_loss"},
     "test_nll_loss.py": {"test_nll_loss_gradient": "nll_loss"},
     "test_primitives.py": {
         "test_math": "pow scalar sub log exp sqrt where abs neg div clamp masked_fill",

@@ -1475,6 +1475,63 @@ def binary_cross_entropy_with_logits(input, target, *, reduction: str = "mean"):
     )
 
 
+def l1_loss(input, target, *, reduction: str = "mean"):
+    """The absolute difference of each element, as
+    `torch.nn.functional.l1_loss`. Equal elements get a zero gradient.
+
+    The operands follow `binary_cross_entropy_with_logits`: if one is a tape
+    value, the other can be a value, `Parameter`, float32 `Tensor` or array of
+    the same shape, and both can get gradients.
+
+    :param input: Predictions of any shape.
+    :param target: Values of the same shape.
+    :param reduction: ``"mean"`` over all elements, ``"sum"`` or ``"none"``.
+    :return: Tape value if an operand is one. For arrays, a float, or a float32
+        array with ``reduction="none"``.
+    """
+    return _elementwise_loss("l1_loss", input, target, reduction)
+
+
+def huber_loss(input, target, *, reduction: str = "mean", delta: float = 1.0):
+    """Half the squared error up to `delta` and a linear error beyond it, as
+    `torch.nn.functional.huber_loss`.
+
+    The operands follow `binary_cross_entropy_with_logits`: if one is a tape
+    value, the other can be a value, `Parameter`, float32 `Tensor` or array of
+    the same shape, and both can get gradients.
+
+    :param input: Predictions of any shape.
+    :param target: Values of the same shape.
+    :param reduction: ``"mean"`` over all elements, ``"sum"`` or ``"none"``.
+    :param delta: Error at which the loss turns linear, finite and positive.
+        A captured step keeps the value it had at capture.
+    :return: Tape value if an operand is one. For arrays, a float, or a float32
+        array with ``reduction="none"``.
+    """
+    return _elementwise_loss("huber_loss", input, target, reduction, float(delta))
+
+
+def kl_div(input, target, *, reduction: str = "mean", log_target: bool = False):
+    """The Kullback-Leibler divergence of log-probabilities `input` from the
+    distribution `target`, as `torch.nn.functional.kl_div`.
+
+    The operands follow `binary_cross_entropy_with_logits`: if one is a tape
+    value, the other can be a value, `Parameter`, float32 `Tensor` or array of
+    the same shape, and both can get gradients.
+
+    :param input: Log-probabilities of any shape.
+    :param target: Probabilities of the same shape, or log-probabilities with
+        `log_target`.
+    :param reduction: ``"mean"`` over all elements, ``"batchmean"`` to divide the
+        sum by the first dimension, which is the mathematical definition,
+        ``"sum"`` or ``"none"``.
+    :param log_target: Whether `target` holds log-probabilities.
+    :return: Tape value if an operand is one. For arrays, a float, or a float32
+        array with ``reduction="none"``.
+    """
+    return _elementwise_loss("kl_div", input, target, reduction, bool(log_target))
+
+
 def mse_loss(prediction, target):
     """The mean squared error.
 

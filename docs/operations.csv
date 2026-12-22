@@ -66,6 +66,9 @@ max_pool2d,yes,yes,f32,yes,Value,no,safety
 max_pool2d_backward,yes,yes,f32,no,no,no,safety
 binary_cross_entropy_with_logits,yes,yes,f32,yes,Value,no,python/test_binary_cross_entropy_with_logits
 cross_entropy,yes,yes,f32,yes,Value,no,python/test_training
+huber_loss,yes,yes,f32,yes,Value,no,python/test_huber_loss
+kl_div,yes,yes,f32,yes,Value,no,python/test_kl_div
+l1_loss,yes,yes,f32,yes,Value,no,python/test_l1_loss
 mse,yes,yes,f32,yes,Value,no,python/test_training
 nll_loss,yes,yes,f32,yes,Value,no,python/test_nll_loss
 neg,yes,yes,f32,yes,Tensor+Value,no,python/test_primitives

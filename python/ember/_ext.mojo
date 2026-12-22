@@ -2205,6 +2205,28 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
                     t, x, y, reduction=reduction
                 )
             )
+        if name == "l1_loss":
+            return _id(ag.l1_loss(t, x, y, reduction=reduction))
+        if name == "huber_loss":
+            return _id(
+                ag.huber_loss(
+                    t,
+                    x,
+                    y,
+                    reduction=reduction,
+                    delta=Float64(py=options[1]),
+                )
+            )
+        if name == "kl_div":
+            return _id(
+                ag.kl_div(
+                    t,
+                    x,
+                    y,
+                    reduction=reduction,
+                    log_target=Bool(py=options[1]),
+                )
+            )
         raise Error("Tape.elementwise_loss: unknown loss ", name)
 
     @staticmethod

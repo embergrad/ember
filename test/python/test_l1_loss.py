@@ -51,7 +51,8 @@ def test_elementwise_operands(loss):
     with pytest.raises(Exception, match="shape"):
         loss(a, t[:, :1].copy())
     with pytest.raises(Exception, match="contiguous"):
-        loss(a.T, a.T)
+        strided = a.permute(1, 0)
+        loss(strided, strided)
     with pytest.raises(Exception, match="empty"):
         loss(x[:0], t[:0])
     with pytest.raises(Exception, match="float32"):

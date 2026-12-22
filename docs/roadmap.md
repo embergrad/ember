@@ -292,17 +292,18 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.4 — Learning-rate schedulers
 
-Implement step, cosine, linear warm-up, one cycle, reduce on plateau and
-user-defined functions. Calculate candidate rates on the host in Float64
-without advancing the schedule. Use current group rates for chained updates
-and track plateau history separately. Validate all groups before writing
-the optimizer tables outside graph capture. Advance the schedule only after
-the writes succeed.
-
-Compare the rates used by two groups with unequal starting rates against
-PyTorch in eager execution and CUDA graph replay. Check the first update,
-manual rate edits, both sides of the warm-up to cosine switch, the cosine
-minimum and the next tick. Reading rates must not advance the schedule.
+- [x] Add [ten schedulers](guide/training.md#choose-a-schedule) in Mojo and
+  Python, covering step, cosine, linear warm-up, one cycle, reduce on
+  plateau and user-defined functions.
+- [x] Calculate rates on the host in Float64 from the current group rates.
+  Validate every group before writing the optimizer tables, and advance the
+  schedule only after the writes succeed.
+- [x] Compare the rates of two groups with unequal starting rates against
+  PyTorch in eager execution and CUDA graph replay, including manual edits,
+  the warm-up to cosine switch and the cosine minimum.
+- [x] Save [scheduler state](guide/save-load.md#resume-a-schedule) separately
+  from the checkpoint and compare resumed updates with uninterrupted runs.
+  See [Moving to 0.5.4](project/moving-to-0.5.4.md).
 
 ### 0.5.5 — Losses
 

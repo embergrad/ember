@@ -1331,6 +1331,26 @@ def _class_labels(name, labels):
     return np.ascontiguousarray(labels, dtype=np.int64)
 
 
+def _class_loss(name, input, target, options):
+    """Run the native loss `name` on one integer class per row."""
+    taped = isinstance(input, Value)
+    if isinstance(target, Tensor):
+        if not taped:
+            raise TypeError(f"{name}: labels in a Tensor need scores on a tape")
+        input._tape._check(input)
+        t = input._tape
+        op = getattr(t._tape, f"{name}_tensor")
+        return Value(t, op(input._id, target._t, options))
+    target = _class_labels(name, target)
+    if taped:
+        input._tape._check(input)
+        t = input._tape
+        return Value(t, getattr(t._tape, name)(input._id, target, options))
+    t = Tape()._tape
+    loss = getattr(t, name)(t.input(_f32(input), ""), target, options)
+    return t.value(loss) if options[2] == "none" else t.item(loss)
+
+
 def cross_entropy(
     logits,
     labels,
@@ -1370,20 +1390,39 @@ def cross_entropy(
     taped = isinstance(logits, Value)
     weight, ignore_index = _class_options("cross_entropy", taped, weight, ignore_index)
     options = (weight, ignore_index, reduction, float(label_smoothing))
-    if isinstance(labels, Tensor):
-        if not taped:
-            raise TypeError("labels in a Tensor need logits on a tape")
-        logits._tape._check(logits)
-        t = logits._tape
-        return Value(t, t._tape.cross_entropy_tensor(logits._id, labels._t, options))
-    labels = _class_labels("cross_entropy", labels)
-    if taped:
-        logits._tape._check(logits)
-        t = logits._tape
-        return Value(t, t._tape.cross_entropy(logits._id, labels, options))
-    t = Tape()
-    loss = t._tape.cross_entropy(t._tape.input(_f32(logits), ""), labels, options)
-    return t._tape.value(loss) if reduction == "none" else t._tape.item(loss)
+    return _class_loss("cross_entropy", logits, labels, options)
+
+
+def nll_loss(
+    input,
+    target,
+    *,
+    weight=None,
+    ignore_index: int | None = None,
+    reduction: str = "mean",
+):
+    """The negative log-likelihood of log-probabilities [n, classes] and n
+    integer labels, as `torch.nn.functional.nll_loss` with class indices.
+
+    Use `cross_entropy` for raw scores. As there, no label is ignored unless
+    `ignore_index` is given, a label out of range raises an error on the CPU
+    and gives an infinite loss on the GPU, and wide labels need a `Tensor`
+    created with ``dtype="int64"``.
+
+    :param input: Log-probabilities of shape (n, classes).
+    :param target: Vector of n integer class indices.
+    :param weight: Optional weight of each class: an array for array input, or
+        a float32 `Tensor` on the device of a taped input. It gets no gradient.
+    :param ignore_index: Label whose rows add no loss, gradient or weight.
+    :param reduction: ``"mean"`` divides by the summed weights of the labels
+        that count, ``"sum"`` adds the rows and ``"none"`` returns each row.
+    :return: Tape value for a taped input. For arrays, a float, or a float32
+        array of n losses with ``reduction="none"``.
+    """
+    weight, ignore_index = _class_options(
+        "nll_loss", isinstance(input, Value), weight, ignore_index
+    )
+    return _class_loss("nll_loss", input, target, (weight, ignore_index, reduction))
 
 
 def mse_loss(prediction, target):
@@ -1847,6 +1886,61 @@ class Linear(Module):
     def __repr__(self) -> str:
         dev = "" if self.weight.device == "cpu" else f", device={self.weight.device!r}"
         return f"Linear({self.in_features}, {self.out_features}, bias={self.bias is not None}{dev})"
+
+
+class NLLLoss(Module):
+    """`nn.functional.nll_loss` with fixed options, as `torch.nn.NLLLoss`.
+
+    The weights are the buffer `weight`. It shares the memory of the tensor
+    you pass until `to` moves the module.
+
+    :param weight: Optional float32 `Tensor` with the weight of each class.
+    :param ignore_index: Label whose rows add no loss, gradient or weight.
+        Unlike PyTorch, no label is ignored by default.
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(
+        self,
+        *,
+        weight: Tensor | None = None,
+        ignore_index: int | None = None,
+        reduction: str = "mean",
+    ) -> None:
+        self.weight = None
+        if weight is not None:
+            if not isinstance(weight, Tensor) or weight.dtype != "float32":
+                raise TypeError("NLLLoss needs weight as a float32 Tensor")
+            del self.weight
+            # A second wrapper, so moving the module leaves the caller's tensor.
+            self.register_buffer("weight", Tensor(weight._t))
+        self.ignore_index = ignore_index
+        self.reduction = reduction
+
+    def __call__(self, input, target):
+        """The loss of log-probabilities and integer labels.
+
+        :param input: Log-probabilities of shape (n, classes).
+        :param target: Vector of n integer class indices.
+        """
+        return self.forward(input, target)
+
+    def forward(self, input, target):
+        """The loss of log-probabilities and integer labels.
+
+        :param input: Log-probabilities of shape (n, classes).
+        :param target: Vector of n integer class indices.
+        """
+        weight = self.weight
+        if weight is not None and not isinstance(input, Value):
+            weight = weight.numpy()
+        return nll_loss(
+            input,
+            target,
+            weight=weight,
+            ignore_index=self.ignore_index,
+            reduction=self.reduction,
+        )
 
 
 class Conv2d(Module):

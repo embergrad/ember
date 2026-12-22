@@ -29,6 +29,7 @@ GRADIENTS = {
     "test_gradient_coverage.py": {
         "test_index_select_and_layout_gradients": "transpose select narrow index_select",
     },
+    "test_nll_loss.py": {"test_nll_loss_gradient": "nll_loss"},
     "test_primitives.py": {
         "test_math": "pow scalar sub log exp sqrt where abs neg div clamp masked_fill",
         "test_products": "matmul",

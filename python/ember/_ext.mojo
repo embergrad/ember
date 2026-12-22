@@ -314,6 +314,8 @@ def _register_tape[
         .def_method[PyTape[dtype].grad_mode]("grad_mode")
         .def_method[PyTape[dtype].cross_entropy]("cross_entropy")
         .def_method[PyTape[dtype].cross_entropy_tensor]("cross_entropy_tensor")
+        .def_method[PyTape[dtype].nll_loss]("nll_loss")
+        .def_method[PyTape[dtype].nll_loss_tensor]("nll_loss_tensor")
         .def_method[PyTape[dtype].backward]("backward")
         .def_method[PyTape[dtype].chain]("chain")
         .def_method[PyTape[dtype].large_values]("large_values")
@@ -1705,6 +1707,17 @@ def _class_weight(weight: PythonObject) raises -> Optional[Tensor[F32]]:
     return s.f.view()
 
 
+def _labels(labels: PythonObject) raises -> List[Int]:
+    """The labels of an int64 C-contiguous array."""
+    var n = Int(py=labels.shape[0])
+    var src = labels.ctypes.data.unsafe_get_as_pointer[DType.int64]()
+    var list = List[Int](capacity=n)
+    for i in range(n):
+        list.append(Int(src.unsafe_load(i)))
+    _ = labels
+    return list^
+
+
 def _ignored(index: PythonObject) raises -> Optional[Int]:
     """The ignored label, or None."""
     if index is None:
@@ -2119,17 +2132,11 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         array of n labels. The options are a tuple (weight, ignored index,
         reduction, label smoothing)."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var n = Int(py=labels.shape[0])
-        var src = labels.ctypes.data.unsafe_get_as_pointer[DType.int64]()
-        var list = List[Int](capacity=n)
-        for i in range(n):
-            list.append(Int(src.unsafe_load(i)))
-        _ = labels
         return _id(
             ag.cross_entropy(
                 t,
                 t._handle(Int(py=logits)),
-                list,
+                _labels(labels),
                 weight=_class_weight(options[0]),
                 ignore_index=_ignored(options[1]),
                 reduction=String(options[2]),
@@ -2173,6 +2180,63 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
                 ignore_index=_ignored(options[1]),
                 reduction=String(options[2]),
                 label_smoothing=Float64(py=options[3]),
+            )
+        )
+
+    @staticmethod
+    def nll_loss(
+        py_self: PythonObject,
+        input: PythonObject,
+        target: PythonObject,
+        options: PythonObject,
+    ) raises -> PythonObject:
+        """Negative log-likelihood of log-probabilities [n, classes] and an
+        int64 C-contiguous array of n labels. The options are a tuple (weight,
+        ignored index, reduction)."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        return _id(
+            ag.nll_loss(
+                t,
+                t._handle(Int(py=input)),
+                _labels(target),
+                weight=_class_weight(options[0]),
+                ignore_index=_ignored(options[1]),
+                reduction=String(options[2]),
+            )
+        )
+
+    @staticmethod
+    def nll_loss_tensor(
+        py_self: PythonObject,
+        input: PythonObject,
+        target: PythonObject,
+        options: PythonObject,
+    ) raises -> PythonObject:
+        """Negative log-likelihood with int32 or int64 labels on the input
+        device and the options of `nll_loss`."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        ref s = target.downcast_value_ptr[PyTensor]()[]
+        if s.wide:
+            return _id(
+                ag.nll_loss(
+                    t,
+                    t._handle(Int(py=input)),
+                    s.wide[].view(),
+                    weight=_class_weight(options[0]),
+                    ignore_index=_ignored(options[1]),
+                    reduction=String(options[2]),
+                )
+            )
+        if not s.is_int or s.mask:
+            raise Error("nll_loss: the labels must be an int32 or int64 tensor")
+        return _id(
+            ag.nll_loss(
+                t,
+                t._handle(Int(py=input)),
+                s.i.view(),
+                weight=_class_weight(options[0]),
+                ignore_index=_ignored(options[1]),
+                reduction=String(options[2]),
             )
         )
 

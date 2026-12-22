@@ -21,6 +21,7 @@ from .linear import linear
 from .map import map
 from .mse import mse
 from .mul import mul
+from .nll_loss import nll_loss
 from .relu import relu, relu_
 from .reshape import (
     reshape,

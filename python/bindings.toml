@@ -107,6 +107,10 @@ status = "bound"
 python = "nn.functional.cross_entropy"
 note = "On arrays it returns a float, or an array of row losses with `reduction=\"none\"`; on a `Value` it records the loss."
 
+["ember.nn.NLLLoss"]
+status = "bound"
+python = "nn.NLLLoss"
+
 ["ember.nn.clip_grad_norm_"]
 status = "bound"
 python = "nn.utils.clip_grad_norm_"
@@ -256,6 +260,11 @@ note = "`x.mean()` on `ember.autograd.Value`."
 ["ember.autograd.mse"]
 status = "bound"
 python = "nn.functional.mse_loss"
+
+["ember.autograd.nll_loss"]
+status = "bound"
+python = "nn.functional.nll_loss"
+note = "On arrays it returns a float, or an array of row losses with `reduction=\"none\"`."
 
 ["ember.autograd.mul"]
 status = "skip"

@@ -49,6 +49,7 @@ def test_training_namespaces():
         "cross_entropy",
         "mse",
         "mse_loss",
+        "nll_loss",
     ):
         assert not hasattr(ember, name)
     for name in ("relu", "relu_", "sigmoid", "tanh"):

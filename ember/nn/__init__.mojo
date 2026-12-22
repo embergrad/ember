@@ -9,3 +9,4 @@ from .module import Buffers, Module, ModuleState
 from .sequential import Layer, Sequential
 from .param import Parameter, ParamRef
 from .loss import cross_entropy
+from .nll_loss import NLLLoss

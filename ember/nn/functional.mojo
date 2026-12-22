@@ -11,6 +11,7 @@ from ember.autograd import (
     linear,
     max_pool2d,
     mse as mse_loss,
+    nll_loss,
     relu,
     relu_,
     sigmoid,

@@ -46,7 +46,10 @@ def trace_counts(path, cases, iterations):
                         graph_nodes[api[10:-4].upper()] += 1
                     continue
                 if start >= inner[2]:
-                    assert start < outer[2] and api == "cuStreamSynchronize", (name, api)
+                    assert start < outer[2], (name, api)
+                    if api in ("cuCtxGetCurrent", "cuStreamIsCapturing"):
+                        continue
+                    assert api == "cuStreamSynchronize" and not rc, (name, api)
                     break
                 assert end <= inner[2]
                 if "Synchronize" in api or "WaitValue" in api:

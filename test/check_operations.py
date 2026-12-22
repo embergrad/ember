@@ -29,6 +29,10 @@ GRADIENTS = {
         "test_binary_cross_entropy_with_logits_gradients": "binary_cross_entropy_with_logits"
     },
     "test_compile.py": {"test_tape_forward_and_gradient": "map"},
+    "test_elu_softplus.py": {
+        "test_elu_gradients": "elu",
+        "test_softplus_gradients": "softplus",
+    },
     "test_gelu.py": {"test_gelu_gradients": "gelu"},
     "test_gradient_coverage.py": {
         "test_index_select_and_layout_gradients": "transpose select narrow index_select",

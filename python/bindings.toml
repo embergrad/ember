@@ -113,6 +113,16 @@ status = "bound"
 python = "nn.functional.silu"
 note = "Also records on a tape when given an `ember.autograd.Value`."
 
+["ember.ops.elu"]
+status = "bound"
+python = "nn.functional.elu"
+note = "Also records on a tape when given an `ember.autograd.Value`."
+
+["ember.ops.softplus"]
+status = "bound"
+python = "nn.functional.softplus"
+note = "Also records on a tape when given an `ember.autograd.Value`."
+
 ["ember.nn.Linear"]
 status = "bound"
 python = "nn.Linear"
@@ -405,6 +415,14 @@ python = "nn.functional.leaky_relu"
 status = "bound"
 python = "nn.functional.silu"
 
+["ember.autograd.elu"]
+status = "bound"
+python = "nn.functional.elu"
+
+["ember.autograd.softplus"]
+status = "bound"
+python = "nn.functional.softplus"
+
 ["ember.interop.from_numpy"]
 status = "skip"
 note = "Python has NumPy arrays already; the bindings take them directly."
@@ -533,6 +551,14 @@ python = "nn.LeakyReLU"
 ["ember.nn.SiLU"]
 status = "bound"
 python = "nn.SiLU"
+
+["ember.nn.ELU"]
+status = "bound"
+python = "nn.ELU"
+
+["ember.nn.Softplus"]
+status = "bound"
+python = "nn.Softplus"
 
 ["ember.nn.MaxPool2d"]
 status = "bound"

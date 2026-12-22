@@ -5,6 +5,7 @@ from std.utils import Variant
 from ember.autograd.tape import Tape, Value
 from ember.nn.conv import Conv2d
 from ember.nn.layers import (
+    ELU,
     Flatten,
     GELU,
     LeakyReLU,
@@ -12,6 +13,7 @@ from ember.nn.layers import (
     ReLU,
     Sigmoid,
     SiLU,
+    Softplus,
     Tanh,
 )
 from ember.nn.linear import Linear
@@ -31,6 +33,8 @@ comptime Layer[dtype: DType] = Variant[
     GELU[dtype],
     LeakyReLU[dtype],
     SiLU[dtype],
+    ELU[dtype],
+    Softplus[dtype],
 ]
 """One layer of a `Sequential`: any of the layers of `ember.nn`.
 
@@ -95,6 +99,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 layer[LeakyReLU[Self.dtype]].train(mode)
             elif layer.isa[SiLU[Self.dtype]]():
                 layer[SiLU[Self.dtype]].train(mode)
+            elif layer.isa[ELU[Self.dtype]]():
+                layer[ELU[Self.dtype]].train(mode)
+            elif layer.isa[Softplus[Self.dtype]]():
+                layer[Softplus[Self.dtype]].train(mode)
 
     def eval(mut self):
         """Switch to evaluation mode."""
@@ -170,6 +178,18 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
             elif layer.isa[SiLU[Self.dtype]]():
                 ref src = layer[SiLU[Self.dtype]]
                 var copied = SiLU[dst]()
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[ELU[Self.dtype]]():
+                ref src = layer[ELU[Self.dtype]]
+                var copied = ELU[dst](alpha=src.alpha)
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[Softplus[Self.dtype]]():
+                ref src = layer[Softplus[Self.dtype]]
+                var copied = Softplus[dst](
+                    beta=src.beta, threshold=src.threshold
+                )
                 copied.training = src.training
                 result.append(copied^)
             else:
@@ -257,6 +277,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 h = layer[LeakyReLU[Self.dtype]](tape, h)
             elif layer.isa[SiLU[Self.dtype]]():
                 h = layer[SiLU[Self.dtype]](tape, h)
+            elif layer.isa[ELU[Self.dtype]]():
+                h = layer[ELU[Self.dtype]](tape, h)
+            elif layer.isa[Softplus[Self.dtype]]():
+                h = layer[Softplus[Self.dtype]](tape, h)
             else:
                 raise Error("Sequential: cannot call layer ", i)
         return h
@@ -296,6 +320,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 h = layer[LeakyReLU[Self.dtype]].forward(h)
             elif layer.isa[SiLU[Self.dtype]]():
                 h = layer[SiLU[Self.dtype]].forward(h)
+            elif layer.isa[ELU[Self.dtype]]():
+                h = layer[ELU[Self.dtype]].forward(h)
+            elif layer.isa[Softplus[Self.dtype]]():
+                h = layer[Softplus[Self.dtype]].forward(h)
             else:
                 raise Error("Sequential: cannot call layer ", i)
         return h^
@@ -341,4 +369,8 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 writer.write(layer[LeakyReLU[Self.dtype]])
             elif layer.isa[SiLU[Self.dtype]]():
                 writer.write(layer[SiLU[Self.dtype]])
+            elif layer.isa[ELU[Self.dtype]]():
+                writer.write(layer[ELU[Self.dtype]])
+            elif layer.isa[Softplus[Self.dtype]]():
+                writer.write(layer[Softplus[Self.dtype]])
         writer.write("\n)")

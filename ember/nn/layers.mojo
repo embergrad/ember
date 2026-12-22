@@ -6,6 +6,7 @@ without a tape.
 """
 
 from ember.autograd import (
+    elu,
     gelu,
     leaky_relu,
     max_pool2d,
@@ -14,6 +15,7 @@ from ember.autograd import (
     reshape,
     sigmoid,
     silu,
+    softplus,
     tanh,
 )
 from ember.autograd.tape import Tape, Value
@@ -23,11 +25,15 @@ from ember.ops.activation import relu as relu_eager
 from ember.ops.activation import sigmoid as sigmoid_eager
 from ember.ops.activation import tanh as tanh_eager
 from ember.ops.conv import max_pool2d as max_pool2d_eager
+from ember.ops.elu import _check_elu
+from ember.ops.elu import elu as elu_eager
 from ember.ops.gelu import _check_gelu
 from ember.ops.gelu import gelu as gelu_eager
 from ember.ops.leaky_relu import _check_leaky_relu
 from ember.ops.leaky_relu import leaky_relu as leaky_relu_eager
 from ember.ops.silu import silu as silu_eager
+from ember.ops.softplus import _check_softplus
+from ember.ops.softplus import softplus as softplus_eager
 from ember.tensor import Tensor
 
 
@@ -517,6 +523,191 @@ struct SiLU[dtype_: DType](Copyable, Defaultable, Module, Writable):
             writer: The destination.
         """
         writer.write("SiLU()")
+
+
+struct ELU[dtype_: DType](Copyable, Module, Writable):
+    """The exponential linear unit, as `torch.nn.ELU`.
+
+    Parameters:
+        dtype_: The element type.
+    """
+
+    comptime dtype = Self.dtype_
+    """The element type."""
+
+    var alpha: Float64
+    """The scale of the curve for negative inputs."""
+
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def __init__(out self, *, alpha: Float64 = 1.0) raises:
+        """Create the layer.
+
+        Args:
+            alpha: The scale of the curve for negative inputs, finite in
+                float32.
+
+        Raises:
+            An error for an `alpha` that is not finite in float32.
+        """
+        _check_elu(alpha)
+        self.alpha = alpha
+        self.training = True
+
+    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+        """Apply the layer on a tape.
+
+        Args:
+            tape: The tape.
+            x: The input.
+
+        Returns:
+            The output.
+
+        Raises:
+            An error if `x` is not on the tape.
+        """
+        return elu(tape, x, alpha=self.alpha)
+
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
+        """Apply the layer without a tape.
+
+        Args:
+            input: The input.
+
+        Returns:
+            A new tensor.
+
+        Raises:
+            An error if a device operation fails.
+        """
+        return elu_eager(input, alpha=self.alpha)
+
+    def parameters(self) -> List[ParamRef[Self.dtype]]:
+        """The layer has no parameters.
+
+        Returns:
+            An empty list.
+        """
+        return List[ParamRef[Self.dtype]]()
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the layer as text, e.g. `ELU(alpha=1.0)`.
+
+        Args:
+            writer: The destination.
+        """
+        writer.write("ELU(alpha=", self.alpha, ")")
+
+
+struct Softplus[dtype_: DType](Copyable, Module, Writable):
+    """The smooth ReLU log(1 + exp(beta * x)) / beta, as `torch.nn.Softplus`.
+
+    Parameters:
+        dtype_: The element type.
+    """
+
+    comptime dtype = Self.dtype_
+    """The element type."""
+
+    var beta: Float64
+    """The sharpness of the curve."""
+
+    var threshold: Float64
+    """The value of `beta * x` above which the output is the input."""
+
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def __init__(
+        out self, *, beta: Float64 = 1.0, threshold: Float64 = 20.0
+    ) raises:
+        """Create the layer.
+
+        Args:
+            beta: The sharpness of the curve, finite and positive in float32.
+            threshold: The value of `beta * x` above which the output is
+                the input, finite in float32.
+
+        Raises:
+            An error for a value outside these ranges.
+        """
+        _check_softplus(beta, threshold)
+        self.beta = beta
+        self.threshold = threshold
+        self.training = True
+
+    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+        """Apply the layer on a tape.
+
+        Args:
+            tape: The tape.
+            x: The input.
+
+        Returns:
+            The output.
+
+        Raises:
+            An error if `x` is not on the tape.
+        """
+        return softplus(tape, x, beta=self.beta, threshold=self.threshold)
+
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
+        """Apply the layer without a tape.
+
+        Args:
+            input: The input.
+
+        Returns:
+            A new tensor.
+
+        Raises:
+            An error if a device operation fails.
+        """
+        return softplus_eager(input, beta=self.beta, threshold=self.threshold)
+
+    def parameters(self) -> List[ParamRef[Self.dtype]]:
+        """The layer has no parameters.
+
+        Returns:
+            An empty list.
+        """
+        return List[ParamRef[Self.dtype]]()
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the layer as text, e.g. `Softplus(beta=1.0, threshold=20.0)`.
+
+        Args:
+            writer: The destination.
+        """
+        writer.write(
+            "Softplus(beta=", self.beta, ", threshold=", self.threshold, ")"
+        )
 
 
 struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):

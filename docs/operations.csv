@@ -40,6 +40,8 @@ tanh,yes,yes,f32,yes,Value,no,safety
 gelu,yes,yes,f32,yes,Value,no,python/test_gelu
 leaky_relu,yes,yes,f32,yes,Value,no,python/test_leaky_silu
 silu,yes,yes,f32,yes,Value,no,python/test_leaky_silu
+elu,yes,yes,f32,yes,Value,no,python/test_elu_softplus
+softplus,yes,yes,f32,yes,Value,no,python/test_elu_softplus
 detach,yes,yes,f32,yes,Value,no,python/test_autograd
 gradcheck,yes,no,f32,yes,autograd.gradcheck,no,autograd
 reshape,yes,yes,f32,yes,Tensor+Value,no,storage

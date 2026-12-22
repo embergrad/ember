@@ -20,6 +20,7 @@ from .binary_cross_entropy_with_logits import (
 from .gradcheck import gradcheck
 from .conv import conv2d, max_pool2d
 from .cross_entropy import cross_entropy
+from .elu import elu
 from .gelu import gelu
 from .huber_loss import huber_loss
 from .kl_div import kl_div
@@ -46,6 +47,7 @@ from .reshape import (
 )
 from .sigmoid import sigmoid
 from .silu import silu
+from .softplus import softplus
 from .sum import mean, sum, max, min, variance, stddev
 from .broadcast import expand, broadcast_to
 from .tanh import tanh

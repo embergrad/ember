@@ -4,6 +4,7 @@
 from .conv import Conv2d
 from .init import get_rng_state, seed, set_rng_state
 from .layers import (
+    ELU,
     Flatten,
     GELU,
     LeakyReLU,
@@ -11,6 +12,7 @@ from .layers import (
     ReLU,
     Sigmoid,
     SiLU,
+    Softplus,
     Tanh,
 )
 from .linear import Linear

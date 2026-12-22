@@ -9,6 +9,7 @@ from ember.autograd import (
     binary_cross_entropy_with_logits,
     conv2d,
     cross_entropy,
+    elu,
     gelu,
     huber_loss,
     kl_div,
@@ -22,5 +23,6 @@ from ember.autograd import (
     relu_,
     sigmoid,
     silu,
+    softplus,
     tanh,
 )

@@ -90,6 +90,8 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[gelu]("gelu")
         m.def_function[leaky_relu]("leaky_relu")
         m.def_function[silu]("silu")
+        m.def_function[elu]("elu")
+        m.def_function[softplus]("softplus")
         m.def_function[conv2d]("conv2d")
         m.def_function[max_pool2d]("max_pool2d")
         m.def_function[seed]("seed")
@@ -321,6 +323,8 @@ def _register_tape[
         .def_method[PyTape[dtype].gelu]("gelu")
         .def_method[PyTape[dtype].leaky_relu]("leaky_relu")
         .def_method[PyTape[dtype].silu]("silu")
+        .def_method[PyTape[dtype].elu]("elu")
+        .def_method[PyTape[dtype].softplus]("softplus")
         .def_method[PyTape[dtype].nll_loss]("nll_loss")
         .def_method[PyTape[dtype].nll_loss_tensor]("nll_loss_tensor")
         .def_method[PyTape[dtype].backward]("backward")
@@ -464,6 +468,22 @@ def leaky_relu(x: PythonObject, slope: PythonObject) raises -> PythonObject:
 def silu(x: PythonObject) raises -> PythonObject:
     """The SiLU of a float32 C-contiguous array, as a new array."""
     return _to_numpy(ops.silu(_array(x)))
+
+
+def elu(x: PythonObject, alpha: PythonObject) raises -> PythonObject:
+    """The ELU of a float32 C-contiguous array, as a new array."""
+    return _to_numpy(ops.elu(_array(x), alpha=Float64(py=alpha)))
+
+
+def softplus(
+    x: PythonObject, beta: PythonObject, threshold: PythonObject
+) raises -> PythonObject:
+    """The softplus of a float32 C-contiguous array, as a new array."""
+    return _to_numpy(
+        ops.softplus(
+            _array(x), beta=Float64(py=beta), threshold=Float64(py=threshold)
+        )
+    )
 
 
 def conv2d(
@@ -1998,6 +2018,32 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         """The input times its sigmoid."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         return _id(ag.silu(t, t._handle(Int(py=x))))
+
+    @staticmethod
+    def elu(
+        py_self: PythonObject, x: PythonObject, alpha: PythonObject
+    ) raises -> PythonObject:
+        """ELU with the given scale for negative inputs."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        return _id(ag.elu(t, t._handle(Int(py=x)), alpha=Float64(py=alpha)))
+
+    @staticmethod
+    def softplus(
+        py_self: PythonObject,
+        x: PythonObject,
+        beta: PythonObject,
+        threshold: PythonObject,
+    ) raises -> PythonObject:
+        """Softplus, linear where beta times the input passes the threshold."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        return _id(
+            ag.softplus(
+                t,
+                t._handle(Int(py=x)),
+                beta=Float64(py=beta),
+                threshold=Float64(py=threshold),
+            )
+        )
 
     @staticmethod
     def op2(

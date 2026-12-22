@@ -11,6 +11,7 @@ from ember.autograd import Tape
 from ember.interop import from_numpy, numpy_view
 from ember.nn import (
     Conv2d,
+    ELU,
     Flatten,
     GELU,
     Layer,
@@ -22,6 +23,7 @@ from ember.nn import (
     Sequential,
     Sigmoid,
     SiLU,
+    Softplus,
     Tanh,
     cross_entropy,
     seed,
@@ -654,12 +656,34 @@ def check_activation_modules(mut results: TensorTestResults) raises:
         "LeakyReLU(negative_slope=0.2)",
     )
     _check_activation(results, SiLU[F32](), x, ops.silu(x), "SiLU()")
+    _check_activation(
+        results,
+        ELU[F32](alpha=2.0),
+        x,
+        ops.elu(x, alpha=2.0),
+        "ELU(alpha=2.0)",
+    )
+    _check_activation(
+        results,
+        Softplus[F32](beta=2.0, threshold=2.0),
+        x,
+        ops.softplus(x, beta=2.0, threshold=2.0),
+        "Softplus(beta=2.0, threshold=2.0)",
+    )
     var rejected = 0
     try:
         _ = LeakyReLU[F32](negative_slope=1e60)
     except:
         rejected += 1
-    results.assert_close(Float64(rejected), 1, "options checked when built")
+    try:
+        _ = ELU[F32](alpha=1e60)
+    except:
+        rejected += 1
+    try:
+        _ = Softplus[F32](beta=0)
+    except:
+        rejected += 1
+    results.assert_close(Float64(rejected), 3, "options checked when built")
 
 
 def check_module_state() raises:

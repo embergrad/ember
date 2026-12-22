@@ -5,6 +5,7 @@ from ..._api import (
     binary_cross_entropy_with_logits,
     conv2d,
     cross_entropy,
+    elu,
     gelu,
     huber_loss,
     kl_div,
@@ -18,6 +19,7 @@ from ..._api import (
     relu_,
     sigmoid,
     silu,
+    softplus,
     tanh,
 )
 
@@ -26,6 +28,7 @@ __all__ = [
     "binary_cross_entropy_with_logits",
     "conv2d",
     "cross_entropy",
+    "elu",
     "gelu",
     "huber_loss",
     "kl_div",
@@ -39,5 +42,6 @@ __all__ = [
     "relu_",
     "sigmoid",
     "silu",
+    "softplus",
     "tanh",
 ]

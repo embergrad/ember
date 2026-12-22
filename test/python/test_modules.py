@@ -15,6 +15,13 @@ ACTIVATIONS = [
         "LeakyReLU(negative_slope=0.2)",
     ),
     (nn.SiLU, F.silu, {}, "SiLU()"),
+    (nn.ELU, F.elu, {"alpha": 2.0}, "ELU(alpha=2.0)"),
+    (
+        nn.Softplus,
+        F.softplus,
+        {"beta": 2.0, "threshold": 2.0},
+        "Softplus(beta=2.0, threshold=2.0)",
+    ),
 ]
 
 
@@ -53,6 +60,10 @@ def test_activation_modules(module, function, options, text):
     [
         (nn.LeakyReLU, F.leaky_relu, {"negative_slope": float("nan")}),
         (nn.LeakyReLU, F.leaky_relu, {"negative_slope": -1e60}),
+        (nn.ELU, F.elu, {"alpha": float("inf")}),
+        (nn.Softplus, F.softplus, {"beta": 0.0}),
+        (nn.Softplus, F.softplus, {"beta": 1e-60}),
+        (nn.Softplus, F.softplus, {"threshold": float("nan")}),
     ],
 )
 def test_activation_options_are_checked(module, function, bad):

@@ -1291,6 +1291,43 @@ def silu(input):
     return _activation("silu", input)
 
 
+def elu(input, *, alpha: float = 1.0):
+    """`x` where it is positive and `alpha * (exp(x) - 1)` elsewhere, as
+    `torch.nn.functional.elu`.
+
+    `ember.compile` formulas do not support it. The gradient at NaN is NaN,
+    while PyTorch can give 1 there.
+
+    :param input: Tape value of any layout or array to transform elementwise.
+    :param alpha: Scale of the curve for negative inputs, finite in float32. A
+        captured step keeps the value it had at capture.
+    """
+    return _activation("elu", input, _finite_option("elu", "alpha", alpha))
+
+
+def _softplus_options(beta, threshold) -> tuple[float, float]:
+    beta = _finite_option("softplus", "beta", beta)
+    if not np.float32(beta) > 0:
+        raise ValueError("softplus: beta must be positive in float32")
+    return beta, _finite_option("softplus", "threshold", threshold)
+
+
+def softplus(input, *, beta: float = 1.0, threshold: float = 20.0):
+    """`log(1 + exp(beta * x)) / beta`, a smooth ReLU, as
+    `torch.nn.functional.softplus`.
+
+    `ember.compile` formulas do not support it. Unlike PyTorch, `beta` must be
+    positive, and a high `threshold` does not overflow.
+
+    :param input: Tape value of any layout or array to transform elementwise.
+    :param beta: Sharpness of the curve, finite and positive in float32.
+    :param threshold: Value of ``beta * x`` above which the output is the
+        input, finite in float32. A captured step keeps the `beta` and
+        `threshold` it had at capture.
+    """
+    return _activation("softplus", input, *_softplus_options(beta, threshold))
+
+
 def _as_value(tape: Tape, p) -> Value:
     if isinstance(p, Value):
         tape._check(p)
@@ -2247,6 +2284,40 @@ class SiLU(Module):
 
     def __repr__(self) -> str:
         return "SiLU()"
+
+
+class ELU(Module):
+    """`nn.functional.elu` with a fixed scale, as `torch.nn.ELU`.
+
+    :param alpha: Scale of the curve for negative inputs, finite in float32.
+    """
+
+    def __init__(self, *, alpha: float = 1.0) -> None:
+        self.alpha = _finite_option("elu", "alpha", alpha)
+
+    def forward(self, x):
+        return elu(x, alpha=self.alpha)
+
+    def __repr__(self) -> str:
+        return f"ELU(alpha={self.alpha})"
+
+
+class Softplus(Module):
+    """`nn.functional.softplus` with fixed options, as `torch.nn.Softplus`.
+
+    :param beta: Sharpness of the curve, finite and positive in float32.
+    :param threshold: Value of ``beta * x`` above which the output is the
+        input, finite in float32.
+    """
+
+    def __init__(self, *, beta: float = 1.0, threshold: float = 20.0) -> None:
+        self.beta, self.threshold = _softplus_options(beta, threshold)
+
+    def forward(self, x):
+        return softplus(x, beta=self.beta, threshold=self.threshold)
+
+    def __repr__(self) -> str:
+        return f"Softplus(beta={self.beta}, threshold={self.threshold})"
 
 
 class MaxPool2d(Module):

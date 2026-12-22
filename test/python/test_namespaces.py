@@ -48,6 +48,7 @@ def test_training_namespaces():
         "max_pool2d",
         "binary_cross_entropy_with_logits",
         "cross_entropy",
+        "elu",
         "gelu",
         "huber_loss",
         "kl_div",
@@ -57,6 +58,7 @@ def test_training_namespaces():
         "mse_loss",
         "nll_loss",
         "silu",
+        "softplus",
     ):
         assert not hasattr(ember, name)
     for name in ("relu", "relu_", "sigmoid", "tanh"):

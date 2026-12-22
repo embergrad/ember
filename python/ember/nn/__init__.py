@@ -2,6 +2,7 @@
 
 from .._api import (
     Conv2d,
+    ELU,
     Flatten,
     GELU,
     LeakyReLU,
@@ -14,12 +15,14 @@ from .._api import (
     Sequential,
     Sigmoid,
     SiLU,
+    Softplus,
     Tanh,
 )
 from . import functional, utils
 
 __all__ = [
     "Conv2d",
+    "ELU",
     "Flatten",
     "GELU",
     "LeakyReLU",
@@ -32,6 +35,7 @@ __all__ = [
     "Sequential",
     "Sigmoid",
     "SiLU",
+    "Softplus",
     "Tanh",
     "functional",
     "utils",

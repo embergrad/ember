@@ -6,6 +6,7 @@ from std.testing import assert_equal, assert_true
 
 from ember import Device, Tensor, gpu_count
 from ember.autograd import Tape, Value, permute, slice, tanh, transpose
+from ember.autograd.gelu import gelu
 from ember.interop import from_numpy
 
 comptime F = DType.float32
@@ -72,14 +73,20 @@ def _compare(actual: T, expected: T) raises:
         assert_true(abs(a - b) <= 2e-6 + 1e-5 * abs(b))
 
 
-def check_activation[f: Activation](name: String, device: Device) raises:
+def check_activation[f: Activation](
+    name: String, device: Device, mode: String = "none"
+) raises:
     Python.add_to_path("python")
     Python.add_to_path("test/python")
     var oracle = Python.import_module("activation_reference")
     var backend = "cuda" if device.is_gpu() else "cpu"
     for item in oracle.LAYOUTS:
         var layout = String(py=item)
-        var case = oracle.fixture(name, layout, backend)
+        var case = (
+            oracle.fixture(name, layout, backend, approximate=mode)
+            if name == "gelu"
+            else oracle.fixture(name, layout, backend)
+        )
         var x = from_numpy[F](case[0])
         var direction = from_numpy[F](case[1])
         var weights = from_numpy[F](case[2])
@@ -114,12 +121,22 @@ def check_activation[f: Activation](name: String, device: Device) raises:
                     assert_true(abs(projection - numerical) <= 0.001)
                     if name == "leaky_relu":
                         assert_equal(projection - wrong, Float64(10))
-    print(name, "six taped layouts and original gradients", device)
+    print(name, mode, "six taped layouts and original gradients", device)
+
+
+def _exact(mut tape: Tape[F], x: Value) raises -> Value:
+    return gelu(tape, x)
+
+
+def _approx(mut tape: Tape[F], x: Value) raises -> Value:
+    return gelu(tape, x, approximate="tanh")
 
 
 def activation_parity_test() raises:
     for index in range(2 if gpu_count() else 1):
         var device = Device.cpu() if index == 0 else Device.gpu()
         check_activation[tanh[F]]("tanh", device)
+        check_activation[_exact]("gelu", device)
+        check_activation[_approx]("gelu", device, "tanh")
     if not gpu_count():
         print("Skipped activation parity GPU cases (no GPU)")

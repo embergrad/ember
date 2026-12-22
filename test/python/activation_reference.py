@@ -1,5 +1,6 @@
 """Inspect live activation values and seeded gradients without importing Ember."""
 
+import math
 import os
 
 import numpy as np
@@ -31,7 +32,7 @@ PROBES = np.array([
 ], dtype=np.float32)
 
 
-def reference(name, x, seed, device, precision, **options):
+def reference(name, x, seed, device, precision, *, layout="dense", **options):
     """Native BF16 is diagnostic. The rounded oracle multiplies before narrowing."""
     assert precision in ("fp32", "rounded", "native")
 
@@ -42,12 +43,57 @@ def reference(name, x, seed, device, precision, **options):
         return t.bfloat16().float() if precision == "rounded" else t
 
     leaf = tensor(x).requires_grad_()
-    y = getattr(F, name)(leaf, **options)
+    y = getattr(F, name)(_view(leaf, layout), **options)
     y.backward(tensor(seed))
     result = y.detach(), leaf.grad
     if precision == "rounded":
         result = tuple(t.bfloat16() for t in result)
     return tuple(t.float().cpu().numpy() for t in result)
+
+
+def _gelu64(x, mode):
+    if mode == "none":
+        p = math.erfc(-x / math.sqrt(2)) / 2
+        return x * p, p + x * math.exp(-x*x / 2) / math.sqrt(2 * math.pi)
+    # Torch loses 1+tanh(u) here. Use a reciprocal exponential in double.
+    c = math.sqrt(2 / math.pi)
+    p = 1 / (1 + math.exp(-2 * c * (x + 0.044715 * x**3)))
+    return x * p, p + 2 * x * c * (1 + 3 * 0.044715 * x*x) * p * (1 - p)
+
+
+def compare_probes(actual, name, x, seed, device, bf16, **options):
+    """Compare to live torch except at measured tail losses and overflows."""
+    def rounded(a):
+        t = torch.as_tensor(a, dtype=torch.float32)
+        return (t.bfloat16().float() if bf16 else t).numpy()
+
+    y, dx = reference(name, x, seed, device, "rounded" if bf16 else "fp32", **options)
+    x, seed = rounded(x), rounded(seed)
+    strict = np.zeros_like(x, dtype=bool)
+    if name == "gelu":
+        mode = options["approximate"]
+        if mode == "none":
+            # PyTorch 2.15 x86 CPU alone returns NaN at positive infinity.
+            y[np.isposinf(x)] = np.inf
+        else:
+            huge = np.isfinite(x) & (np.abs(x) > 1e19)
+            dx[huge] = np.where(x[huge] > 0, seed[huge], 0)
+        for z in (-7, -6, -5):
+            mask = x == z
+            value, slope = _gelu64(z, mode)
+            y[mask] = rounded(value)
+            dx[mask] = rounded(slope * seed[mask].astype(np.float64))
+            strict |= mask
+    for got, want in zip(actual, (y, dx), strict=True):
+        assert got.shape == want.shape
+        for mask in (np.isnan, np.isposinf, np.isneginf):
+            np.testing.assert_array_equal(mask(got), mask(want))
+        np.testing.assert_array_equal(got == 0, want == 0)
+        rtol = 0.008 if bf16 else 1e-5
+        np.testing.assert_allclose(got, want, atol=2e-6, rtol=rtol, equal_nan=True)
+        np.testing.assert_allclose(got[strict], want[strict], atol=0, rtol=rtol)
+    zeros = x == 0
+    np.testing.assert_array_equal(np.signbit(actual[0][zeros]), np.signbit(y[zeros]))
 
 
 LAYOUTS = ("dense", "offset", "slice", "permute", "transpose", "rectangle")
@@ -77,15 +123,12 @@ def fixture(name, layout, device, **options):
     x.flat[i], x.flat[j] = 1, 2
     weights = np.resize(np.array([0.5, -0.25, -0.5, 0.25], np.float32), tuple(view.shape))
     weights.flat[:2] = 2, -3
-    leaf = torch.tensor(x, device=device, requires_grad=True)
-    y = getattr(F, name)(_view(leaf, layout), **options)
-    y.backward(torch.tensor(weights, device=device))
-    dx = leaf.grad.cpu().numpy()
+    y, dx = reference(name, x, weights, device, "fp32", layout=layout, **options)
     outside = ~np.isin(indices.numpy(), view.numpy())
     assert np.count_nonzero(dx[outside]) == 0
     if layout == "rectangle":
         assert outside.sum() == 18
-    return x, direction, weights, y.detach().cpu().numpy(), dx
+    return x, direction, weights, y, dx
 
 
 if __name__ == "__main__":

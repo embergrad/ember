@@ -7,7 +7,9 @@ import ember
 from ember.nn import functional as F
 
 torch = pytest.importorskip("torch")
-from activation_reference import LAYOUTS, fixture
+from activation_reference import LAYOUTS, PROBES, cases, compare_probes, fixture, reference
+
+ACTIVATIONS = [(name, opts) for name, opts in cases() if name == "gelu"]
 
 
 def _view(x, layout):
@@ -25,7 +27,7 @@ def _view(x, layout):
     return x.slice(1, 1, 2, 3).permute(1, 0)
 
 
-@pytest.mark.parametrize("name,options", [("tanh", {})])
+@pytest.mark.parametrize("name,options", [("tanh", {}), *ACTIVATIONS])
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_activation_view(name, options, layout, device):
@@ -73,3 +75,54 @@ def test_activation_view(name, options, layout, device):
     assert abs(restored - numerical) <= 0.001
     if name == "leaky_relu":
         assert restored - wrong == 10
+
+
+@pytest.mark.parametrize("name,options", ACTIVATIONS)
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "replay"])
+@pytest.mark.parametrize("layout", ["dense", "rectangle"])
+def test_seeded_activation(name, options, dtype, mode, layout):
+    device = "cpu" if mode == "cpu" else "gpu"
+    if device == "gpu" and not ember.gpu_count():
+        pytest.skip("requires GPU")
+    backend = "cpu" if device == "cpu" else "cuda"
+    if layout == "dense":
+        data = np.append(PROBES, np.float32(-6))
+        weights = np.resize(np.array([9, -3, 0.3, -0.7], np.float32), data.shape)
+    else:
+        data, _, weights, _, _ = fixture(name, layout, backend, **options)
+    p = ember.nn.Parameter(data, device=device)
+    opt = ember.optim.SGD([p], lr=0.125)
+    seed = ember.Tensor(weights, device=device)
+    output = ember.Tensor.zeros(weights.shape, device=device)
+    tape = ember.autograd.Tape(dtype)
+
+    def step():
+        opt.zero_grad()
+        y = getattr(F, name)(_view(tape.param(p), layout), **options)
+        output.copy_from(y)
+        (y * tape.input(seed)).sum().backward()
+        tape.reset()
+
+    if mode == "replay":
+        graph = ember.capture(step)
+        del tape
+    bf16 = dtype == "bfloat16"
+    for alternate in (False, True, False):
+        x = np.roll(data, 3) if alternate else data
+        w = np.ones_like(weights) if alternate else weights
+        p.assign(x)
+        seed.copy_from(w)
+        if mode == "replay":
+            graph.replay()
+        else:
+            step()
+        actual = output.numpy(), p.grad
+        if layout == "dense":
+            compare_probes(actual, name, x, w, backend, bf16, **options)
+        else:
+            expected = reference(name, x, w, backend, "rounded" if bf16 else "fp32",
+                                 layout=layout, **options)
+            for got, want in zip(actual, expected):
+                np.testing.assert_array_equal(got == 0, want == 0)
+                np.testing.assert_allclose(got, want, atol=2e-6, rtol=0.008 if bf16 else 1e-5)

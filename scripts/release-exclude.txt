@@ -71,3 +71,10 @@ a8f9408b319d3fa0b9b8ce911be134e0e6ec2938  # Distinguish asynchronous CUDA fills 
 baaa08c1268b831f3ac0d51a692a5c1337b818b4  # Add ten learning-rate schedulers in Mojo and Python on exactly Mojo 1.
 820d8b69f97d4c0b01cb56b1721f9c24e6f9d929  # Document installing the optional 1.3.0+ember.1 SDK for generic maps
 9f0f9836bd4d76ed0efe3cf03d789197dde214ea  # Clarify GPU write recovery and the optional SDK for generic maps
+
+# 0.5.5: roadmap plans and README wording after v0.5.4
+1c610f0ae3ba6f216f069c228c7edc64ebb58527  # Explain how to compare alternating runs when MNIST timings vary
+0b8e53cc1a9a3d68e5b20eb2b0e61030fffb2291  # Plan optional grouped GPU transfers for training integration in 0.5.7
+bdc9d2e1b8e0ed6494e93f65efee8dccb986f127  # Report both MNIST timing sessions and pool all ten pairs in the README
+93f113d601d10a2278265ec8658d4aea0975abb0  # Distinguish the grouped-transfer experiment from the README comparison
+137a7d8757d9c917941a1c771be1c8ff513130d5  # Mark the 0.5.4 scheduler milestone complete

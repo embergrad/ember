@@ -1,7 +1,7 @@
 """Tape contracts for classification rows and equal-shape floating losses."""
 
 from ember.autograd.tape import Tape, Value
-from ember.nn.loss import _check_reduction, _loss_cast
+from ember.nn.loss import _check_loss_dtype, _check_reduction, _loss_cast
 from ember.ops.map import Formula3, map
 from ember.ops.reduce import sum as sum_all
 from ember.ops.scale import scale_by
@@ -46,7 +46,9 @@ def _classification_backward[d: DType](mut tape: Tape[d], i: Int) raises:
         return
     ref seed = tape.grad(y)
     if seed.rank() == 1:
-        tape.accumulate(x, local._zip[_seed_row[d, ...]](seed.view([seed.size, 1])))
+        tape.accumulate(
+            x, local._zip[_seed_row[d, ...]](seed.view([seed.size, 1]))
+        )
     else:
         tape.accumulate(x, local._zip[_seed_row[d, ...]](seed))
 
@@ -71,6 +73,7 @@ def _elementwise_loss[
     Their third argument is a runtime scalar, e.g. Huber's delta. Reduce
     before narrowing and apply the seed before rounding each gradient.
     """
+    _check_loss_dtype[d]()
     _check_reduction(reduction, allow_batchmean)
     ref x = tape[input]
     ref t = tape[target]
@@ -82,7 +85,9 @@ def _elementwise_loss[
         divisor = x.size
     elif reduction == "batchmean" and x.rank() != 0:
         divisor = x.layout.shape[0]
-    var values = map[f](_loss_cast[DType.float32](x), _loss_cast[DType.float32](t), option)
+    var values = map[f](
+        _loss_cast[DType.float32](x), _loss_cast[DType.float32](t), option
+    )
     if reduction != "none":
         values = sum_all(values)
         if divisor != 1:
@@ -112,5 +117,8 @@ def _elementwise_backward[
         if tape.needs_grad(v):
             comptime slope = dx if k == 0 else dt
             var local = map[slope](x, t, option)
-            var grad = scale_by(local, seed, factor) if seed.rank() == 0 else local * seed
+            var grad = (
+                scale_by(local, seed, factor) if seed.rank()
+                == 0 else local * seed
+            )
             tape.accumulate(v, _loss_cast[d](grad))

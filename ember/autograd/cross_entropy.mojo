@@ -6,6 +6,7 @@ from ember.nn.loss import (
     _check_classification,
     _check_class_tensor,
     _check_label,
+    _check_loss_dtype,
     _cross_entropy_options,
     cross_entropy as cross_entropy_fused,
 )
@@ -14,21 +15,37 @@ from ember.tensor import Tensor
 from ember.tensor._gpu import is_recording
 
 
-def _default_mean[d: DType](
-    tape: Tape[d], weight: Optional[Tensor[DType.float32]], ignore_index: Optional[Int],
-    reduction: String, smoothing: Float64,
+def _default_mean[
+    d: DType
+](
+    tape: Tape[d],
+    weight: Optional[Tensor[DType.float32]],
+    ignore_index: Optional[Int],
+    reduction: String,
+    smoothing: Float64,
 ) raises -> Bool:
     if tape._backward_done:
         raise Error("cross_entropy: call reset() after backward")
     if not (smoothing >= 0 and smoothing <= 1):
         raise Error("cross_entropy: label_smoothing must be in [0, 1]")
-    return not weight and not ignore_index and reduction == "mean" and smoothing == 0
+    var fast = (
+        not weight
+        and not ignore_index
+        and reduction == "mean"
+        and smoothing == 0
+    )
+    if not fast:
+        _check_loss_dtype[d]()
+    return fast
 
 
 def cross_entropy[
     dtype: DType, //
 ](
-    mut tape: Tape[dtype], logits: Value, labels: List[Int], *,
+    mut tape: Tape[dtype],
+    logits: Value,
+    labels: List[Int],
+    *,
     weight: Optional[Tensor[DType.float32]] = None,
     ignore_index: Optional[Int] = None,
     reduction: String = "mean",
@@ -54,7 +71,9 @@ def cross_entropy[
     Raises:
         An error for invalid arguments or a host upload during capture.
     """
-    var fast = _default_mean(tape, weight, ignore_index, reduction, label_smoothing)
+    var fast = _default_mean(
+        tape, weight, ignore_index, reduction, label_smoothing
+    )
     ref x = tape[logits]
     _check_classification(x, len(labels), weight, reduction)
     for y in labels:
@@ -72,15 +91,25 @@ def cross_entropy[
     for i in range(len(labels)):
         wide.unsafe_ptr().unsafe_store(i, Int64(labels[i]))
     var result = _cross_entropy_options(
-        x, wide.to(x.device()), weight, ignore_index, reduction, Float32(label_smoothing)
+        x,
+        wide.to(x.device()),
+        weight,
+        ignore_index,
+        reduction,
+        Float32(label_smoothing),
     )
-    return _record_classification(tape, "cross_entropy", logits, result[0], result[1])
+    return _record_classification(
+        tape, "cross_entropy", logits, result[0], result[1]
+    )
 
 
 def cross_entropy[
     dtype: DType, index: DType, //
 ](
-    mut tape: Tape[dtype], logits: Value, labels: Tensor[index], *,
+    mut tape: Tape[dtype],
+    logits: Value,
+    labels: Tensor[index],
+    *,
     weight: Optional[Tensor[DType.float32]] = None,
     ignore_index: Optional[Int] = None,
     reduction: String = "mean",
@@ -114,7 +143,9 @@ def cross_entropy[
     Raises:
         An error for invalid shapes, devices, options or host labels.
     """
-    var fast = _default_mean(tape, weight, ignore_index, reduction, label_smoothing)
+    var fast = _default_mean(
+        tape, weight, ignore_index, reduction, label_smoothing
+    )
     ref x = tape[logits]
     _check_class_tensor(x, labels, weight, ignore_index, reduction)
     if fast:
@@ -124,14 +155,20 @@ def cross_entropy[
                 list.append(Int(labels.load(i)))
             return _host_mean(tape, logits, list)
         comptime if index == DType.int64:
-            var checked = rebind[Tensor[DType.int64]](labels)._map[_label32[...]]()
+            var checked = rebind[Tensor[DType.int64]](labels)._map[
+                _label32[...]
+            ]()
             return _device_mean(tape, logits, checked.cast[DType.int32]())
         else:
-            return _device_mean(tape, logits, rebind[Tensor[DType.int32]](labels))
+            return _device_mean(
+                tape, logits, rebind[Tensor[DType.int32]](labels)
+            )
     var result = _cross_entropy_options(
         x, labels, weight, ignore_index, reduction, Float32(label_smoothing)
     )
-    return _record_classification(tape, "cross_entropy", logits, result[0], result[1])
+    return _record_classification(
+        tape, "cross_entropy", logits, result[0], result[1]
+    )
 
 
 def _label32[w: Int](x: SIMD[DType.int64, w]) -> SIMD[DType.int64, w]:
@@ -139,22 +176,33 @@ def _label32[w: Int](x: SIMD[DType.int64, w]) -> SIMD[DType.int64, w]:
     return (x.ge(V(0)) & x.le(V(2147483647))).select(x, V(-1))
 
 
-def _host_mean[d: DType](mut tape: Tape[d], logits: Value, labels: List[Int]) raises -> Value:
+def _host_mean[
+    d: DType
+](mut tape: Tape[d], logits: Value, labels: List[Int]) raises -> Value:
     var result = cross_entropy_fused(tape[logits], labels)
     var grad = tape.input(result[1].view(), name="d_cross_entropy")
     return tape.record(
-        "cross_entropy", [logits], Tensor[d].scalar(Scalar[d](result[0])),
-        _cross_entropy_backward[d], keeps=[grad],
+        "cross_entropy",
+        [logits],
+        Tensor[d].scalar(Scalar[d](result[0])),
+        _cross_entropy_backward[d],
+        keeps=[grad],
     )
 
 
-def _device_mean[d: DType](
+def _device_mean[
+    d: DType
+](
     mut tape: Tape[d], logits: Value, labels: Tensor[DType.int32]
 ) raises -> Value:
     var result = cross_entropy_fused(tape[logits], labels)
     var grad = tape.input(result[1].view(), name="d_cross_entropy")
     return tape.record(
-        "cross_entropy", [logits], result[0].view(), _cross_entropy_backward[d], keeps=[grad],
+        "cross_entropy",
+        [logits],
+        result[0].view(),
+        _cross_entropy_backward[d],
+        keeps=[grad],
     )
 
 

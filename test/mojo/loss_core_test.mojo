@@ -22,19 +22,27 @@ def _data[d: DType](values: List[Float64]) raises -> Tensor[d]:
     return x^
 
 
-def _f[w: Int](x: SIMD[F32, w], t: SIMD[F32, w], k: SIMD[F32, w]) -> SIMD[F32, w]:
+def _f[
+    w: Int
+](x: SIMD[F32, w], t: SIMD[F32, w], k: SIMD[F32, w]) -> SIMD[F32, w]:
     return x + k * t
 
 
-def _dx[w: Int](x: SIMD[F32, w], t: SIMD[F32, w], k: SIMD[F32, w]) -> SIMD[F32, w]:
+def _dx[
+    w: Int
+](x: SIMD[F32, w], t: SIMD[F32, w], k: SIMD[F32, w]) -> SIMD[F32, w]:
     return SIMD[F32, w](1)
 
 
-def _dt[w: Int](x: SIMD[F32, w], t: SIMD[F32, w], k: SIMD[F32, w]) -> SIMD[F32, w]:
+def _dt[
+    w: Int
+](x: SIMD[F32, w], t: SIMD[F32, w], k: SIMD[F32, w]) -> SIMD[F32, w]:
     return k
 
 
-def _maps[d: DType](device: Device, k: Float64, mut results: TensorTestResults) raises:
+def _maps[
+    d: DType
+](device: Device, k: Float64, mut results: TensorTestResults) raises:
     # At +/-256 a BF16 store before summation would lose the offset.
     var data = _data[d]([256, -256, 1, 256, -256, 1]).view([2, 3]).to(device)
     var target = Tensor[d]([2, 3], fill=1).to(device)
@@ -45,7 +53,9 @@ def _maps[d: DType](device: Device, k: Float64, mut results: TensorTestResults) 
         var y = _elementwise_loss[_f, _dx, _dt](
             tape, "probe", x, t, reduction, k, allow_batchmean=True
         )
-        var divisor = 6 if reduction == "mean" else (2 if reduction == "batchmean" else 1)
+        var divisor = 6 if reduction == "mean" else (
+            2 if reduction == "batchmean" else 1
+        )
         var seeds = _data[d]([2, -3, -0.5, 7, 0, -1]).view([2, 3])
         if reduction == "none":
             assert_equal(tape.shape(y), [2, 3])
@@ -54,14 +64,39 @@ def _maps[d: DType](device: Device, k: Float64, mut results: TensorTestResults) 
             assert_equal(tape[y].rank(), 0)
             tape.backward(y, Tensor[d].scalar(-1.5).to(device))
             var exact = (2 + k * 6) / Float64(divisor)
-            results.assert_close(Float64(tape[y].cpu().item()), Float64(Scalar[d](exact)), "wide reduction")
+            results.assert_close(
+                Float64(tape[y].cpu().item()),
+                Float64(Scalar[d](exact)),
+                "wide reduction",
+            )
         var gx = tape.grad(x).cpu()
         var gt = tape.grad(t).cpu()
         for i in range(6):
-            var g = Float64(seeds.load(i)) if reduction == "none" else -1.5 / Float64(divisor)
+            var g = Float64(
+                seeds.load(i)
+            ) if reduction == "none" else -1.5 / Float64(divisor)
             assert_equal(gx.load(i), Scalar[d](g))
             assert_equal(gt.load(i), Scalar[d](g * k))
     print("loss map: scalar, two gradients, wide reduction", d, device)
+
+
+def _map_lifetimes(device: Device) raises:
+    var tape = Tape[F32]()
+    var data = Tensor[F32].zeros([2, 3], device)
+    var x = tape.input(data.view())
+    var t = tape.leaf(data.view())
+    var y = _elementwise_loss[_f, _dx, _dt](tape, "probe", x, t, "sum", 2)
+    data.fill(1)
+    with assert_raises():
+        tape.backward(y)
+    assert_true(not tape.has_grad(t))
+    tape.reset()
+    var scalar = tape.leaf(Tensor[F32].scalar(1).to(device))
+    var both = _elementwise_loss[_f, _dx, _dt](
+        tape, "probe", scalar, scalar, "batchmean", 2, allow_batchmean=True
+    )
+    tape.backward(both)
+    assert_equal(tape.grad(scalar).cpu().item(), Float32(3))
 
 
 def _worked(device: Device, mut results: TensorTestResults) raises:
@@ -69,9 +104,28 @@ def _worked(device: Device, mut results: TensorTestResults) raises:
     var labels = _data[I64]([2, -100, 0, -100]).to(device)
     var tape = Tape[F32]()
     var x = tape.leaf(Tensor[F32].zeros([4, 3], device))
-    var mean = F.cross_entropy(tape, x, [2, -100, 0, -100], weight=weights.view(), ignore_index=-100, label_smoothing=0.2)
-    results.assert_close(Float64(tape[mean].cpu().item()), 74 * log(Float64(3)) / 75, "mean divisor 5")
-    var rows = F.cross_entropy(tape, x, labels, weight=weights.view(), ignore_index=-100, reduction="none", label_smoothing=0.2)
+    var mean = F.cross_entropy(
+        tape,
+        x,
+        [2, -100, 0, -100],
+        weight=weights.view(),
+        ignore_index=-100,
+        label_smoothing=0.2,
+    )
+    results.assert_close(
+        Float64(tape[mean].cpu().item()),
+        74 * log(Float64(3)) / 75,
+        "mean divisor 5",
+    )
+    var rows = F.cross_entropy(
+        tape,
+        x,
+        labels,
+        weight=weights.view(),
+        ignore_index=-100,
+        reduction="none",
+        label_smoothing=0.2,
+    )
     labels.fill(1)
     weights.fill(0)
     tape.backward(rows, _data[F32]([2, -3, -0.5, 7]).to(device))
@@ -83,12 +137,25 @@ def _worked(device: Device, mut results: TensorTestResults) raises:
             assert_equal(grad.load(i), Float32(0))
             assert_equal(loss.load(i // 3), Float32(0))
         else:
-            results.assert_close(Float64(grad.load(i)), Float64(expected.load(i)) / 90, "row seed and snapshot")
+            results.assert_close(
+                Float64(grad.load(i)),
+                Float64(expected.load(i)) / 90,
+                "row seed and snapshot",
+            )
 
 
-def _check[d: DType](
-    mut results: TensorTestResults, x: Tensor[d], y: Tensor[I64], w: Tensor[F32],
-    seed: Tensor[d], s: Float64, reduction: String, loss: Tensor[d], grad: Tensor[d],
+def _check[
+    d: DType
+](
+    mut results: TensorTestResults,
+    x: Tensor[d],
+    y: Tensor[I64],
+    w: Tensor[F32],
+    seed: Tensor[d],
+    s: Float64,
+    reduction: String,
+    loss: Tensor[d],
+    grad: Tensor[d],
 ) raises:
     # Independent Float64 reference for the small asymmetric fixture.
     # Evaluate the target distribution explicitly, without a max shift.
@@ -113,7 +180,9 @@ def _check[d: DType](
             var bad = label != -100
             invalid = invalid or bad
             if reduction == "none":
-                assert_equal(Float32(loss.load(r)), inf[F32]() if bad else Float32(0))
+                assert_equal(
+                    Float32(loss.load(r)), inf[F32]() if bad else Float32(0)
+                )
             for j in range(3):
                 assert_equal(grad.load(r * 3 + j), Scalar[d](0))
             continue
@@ -126,15 +195,25 @@ def _check[d: DType](
             var p = exp(Float64(x.load(r * 3 + j))) / z
             var slope = Float64(0)
             for k in range(3):
-                var a = Float64(w.load(k)) * (s / 3 + (1 - s if k == label else Float64(0)))
+                var a = Float64(w.load(k)) * (
+                    s / 3 + (1 - s if k == label else Float64(0))
+                )
                 slope += a * (p - Float64(Int(k == j)))
                 if k == j:
                     row -= a * log(p)
             var expected = Float64(Scalar[d](slope * g / divisor))
-            results.assert_close(Float64(grad.load(r * 3 + j)), expected, "seeded gradient", tol, 2e-6)
+            results.assert_close(
+                Float64(grad.load(r * 3 + j)),
+                expected,
+                "seeded gradient",
+                tol,
+                2e-6,
+            )
         total += row
         if reduction == "none":
-            results.assert_close(Float64(loss.load(r)), Float64(Scalar[d](row)), "row", tol)
+            results.assert_close(
+                Float64(loss.load(r)), Float64(Scalar[d](row)), "row", tol
+            )
     if reduction != "none":
         if invalid:
             assert_equal(Float32(loss.item()), inf[F32]())
@@ -143,10 +222,19 @@ def _check[d: DType](
         elif total == 0:
             assert_equal(loss.item(), Scalar[d](0))
         else:
-            results.assert_close(Float64(loss.item()), Float64(Scalar[d](total / divisor)), reduction, tol)
+            results.assert_close(
+                Float64(loss.item()),
+                Float64(Scalar[d](total / divisor)),
+                reduction,
+                tol,
+            )
 
 
-def _batch[d: DType](b: Int, reduction: String) raises -> Tuple[Tensor[I64], Tensor[F32], Tensor[d]]:
+def _batch[
+    d: DType
+](b: Int, reduction: String) raises -> Tuple[
+    Tensor[I64], Tensor[F32], Tensor[d]
+]:
     var labels = _data[I64]([2, -100, 0, -100])
     var weights = _data[F32]([1, 2, 4])
     var seed = _data[d]([2, -3, -0.5, 7])
@@ -165,8 +253,17 @@ def _batch[d: DType](b: Int, reduction: String) raises -> Tuple[Tensor[I64], Ten
     return labels^, weights^, seed^
 
 
-def _matrix[d: DType](device: Device, reduction: String, s: Float64, mut results: TensorTestResults) raises:
-    var host = _data[d]([0.31, -1, 2, -2, 3, 1, 1, 0.7, -1.2, 4, 1, -1]).view([4, 3])
+def _matrix[
+    d: DType
+](
+    device: Device,
+    reduction: String,
+    s: Float64,
+    mut results: TensorTestResults,
+) raises:
+    var host = _data[d]([0.31, -1, 2, -2, 3, 1, 1, 0.7, -1.2, 4, 1, -1]).view(
+        [4, 3]
+    )
     var data = host.to(device)
     var labels = Tensor[I64].zeros([4], device)
     var weights = Tensor[F32].zeros([3], device)
@@ -177,10 +274,27 @@ def _matrix[d: DType](device: Device, reduction: String, s: Float64, mut results
     var loss = Tensor[d].zeros(shape, device)
     var grad = Tensor[d].zeros([4, 3], device)
 
-    def step() raises {imm data, imm weights, imm labels, imm reduction, imm s, imm seeds, imm loss, imm grad}:
+    def step() raises {
+        imm data,
+        imm weights,
+        imm labels,
+        imm reduction,
+        imm s,
+        imm seeds,
+        imm loss,
+        imm grad,
+    }:
         var tape = Tape[d]()
         var x = tape.leaf(data.view())
-        var y = F.cross_entropy(tape, x, labels, weight=weights.view(), ignore_index=-100, reduction=reduction, label_smoothing=s)
+        var y = F.cross_entropy(
+            tape,
+            x,
+            labels,
+            weight=weights.view(),
+            ignore_index=-100,
+            reduction=reduction,
+            label_smoothing=s,
+        )
         tape.backward(y, seeds.view())
         var l = loss.view()
         var g = grad.view()
@@ -193,7 +307,17 @@ def _matrix[d: DType](device: Device, reduction: String, s: Float64, mut results
         weights.copy_from(batch[1])
         seeds.copy_from(batch[2])
         step()
-        _check(results, host, batch[0], batch[1], batch[2], s, reduction, loss.cpu(), grad.cpu())
+        _check(
+            results,
+            host,
+            batch[0],
+            batch[1],
+            batch[2],
+            s,
+            reduction,
+            loss.cpu(),
+            grad.cpu(),
+        )
     if device.is_gpu():
         var graph = capture(device, step)
         # The tape has gone away. Queue device-to-device snapshots so that
@@ -204,7 +328,9 @@ def _matrix[d: DType](device: Device, reduction: String, s: Float64, mut results
         var batches = List[Tuple[Tensor[I64], Tensor[F32], Tensor[d]]]()
         for b in order:
             var batch = _batch[d](b, reduction)
-            batches.append((batch[0].to(device), batch[1].to(device), batch[2].to(device)))
+            batches.append(
+                (batch[0].to(device), batch[1].to(device), batch[2].to(device))
+            )
         for ref batch in batches:
             labels.copy_from(batch[0])
             weights.copy_from(batch[1])
@@ -214,18 +340,37 @@ def _matrix[d: DType](device: Device, reduction: String, s: Float64, mut results
             gradients.append(grad.clone())
         for i in range(len(order)):
             var batch = _batch[d](order[i], reduction)
-            _check(results, host, batch[0], batch[1], batch[2], s, reduction, losses[i].cpu(), gradients[i].cpu())
+            _check(
+                results,
+                host,
+                batch[0],
+                batch[1],
+                batch[2],
+                s,
+                reduction,
+                losses[i].cpu(),
+                gradients[i].cpu(),
+            )
 
 
 def _zero_weight(device: Device) raises:
     for s in [Float64(0), 0.2, 1]:
         for b in range(3):
             var tape = Tape[F32]()
-            var x = tape.leaf(_data[F32]([1, -1, -0.3, 0.7]).view([2, 2]).to(device))
+            var x = tape.leaf(
+                _data[F32]([1, -1, -0.3, 0.7]).view([2, 2]).to(device)
+            )
             var w = _data[F32]([1, -1]) if b == 2 else _data[F32]([0, 1])
             var labels = Tensor[DType.int32]([2])
             labels.store(1, Int32(1 if b == 2 else (-100 if b == 1 else 0)))
-            var y = F.cross_entropy(tape, x, labels.to(device), weight=w.to(device), ignore_index=-100, label_smoothing=s)
+            var y = F.cross_entropy(
+                tape,
+                x,
+                labels.to(device),
+                weight=w.to(device),
+                ignore_index=-100,
+                label_smoothing=s,
+            )
             tape.backward(y, Tensor[F32].scalar(-1.5).to(device))
             var value = tape[y].cpu().item()
             var g = tape.grad(x).cpu()
@@ -237,7 +382,9 @@ def _zero_weight(device: Device) raises:
                 if b == 1 and j >= 2:
                     assert_equal(g.load(j), Float32(0))
                 elif b == 2 and s == 0 and (j == 1 or j == 2):
-                    assert_equal(g.load(j), -inf[F32]() if j == 1 else inf[F32]())
+                    assert_equal(
+                        g.load(j), -inf[F32]() if j == 1 else inf[F32]()
+                    )
                 else:
                     assert_true(isnan(g.load(j)))
 
@@ -253,7 +400,12 @@ def _validation(device: Device, mut results: TensorTestResults) raises:
     with assert_raises():
         _ = F.cross_entropy(tape, x, [0, 1], reduction="batchmean")
     with assert_raises():
-        _ = F.cross_entropy(tape, x, [0, 1], weight=Tensor[F32].zeros([1, 3], device))
+        _ = F.cross_entropy(
+            tape, x, [0, 1], weight=Tensor[F32].zeros([1, 3], device)
+        )
+    var strided = tape.input(Tensor[F32].zeros([3, 2], device).T())
+    with assert_raises():
+        _ = F.cross_entropy(tape, strided, [0, 1], reduction="none")
     var wide = _data[I64]([4294967296, 0]).to(device)
     if device.is_cpu():
         with assert_raises():
@@ -261,17 +413,31 @@ def _validation(device: Device, mut results: TensorTestResults) raises:
     else:
         with assert_raises():
             _ = F.cross_entropy(tape, x, wide, weight=Tensor[F32]([3]))
-        var bad = F.cross_entropy(tape, x, wide)
-        assert_equal(tape[bad].cpu().item(), inf[F32]())
+        var legacy = Tape[F32]()
+        var z = legacy.leaf(tape[x].view())
+        var bad = F.cross_entropy(legacy, z, wide)
+        legacy.backward(bad)
+        assert_equal(legacy[bad].cpu().item(), inf[F32]())
+        var dx = legacy.grad(z).cpu()
+        for j in range(3):
+            results.assert_close(
+                Float64(dx.load(j)), 1 / Float64(6), "legacy invalid row"
+            )
     var a = F.cross_entropy(tape, x, wide, ignore_index=4294967296)
     var b = F.cross_entropy(tape, x, [4294967296, 0], ignore_index=4294967296)
     var c = F.cross_entropy(tape, x, [0, 1], ignore_index=0)
     for y in [a, b, c]:
-        results.assert_close(Float64(tape[y].cpu().item()), log(Float64(3)), "ignore before narrowing")
+        results.assert_close(
+            Float64(tape[y].cpu().item()),
+            log(Float64(3)),
+            "ignore before narrowing",
+        )
     tape.backward(a)
     var grad = tape.grad(x).cpu()
     assert_equal(grad.load(0), Float32(0))
-    results.assert_close(Float64(grad.load(3)), -2 / Float64(3), "wide ignore gradient")
+    results.assert_close(
+        Float64(grad.load(3)), -2 / Float64(3), "wide ignore gradient"
+    )
     tape.reset()
     with assert_raises():
         _ = F.cross_entropy(tape, x, [0, 1])
@@ -281,8 +447,16 @@ def _validation(device: Device, mut results: TensorTestResults) raises:
     var tail = F.cross_entropy(tape, z, [64], reduction="sum")
     tape.backward(tail)
     var expected = 72 * exp(Float64(-20))
-    results.assert_close(Float64(tape[tail].cpu().item()), expected, "tiny loss", 2e-6, 0)
-    results.assert_close(Float64(tape.grad(z).cpu().load(64)), -expected, "tiny gradient", 2e-6, 0)
+    results.assert_close(
+        Float64(tape[tail].cpu().item()), expected, "tiny loss", 2e-6, 0
+    )
+    results.assert_close(
+        Float64(tape.grad(z).cpu().load(64)),
+        -expected,
+        "tiny gradient",
+        2e-6,
+        0,
+    )
 
 
 def loss_core_test() raises:
@@ -292,6 +466,7 @@ def loss_core_test() raises:
         var device = Device.cpu() if index == 0 else Device.gpu()
         _maps[F32](device, 0.25, results)
         _maps[BF](device, 0.25, results)
+        _map_lifetimes(device)
         _worked(device, results)
         _validation(device, results)
         _zero_weight(device)

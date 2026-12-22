@@ -1108,7 +1108,10 @@ def _ce_row[
     var denom = tail + 1 if winner else tail
     var target = weights.unsafe_load(label) if weighted else Float32(1)
     for j in range(lane, n, lanes):
-        var p = exponential[DType.float32, 1](Float32(x.unsafe_load(j)) - peak) / denom
+        var p = (
+            exponential[DType.float32, 1](Float32(x.unsafe_load(j)) - peak)
+            / denom
+        )
         var hard = p
         if j == label:
             hard = -tail / denom if winner else p - 1
@@ -1120,10 +1123,18 @@ def _ce_row[
     if lane == 0:
         var normalizer = log[DType.float32, 1](denom)
         if winner and tail < 1:
-            normalizer = tail if denom == 1 else normalizer * (tail / (denom - 1))
+            normalizer = tail if denom == 1 else normalizer * (
+                tail / (denom - 1)
+            )
         _store_class_row(
-            stats, r, reduced, target * (normalizer - offset),
-            (mass * normalizer + distance) / Float32(n), target, False, s,
+            stats,
+            r,
+            reduced,
+            target * (normalizer - offset),
+            (mass * normalizer + distance) / Float32(n),
+            target,
+            False,
+            s,
         )
 
 
@@ -1147,8 +1158,18 @@ def _ce_rows_kernel[
     if r < Int(rows):
         var label = Int64(labels.unsafe_load(r))
         _ce_row[32](
-            x, weights, grad, stats, r, Int(cols), Int(thread_idx.x) % 32,
-            Int(label), has_ignore != 0 and label == ignore, weighted != 0, reduced != 0, smoothing,
+            x,
+            weights,
+            grad,
+            stats,
+            r,
+            Int(cols),
+            Int(thread_idx.x) % 32,
+            Int(label),
+            has_ignore != 0 and label == ignore,
+            weighted != 0,
+            reduced != 0,
+            smoothing,
         )
 
 
@@ -1177,7 +1198,11 @@ def _finish_class[
             value = inf[DType.float32]()
         loss.unsafe_store(0, Scalar[d](value))
     var label = Int64(labels.unsafe_load(i // cols))
-    var active = label >= 0 and label < Int64(cols) and not (has_ignore and label == ignore)
+    var active = (
+        label >= 0
+        and label < Int64(cols)
+        and not (has_ignore and label == ignore)
+    )
     var chosen = Int(label) == i % cols
     var slope = Float32(0)
     if active and (not nll or chosen):
@@ -1207,5 +1232,15 @@ def _finish_class_kernel[
     var i = Int(global_idx.x)
     if i < Int(size):
         _finish_class[nll](
-            total, labels, local, loss, grad, i, Int(cols), ignore, has_ignore != 0, mean != 0, smoothing,
+            total,
+            labels,
+            local,
+            loss,
+            grad,
+            i,
+            Int(cols),
+            ignore,
+            has_ignore != 0,
+            mean != 0,
+            smoothing,
         )

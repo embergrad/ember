@@ -2,9 +2,11 @@
 """
 
 from ember.kernels.cpu.activation import exponential, log
+from std.math import ceildiv
 from std.sys import has_accelerator
 
 import ember.kernels.gpu.train as gpu_train
+from ember.ops.reduce import sum_rows
 from ember.ops.reduce import sum as sum_on_device
 from ember.tensor import Tensor
 from ember.tensor._gpu import gpu_context
@@ -152,3 +154,132 @@ def cross_entropy[
             cols,
         )
     return sum_on_device(row_loss), grad^
+
+
+def _loss_cast[src: DType, //, dst: DType](x: Tensor[src]) raises -> Tensor[dst]:
+    comptime if src == dst:
+        return rebind[Tensor[dst]](x).view()
+    else:
+        return x.cast[dst]()
+
+
+def _check_reduction(reduction: String, batchmean: Bool = False) raises:
+    if reduction == "none" or reduction == "sum" or reduction == "mean":
+        return
+    if not batchmean or reduction != "batchmean":
+        raise Error("invalid loss reduction: ", reduction)
+
+
+def _check_classification[
+    d: DType
+](
+    x: Tensor[d], count: Int, weight: Optional[Tensor[DType.float32]], reduction: String
+) raises:
+    _check_reduction(reduction)
+    if x.rank() != 2 or not x.is_contiguous() or not x.size:
+        raise Error("expected non-empty contiguous scores [batch, classes]")
+    if count != x.layout.shape[0]:
+        raise Error("expected one label per row")
+    if weight and (
+        weight[].rank() != 1 or not weight[].is_contiguous()
+        or weight[].size != x.layout.shape[1] or weight[].device() != x.device()
+    ):
+        raise Error("expected contiguous class weights [classes] on the scores device")
+
+
+def _check_label(y: Int, classes: Int, ignore_index: Optional[Int]) raises:
+    if ignore_index and y == ignore_index[]:
+        return
+    if y < 0 or y >= classes:
+        raise Error(String(t"label {y} out of range"))
+
+
+def _check_class_tensor[
+    d: DType, index: DType
+](
+    x: Tensor[d], labels: Tensor[index], weight: Optional[Tensor[DType.float32]],
+    ignore_index: Optional[Int], reduction: String,
+) raises:
+    comptime assert index == DType.int32 or index == DType.int64
+    _check_classification(x, labels.size, weight, reduction)
+    if labels.rank() != 1 or not labels.is_contiguous() or labels.device() != x.device():
+        raise Error("expected contiguous labels [batch] on the scores device")
+    if x.device().is_cpu():
+        for i in range(labels.size):
+            _check_label(Int(labels.load(i)), x.layout.shape[1], ignore_index)
+
+
+def _class_rows[d: DType](x: Tensor[d], reduction: String) raises -> Tensor[DType.float32]:
+    var shape: List[Int] = [x.layout.shape[0]]
+    if reduction != "none":
+        shape.append(gpu_train._CLASS_STATS)
+    return Tensor[DType.float32].uninitialized(shape, x.device())
+
+
+def _reduce_classification[
+    index: DType, //, d: DType, nll: Bool
+](
+    rows: Tensor[DType.float32], local: Tensor[DType.float32], labels: Tensor[index],
+    ignore_index: Optional[Int], reduction: String, smoothing: Float32 = 0,
+) raises -> Tuple[Tensor[d], Tensor[d]]:
+    if reduction == "none":
+        return _loss_cast[d](rows), _loss_cast[d](local)
+    var total = sum_rows(rows)
+    var device = rows.device()
+    var loss = Tensor[d].uninitialized(List[Int](), device)
+    var grad = Tensor[d].uninitialized(local.layout.shape, device)
+    var cols = local.layout.shape[1]
+    var ignore = Int64(ignore_index[] if ignore_index else 0)
+    var mean = reduction == "mean"
+    if device.is_cpu():
+        for i in range(local.size):
+            gpu_train._finish_class[nll](
+                total.unsafe_ptr(), labels.unsafe_ptr(), local.unsafe_ptr(),
+                loss.unsafe_ptr(), grad.unsafe_ptr(), i, cols, ignore,
+                Bool(ignore_index), mean, smoothing,
+            )
+    else:
+        comptime if has_accelerator():
+            gpu_context(device).enqueue_function[gpu_train._finish_class_kernel[d, index, nll]](
+                total._gpu_ptr(), labels._gpu_ptr(), local._gpu_ptr(), loss._gpu_ptr(),
+                grad._gpu_ptr(), Int64(local.size), Int64(cols), ignore,
+                Int32(Int(Bool(ignore_index))), Int32(Int(mean)), smoothing,
+                grid_dim=ceildiv(local.size, 256), block_dim=256,
+            )
+    return loss^, grad^
+
+
+def _cross_entropy_options[
+    d: DType, index: DType
+](
+    x: Tensor[d], labels: Tensor[index], weight: Optional[Tensor[DType.float32]],
+    ignore_index: Optional[Int], reduction: String, smoothing: Float32,
+) raises -> Tuple[Tensor[d], Tensor[d]]:
+    # Called after validation. Labels stay in their original width until
+    # the row kernel compares them to the full signed ignore index.
+    var device = x.device()
+    var rows = _class_rows(x, reduction)
+    var local = Tensor[DType.float32].uninitialized(x.layout.shape, device)
+    var cols = x.layout.shape[1]
+    var ignore = Int64(ignore_index[] if ignore_index else 0)
+    var reduced = reduction != "none"
+    # The unweighted kernel never reads this argument.
+    var weights = weight[].view() if weight else local.view()
+    if device.is_cpu():
+        for r in range(labels.size):
+            var y = Int(labels.load(r))
+            gpu_train._ce_row[1](
+                x.unsafe_ptr(), weights.unsafe_ptr(), local.unsafe_ptr(), rows.unsafe_ptr(),
+                r, cols, 0, y, Bool(ignore_index) and y == Int(ignore), Bool(weight),
+                reduced, smoothing,
+            )
+    else:
+        comptime if has_accelerator():
+            comptime per_block = gpu_train._ROWS_PER_BLOCK
+            gpu_context(device).enqueue_function[gpu_train._ce_rows_kernel[d, index]](
+                x._gpu_ptr(), labels._gpu_ptr(), weights._gpu_ptr(), local._gpu_ptr(),
+                rows._gpu_ptr(), Int64(labels.size), Int64(cols), ignore, Int32(Int(Bool(ignore_index))),
+                Int32(Int(Bool(weight))), Int32(Int(reduced)), smoothing,
+                grid_dim=ceildiv(labels.size, per_block), block_dim=32 * per_block,
+            )
+    return _reduce_classification[d, False](rows, local, labels, ignore_index, reduction, smoothing)

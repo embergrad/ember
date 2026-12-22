@@ -12,7 +12,7 @@ The launch functions queue the kernel on the context's stream and return
 without waiting.
 """
 
-from std.math import ceildiv, sqrt
+from std.math import ceildiv, inf, nan, sqrt
 from std.sys import llvm_intrinsic
 from ember.kernels.cpu.activation import exponential, log
 
@@ -1024,3 +1024,188 @@ def cross_entropy[
         grid_dim=ceildiv(rows, _ROWS_PER_BLOCK),
         block_dim=32 * _ROWS_PER_BLOCK,
     )
+
+
+# New classification paths keep the two numerators separate through
+# division: a zero hard numerator over zero must not become +inf when
+# smoothing contributes a positive numerator. The fourth sum counts bad
+# labels, which take precedence even over an undefined mean.
+comptime _CLASS_STATS = 4
+
+
+@always_inline
+def _store_class_row(
+    stats: MutPointer[Float32, _],
+    r: Int,
+    reduced: Bool,
+    hard: Float32,
+    smooth: Float32,
+    weight: Float32,
+    invalid: Bool,
+    s: Float32,
+):
+    if reduced:
+        var base = r * _CLASS_STATS
+        stats.unsafe_store(base, hard)
+        stats.unsafe_store(base + 1, smooth)
+        stats.unsafe_store(base + 2, weight)
+        stats.unsafe_store(base + 3, Float32(Int(invalid)))
+    else:
+        var loss = (1 - s) * hard + s * smooth
+        stats.unsafe_store(r, inf[DType.float32]() if invalid else loss)
+
+
+@always_inline
+def _ce_row[
+    d: DType, //, lanes: Int
+](
+    logits: Pointer[Scalar[d], _],
+    weights: Pointer[Float32, _],
+    grad: MutPointer[Float32, _],
+    stats: MutPointer[Float32, _],
+    r: Int,
+    n: Int,
+    lane: Int,
+    label: Int,
+    ignored: Bool,
+    weighted: Bool,
+    reduced: Bool,
+    s: Float32,
+):
+    var g = grad.unsafe_offset(r * n)
+    if ignored or label < 0 or label >= n:
+        for j in range(lane, n, lanes):
+            g.unsafe_store(j, 0)
+        if lane == 0:
+            _store_class_row(stats, r, reduced, 0, 0, 0, not ignored, s)
+        return
+
+    var x = logits.unsafe_offset(r * n)
+    var peak = Float32.MIN
+    for j in range(lane, n, lanes):
+        peak = max(peak, Float32(x.unsafe_load(j)))
+    comptime if lanes == 32:
+        comptime for e in range(5):
+            peak = max(peak, shuffle_xor(peak, UInt32(1 << e)))
+    var offset = Float32(x.unsafe_load(label)) - peak
+    var winner = offset == 0
+    var tail = Float32(0)
+    var mass = Float32(0)
+    var distance = Float32(0)
+    for j in range(lane, n, lanes):
+        var z = Float32(x.unsafe_load(j)) - peak
+        if not winner or j != label:
+            tail += exponential[DType.float32, 1](z)
+        if s != 0:
+            var w = weights.unsafe_load(j) if weighted else Float32(1)
+            mass += w
+            distance -= w * z
+    comptime if lanes == 32:
+        comptime for e in range(5):
+            tail += shuffle_xor(tail, UInt32(1 << e))
+            mass += shuffle_xor(mass, UInt32(1 << e))
+            distance += shuffle_xor(distance, UInt32(1 << e))
+    var denom = tail + 1 if winner else tail
+    var target = weights.unsafe_load(label) if weighted else Float32(1)
+    for j in range(lane, n, lanes):
+        var p = exponential[DType.float32, 1](Float32(x.unsafe_load(j)) - peak) / denom
+        var hard = p
+        if j == label:
+            hard = -tail / denom if winner else p - 1
+        var slope = (1 - s) * target * hard
+        if s != 0:
+            var w = weights.unsafe_load(j) if weighted else Float32(1)
+            slope += (s / Float32(n)) * (p * mass - w)
+        g.unsafe_store(j, slope)
+    if lane == 0:
+        var normalizer = log[DType.float32, 1](denom)
+        if winner and tail < 1:
+            normalizer = tail if denom == 1 else normalizer * (tail / (denom - 1))
+        _store_class_row(
+            stats, r, reduced, target * (normalizer - offset),
+            (mass * normalizer + distance) / Float32(n), target, False, s,
+        )
+
+
+def _ce_rows_kernel[
+    d: DType, index: DType
+](
+    x: GpuPointer[d],
+    labels: GpuPointer[index],
+    weights: GpuPointer[DType.float32],
+    grad: GpuPointer[DType.float32],
+    stats: GpuPointer[DType.float32],
+    rows: Int64,
+    cols: Int64,
+    ignore: Int64,
+    has_ignore: Int32,
+    weighted: Int32,
+    reduced: Int32,
+    smoothing: Float32,
+):
+    var r = Int(block_idx.x) * _ROWS_PER_BLOCK + Int(thread_idx.x) // 32
+    if r < Int(rows):
+        var label = Int64(labels.unsafe_load(r))
+        _ce_row[32](
+            x, weights, grad, stats, r, Int(cols), Int(thread_idx.x) % 32,
+            Int(label), has_ignore != 0 and label == ignore, weighted != 0, reduced != 0, smoothing,
+        )
+
+
+@always_inline
+def _finish_class[
+    d: DType, index: DType, //, nll: Bool
+](
+    total: Pointer[Float32, _],
+    labels: Pointer[Scalar[index], _],
+    local: Pointer[Float32, _],
+    loss: MutPointer[Scalar[d], _],
+    grad: MutPointer[Scalar[d], _],
+    i: Int,
+    cols: Int,
+    ignore: Int64,
+    has_ignore: Bool,
+    mean: Bool,
+    s: Float32,
+):
+    var divisor = total.unsafe_load(2) if mean else Float32(1)
+    if i == 0:
+        var value = total.unsafe_load(0) / divisor
+        if s != 0:
+            value = (1 - s) * value + s * (total.unsafe_load(1) / divisor)
+        if total.unsafe_load(3) != 0:
+            value = inf[DType.float32]()
+        loss.unsafe_store(0, Scalar[d](value))
+    var label = Int64(labels.unsafe_load(i // cols))
+    var active = label >= 0 and label < Int64(cols) and not (has_ignore and label == ignore)
+    var chosen = Int(label) == i % cols
+    var slope = Float32(0)
+    if active and (not nll or chosen):
+        slope = local.unsafe_load(i) / divisor
+        # With a zero denominator, log-softmax backward subtracts
+        # infinities at the target (at every class when smoothed).
+        if not nll and divisor == 0 and (chosen or s != 0):
+            slope = nan[DType.float32]()
+    grad.unsafe_store(i, Scalar[d](slope))
+
+
+def _finish_class_kernel[
+    d: DType, index: DType, nll: Bool
+](
+    total: GpuPointer[DType.float32],
+    labels: GpuPointer[index],
+    local: GpuPointer[DType.float32],
+    loss: GpuPointer[d],
+    grad: GpuPointer[d],
+    size: Int64,
+    cols: Int64,
+    ignore: Int64,
+    has_ignore: Int32,
+    mean: Int32,
+    smoothing: Float32,
+):
+    var i = Int(global_idx.x)
+    if i < Int(size):
+        _finish_class[nll](
+            total, labels, local, loss, grad, i, Int(cols), ignore, has_ignore != 0, mean != 0, smoothing,
+        )

@@ -1,146 +1,137 @@
 """Softmax cross-entropy on the tape."""
 
+from ember.autograd._loss import _record_classification
 from ember.autograd.tape import Tape, Value
-from ember.nn.loss import cross_entropy as cross_entropy_fused
+from ember.nn.loss import (
+    _check_classification,
+    _check_class_tensor,
+    _check_label,
+    _cross_entropy_options,
+    cross_entropy as cross_entropy_fused,
+)
 from ember.ops.scale import scale_by
 from ember.tensor import Tensor
+from ember.tensor._gpu import is_recording
 
 
-def cross_entropy[
-    dtype: DType, //
-](mut tape: Tape[dtype], logits: Value, labels: List[Int]) raises -> Value:
-    """Mean softmax cross-entropy over a batch.
-
-    Matches `torch.nn.functional.cross_entropy(logits, labels)`. The forward
-    pass also calculates the gradient (softmax - one_hot) / batch and keeps
-    it on the tape, so the backward pass only scales it.
-
-    Parameters:
-        dtype: The element type.
-
-    Args:
-        tape: The tape.
-        logits: Unnormalized scores, shape [batch, classes].
-        labels: The class of each row, each in [0, classes).
-
-    Returns:
-        The loss, a tensor of shape [].
-
-    Raises:
-        An error if `logits` is not 2D, the number of labels differs from the
-        rows, or a label is out of range.
-    """
-    _check_labels(tape[logits], labels)
-    if tape[logits].device().is_gpu():
-        var host = Tensor[DType.int32]([len(labels)])
-        for i in range(len(labels)):
-            host.unsafe_ptr().unsafe_store(i, Int32(labels[i]))
-        return cross_entropy(tape, logits, host.to(tape[logits].device()))
-    var result = cross_entropy_fused(tape[logits], labels)
-    var grad = tape.input(result[1].view(), name="d_cross_entropy")
-    return tape.record(
-        "cross_entropy",
-        [logits],
-        Tensor[dtype].scalar(Scalar[dtype](result[0])),
-        _cross_entropy_backward[dtype],
-        int_attrs=[grad.id],
-        keeps=[grad],
-    )
+def _default_mean[d: DType](
+    tape: Tape[d], weight: Optional[Tensor[DType.float32]], ignore_index: Optional[Int],
+    reduction: String, smoothing: Float64,
+) raises -> Bool:
+    if tape._backward_done:
+        raise Error("cross_entropy: call reset() after backward")
+    if not (smoothing >= 0 and smoothing <= 1):
+        raise Error("cross_entropy: label_smoothing must be in [0, 1]")
+    return not weight and not ignore_index and reduction == "mean" and smoothing == 0
 
 
 def cross_entropy[
     dtype: DType, //
 ](
-    mut tape: Tape[dtype], logits: Value, labels: Tensor[DType.int32]
+    mut tape: Tape[dtype], logits: Value, labels: List[Int], *,
+    weight: Optional[Tensor[DType.float32]] = None,
+    ignore_index: Optional[Int] = None,
+    reduction: String = "mean",
+    label_smoothing: Float64 = 0.0,
 ) raises -> Value:
-    """Mean softmax cross-entropy over a batch, with the labels in a tensor.
-
-    The form for a captured step on the GPU: the labels are a tensor on the
-    device of the logits, which the step's caller overwrites before each
-    replay. On the GPU a label out of range gives an infinite loss instead
-    of an error, because checking it would wait for the GPU.
+    """Softmax cross-entropy with host class indices, outside capture.
 
     Parameters:
-        dtype: The element type.
+        dtype: The tape element type.
 
     Args:
-        tape: The tape.
-        logits: Unnormalized scores, shape [batch, classes].
-        labels: The class of each row, shape [batch], each in [0, classes).
+        tape: The recording tape.
+        logits: Contiguous scores [batch, classes].
+        labels: One class index per row.
+        weight: Optional fixed Float32 class weights on the scores device.
+        ignore_index: Omit matching labels. By default no label is ignored.
+        reduction: `none` for rows, `sum`, or `mean` over target weights.
+        label_smoothing: Fraction of uniform target mass, from 0 to 1.
 
     Returns:
-        The loss, a tensor of shape [] on the device of the logits.
+        A scalar or a vector of batch length on the scores device.
 
     Raises:
-        An error if `logits` is not 2D, the number of labels differs from the
-        rows, or the tensors are on different devices. On the CPU, also if
-        a label is out of range.
+        An error for invalid arguments or a host upload during capture.
     """
+    var fast = _default_mean(tape, weight, ignore_index, reduction, label_smoothing)
     ref x = tape[logits]
-    if x.rank() != 2:
-        raise Error("cross_entropy: logits must be 2D [batch, classes]")
-    if x.size == 0 or not x.is_contiguous() or not labels.is_contiguous():
-        raise Error(
-            "cross_entropy: expected non-empty contiguous logits and contiguous"
-            " labels"
-        )
-    if labels.size != x.layout.shape[0] or labels.rank() != 1:
-        raise Error("cross_entropy: labels ", labels.layout, " for ", x.layout)
-    if labels.device() != x.device():
-        raise Error(
-            "cross_entropy: logits on ",
-            x.device(),
-            " and labels on ",
-            labels.device(),
-        )
-    if x.device().is_cpu():
-        var list = List[Int](capacity=labels.size)
-        for i in range(labels.size):
-            list.append(Int(labels.load(i)))
-        return cross_entropy(tape, logits, list)
-    var result = cross_entropy_fused(x, labels)
-    # Both outputs are fresh allocations. Keep them alive on the tape
-    # without scheduling a device copy of each result.
-    var grad = tape.input(result[1].view(), name="d_cross_entropy")
-    return tape.record(
-        "cross_entropy",
-        [logits],
-        result[0].view(),
-        _cross_entropy_backward[dtype],
-        int_attrs=[grad.id],
-        keeps=[grad],
+    _check_classification(x, len(labels), weight, reduction)
+    for y in labels:
+        _check_label(y, x.layout.shape[1], ignore_index)
+    if x.device().is_gpu() and is_recording():
+        raise Error("cross_entropy: capture needs labels on the scores device")
+    if fast:
+        if x.device().is_cpu():
+            return _host_mean(tape, logits, labels)
+        var host = Tensor[DType.int32]([len(labels)])
+        for i in range(len(labels)):
+            host.unsafe_ptr().unsafe_store(i, Int32(labels[i]))
+        return _device_mean(tape, logits, host.to(x.device()))
+    var wide = Tensor[DType.int64]([len(labels)])
+    for i in range(len(labels)):
+        wide.unsafe_ptr().unsafe_store(i, Int64(labels[i]))
+    var result = _cross_entropy_options(
+        x, wide.to(x.device()), weight, ignore_index, reduction, Float32(label_smoothing)
     )
+    return _record_classification(tape, "cross_entropy", logits, result[0], result[1])
 
 
-def _check_labels[
-    dtype: DType
-](logits: Tensor[dtype], labels: List[Int]) raises:
-    if logits.rank() != 2:
-        raise Error("cross_entropy: logits must be 2D [batch, classes]")
-    if logits.size == 0 or not logits.is_contiguous():
-        raise Error("cross_entropy: expected non-empty contiguous logits")
-    var rows = logits.layout.shape[0]
-    var cols = logits.layout.shape[1]
-    if len(labels) != rows:
-        raise Error(
-            String(t"cross_entropy: {len(labels)} labels for {rows} rows")
-        )
-    for label in labels:
-        if label < 0 or label >= cols:
-            raise Error(String(t"cross_entropy: label {label} out of range"))
+def cross_entropy[
+    dtype: DType, index: DType, //
+](
+    mut tape: Tape[dtype], logits: Value, labels: Tensor[index], *,
+    weight: Optional[Tensor[DType.float32]] = None,
+    ignore_index: Optional[Int] = None,
+    reduction: String = "mean",
+    label_smoothing: Float64 = 0.0,
+) raises -> Value:
+    """Softmax cross-entropy with class indices on the scores device.
 
+    Smoothing weights every class, but the mean divides by the sum of
+    target weights (the valid row count without weights). Ignored rows
+    contribute zero even when all rows are ignored and the mean is NaN.
+    GPU labels outside the class range give infinite loss without a host
+    wait. Validate labels before upload. During capture the graph reads
+    the labels and weights again on every replay.
 
-def _cross_entropy_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
-    var logits = tape.nodes[i].inputs[0]
-    var y = tape.nodes[i].output
-    var grad = tape._handle(tape.nodes[i].int_attrs[0])
-    # backward(loss) seeds the loss with one. Reuse the saved gradient
-    # in that case, without reading a device scalar or launching scale_by.
-    var seed = tape.host_grad(y)
-    if seed and seed.value() == 1:
-        tape.accumulate(logits, tape[grad].view())
-        return
-    tape.accumulate(logits, scale_by(tape[grad], tape.grad(y)))
+    Parameters:
+        dtype: The tape element type.
+        index: Int32 or Int64.
+
+    Args:
+        tape: The recording tape.
+        logits: Contiguous scores [batch, classes].
+        labels: Contiguous vector of batch length.
+        weight: Optional fixed Float32 class weights on the scores device.
+        ignore_index: Omit matching labels. By default no label is ignored.
+        reduction: `none` for rows, `sum`, or `mean` over target weights.
+        label_smoothing: Fraction of uniform target mass, from 0 to 1.
+
+    Returns:
+        A scalar or a vector of batch length on the scores device.
+
+    Raises:
+        An error for invalid shapes, devices, options or host labels.
+    """
+    var fast = _default_mean(tape, weight, ignore_index, reduction, label_smoothing)
+    ref x = tape[logits]
+    _check_class_tensor(x, labels, weight, ignore_index, reduction)
+    if fast:
+        if x.device().is_cpu():
+            var list = List[Int](capacity=labels.size)
+            for i in range(labels.size):
+                list.append(Int(labels.load(i)))
+            return _host_mean(tape, logits, list)
+        comptime if index == DType.int64:
+            var checked = rebind[Tensor[DType.int64]](labels)._map[_label32[...]]()
+            return _device_mean(tape, logits, checked.cast[DType.int32]())
+        else:
+            return _device_mean(tape, logits, rebind[Tensor[DType.int32]](labels))
+    var result = _cross_entropy_options(
+        x, labels, weight, ignore_index, reduction, Float32(label_smoothing)
+    )
+    return _record_classification(tape, "cross_entropy", logits, result[0], result[1])
 
 
 def _label32[w: Int](x: SIMD[DType.int64, w]) -> SIMD[DType.int64, w]:
@@ -148,28 +139,32 @@ def _label32[w: Int](x: SIMD[DType.int64, w]) -> SIMD[DType.int64, w]:
     return (x.ge(V(0)) & x.le(V(2147483647))).select(x, V(-1))
 
 
-def cross_entropy[
-    dtype: DType, //
-](
-    mut tape: Tape[dtype], logits: Value, labels: Tensor[DType.int64]
+def _host_mean[d: DType](mut tape: Tape[d], logits: Value, labels: List[Int]) raises -> Value:
+    var result = cross_entropy_fused(tape[logits], labels)
+    var grad = tape.input(result[1].view(), name="d_cross_entropy")
+    return tape.record(
+        "cross_entropy", [logits], Tensor[d].scalar(Scalar[d](result[0])),
+        _cross_entropy_backward[d], keeps=[grad],
+    )
+
+
+def _device_mean[d: DType](
+    mut tape: Tape[d], logits: Value, labels: Tensor[DType.int32]
 ) raises -> Value:
-    """Compute cross-entropy with int64 labels, preserving invalid indices.
+    var result = cross_entropy_fused(tape[logits], labels)
+    var grad = tape.input(result[1].view(), name="d_cross_entropy")
+    return tape.record(
+        "cross_entropy", [logits], result[0].view(), _cross_entropy_backward[d], keeps=[grad],
+    )
 
-    Parameters:
-        dtype: The element type.
 
-    Args:
-        tape: The recording tape.
-        logits: Class scores.
-        labels: One int64 label per row.
-
-    Returns:
-        Mean loss on the logits device.
-
-    Raises:
-        An error for an invalid shape, device or host label.
-    """
-    if not labels.is_contiguous():
-        raise Error("cross_entropy: expected contiguous labels")
-    var checked = labels._map[_label32[...]]()
-    return cross_entropy(tape, logits, checked.cast[DType.int32]())
+def _cross_entropy_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
+    var logits = tape.nodes[i].inputs[0]
+    var y = tape.nodes[i].output
+    var grad = tape.nodes[i].keeps[0]
+    # Preserve the original scalar kernel and launch-free unit seed.
+    var seed = tape.host_grad(y)
+    if seed and seed.value() == 1:
+        tape.accumulate(logits, tape[grad].view())
+        return
+    tape.accumulate(logits, scale_by(tape[grad], tape.grad(y)))

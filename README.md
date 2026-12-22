@@ -26,15 +26,17 @@ minutes. For native Mojo, follow the [setup guide](docs/getting-started/install.
 
 ## GPU training over 30 epochs
 
-On one RTX 5060 Ti, Ember’s median training time was **18% lower on MNIST**
-than PyTorch’s. On SD19, Ember took **5.6–11.3% less time** across two pairs
-of runs. PyTorch’s median test accuracy was 0.05 percentage points higher
-on MNIST and 0.03 points higher on SD19.
+On one RTX 5060 Ti, Ember’s median MNIST training time was **11–18% lower**
+than PyTorch’s across two sets of five paired runs. On SD19, Ember took
+**5.6–11.3% less time** across two pairs of runs. PyTorch’s median test
+accuracy was 0.05 percentage points higher on MNIST and 0.03 points higher
+on SD19.
 
 Both Python APIs used FP32, identical starting weights and the same shuffled
-batches (seed 42). We alternated which framework ran first in five MNIST
-pairs and two SD19 pairs. Rows show medians, with the full range of total
-times in parentheses. Test accuracy and training cross-entropy are from epoch 30.
+batches (seed 42). We alternated which framework ran first within each set.
+The tables show medians across all ten MNIST pairs and both SD19 pairs,
+with the full range of total times in parentheses. Test accuracy and
+training cross-entropy are from epoch 30.
 
 ### MNIST MLP
 
@@ -42,8 +44,12 @@ times in parentheses. Test accuracy and training cross-entropy are from epoch 30
 
 | Framework | Time/epoch | Total (range) | Test accuracy | Training loss |
 | :--- | ---: | ---: | ---: | ---: |
-| Ember | 0.189 s | 5.68 s (5.51–5.82) | 98.03% | 0.001296 |
-| PyTorch | 0.232 s | 6.96 s (6.34–7.80) | 98.08% | 0.001294 |
+| Ember | 0.195 s | 5.86 s (5.51–7.92) | 98.03% | 0.001296 |
+| PyTorch | 0.236 s | 7.09 s (6.34–7.84) | 98.08% | 0.001294 |
+
+Ember finished first in nine of ten pairs, taking up to 25.4% less time
+than PyTorch. In the remaining pair, Ember took 15.6% more time. We don’t
+know why some Ember runs took longer.
 
 ### NIST SD19 CNN
 
@@ -100,8 +106,7 @@ uv run --frozen --with "$wheel" python benchmarks/readme.py sd19 ember
 ```
 
 Repeat each pair, alternating which framework runs first, then compare
-medians. With the same settings, PyTorch’s 30-epoch MNIST runs ranged from
-5.9 to 7.8 seconds across the initial trials and the paired runs.
+medians rather than relying on a single run.
 
 The [GPU benchmark reports](https://nico-byte.github.io/ember/performance/results/)
 cover earlier releases and other execution modes.

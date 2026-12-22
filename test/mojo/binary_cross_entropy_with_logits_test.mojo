@@ -47,7 +47,7 @@ def _margins[d: DType](device: Device, mut results: TensorTestResults) raises:
         var losses = [small, m + small, 0.75 * m + small]
         var slopes = [-p, 1 - p, 0.75 - p]
         for i in range(6):
-            var g = Float64(seed.load(i)) * (1 if i < 3 else -1)
+            var g = Float64(seed.load(i)) * (Float64(1) if i < 3 else -1)
             results.assert_close(
                 Float64(loss.load(i)),
                 Float64(Scalar[d](losses[i % 3])),

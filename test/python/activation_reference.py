@@ -84,11 +84,30 @@ def compare_probes(actual, name, x, seed, device, bf16, **options):
             y[mask] = rounded(value)
             dx[mask] = rounded(slope * seed[mask].astype(np.float64))
             strict |= mask
-    for got, want in zip(actual, (y, dx), strict=True):
+    elif name == "silu":
+        # Torch computes exp(-x) in float32 and returns zero at both inputs.
+        # At -90 the final product is normal even though sigmoid is not.
+        for z in (-90, -100):
+            mask = x == z
+            s = 1 / (1 + math.exp(-z))
+            y[mask] = rounded(z * s)
+            dx[mask] = rounded(s * (1 + z * (1 - s)) * seed[mask].astype(np.float64))
+        strict |= (x == -90) | (x == -20)
+    elif name == "leaky_relu" and bf16:
+        # Distinguish rounding the option or slope early from one final cast.
+        np.testing.assert_array_equal(actual[0][x == -7], y[x == -7])
+        np.testing.assert_array_equal(actual[1][x == -7], dx[x == -7])
+    for index, (got, want) in enumerate(zip(actual, (y, dx), strict=True)):
         assert got.shape == want.shape
         for mask in (np.isnan, np.isposinf, np.isneginf):
             np.testing.assert_array_equal(mask(got), mask(want))
-        np.testing.assert_array_equal(got == 0, want == 0)
+        # Converting BF16 subnormals on x86 can flush them. Never exempt a
+        # structural zero or a normal result, including a scaled SiLU tail.
+        tiny = bf16 & (want != 0) & (np.abs(want) < np.finfo(np.float32).tiny)
+        if tiny.any():
+            print(name, device, index, "BF16 subnormal", x[tiny], got[tiny], want[tiny])
+            assert (np.abs(got[tiny]) < np.finfo(np.float32).tiny).all()
+        np.testing.assert_array_equal(got[~tiny] == 0, want[~tiny] == 0)
         rtol = 0.008 if bf16 else 1e-5
         np.testing.assert_allclose(got, want, atol=2e-6, rtol=rtol, equal_nan=True)
         np.testing.assert_allclose(got[strict], want[strict], atol=0, rtol=rtol)

@@ -9,7 +9,7 @@ from ember.nn import functional as F
 torch = pytest.importorskip("torch")
 from activation_reference import LAYOUTS, PROBES, cases, compare_probes, fixture, reference
 
-ACTIVATIONS = [(name, opts) for name, opts in cases() if name == "gelu"]
+ACTIVATIONS = [(name, opts) for name, opts in cases() if name in ("gelu", "silu", "leaky_relu")]
 
 
 def _view(x, layout):

@@ -7,6 +7,8 @@ from std.testing import assert_equal, assert_true
 from ember import Device, Tensor, gpu_count
 from ember.autograd import Tape, Value, permute, slice, tanh, transpose
 from ember.autograd.gelu import gelu
+from ember.autograd.leaky_relu import leaky_relu
+from ember.autograd.silu import silu
 from ember.interop import from_numpy
 from test.utils.test_results import TensorTestResults
 
@@ -151,6 +153,14 @@ def _approx(mut tape: Tape[F], x: Value) raises -> Value:
     return gelu(tape, x, approximate="tanh")
 
 
+def _silu(mut tape: Tape[F], x: Value) raises -> Value:
+    return silu(tape, x)
+
+
+def _leaky(mut tape: Tape[F], x: Value) raises -> Value:
+    return leaky_relu(tape, x)
+
+
 def activation_parity_test() raises:
     var results = TensorTestResults()
     for index in range(2 if gpu_count() else 1):
@@ -158,6 +168,8 @@ def activation_parity_test() raises:
         check_activation[_control](results, "tanh", device)
         check_activation[_exact](results, "gelu", device)
         check_activation[_approx](results, "gelu", device, "tanh")
+        check_activation[_silu](results, "silu", device)
+        check_activation[_leaky](results, "leaky_relu", device)
     if not gpu_count():
         print("Skipped activation parity GPU cases (no GPU)")
     results.print_summary()

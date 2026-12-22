@@ -50,6 +50,44 @@ def reference(name, x, seed, device, precision, **options):
     return tuple(t.float().cpu().numpy() for t in result)
 
 
+LAYOUTS = ("dense", "offset", "slice", "permute", "transpose", "rectangle")
+
+
+def _view(x, layout):
+    if layout == "dense":
+        return x
+    if layout == "offset":
+        return x[1:2, :]
+    if layout == "slice":
+        return x[1:3, 1:4]
+    if layout == "rectangle":
+        return x[1:3, 1:4].T
+    assert layout in ("permute", "transpose")
+    return x.T if layout == "permute" else x.T.contiguous()
+
+
+def fixture(name, layout, device, **options):
+    """The first two outputs see 1 and 2 regardless of their storage order."""
+    indices = torch.arange(24).reshape(4, 6)
+    view = _view(indices, layout)
+    i, j = view.flatten()[:2].tolist()
+    direction = np.where(indices.numpy() % 3 == 0, 1, -1).astype(np.float32)
+    direction.flat[i], direction.flat[j] = 1, -1
+    x = np.where(indices.numpy() % 2 == 0, -0.25, 0.25).astype(np.float32)
+    x.flat[i], x.flat[j] = 1, 2
+    weights = np.resize(np.array([0.5, -0.25, -0.5, 0.25], np.float32), tuple(view.shape))
+    weights.flat[:2] = 2, -3
+    leaf = torch.tensor(x, device=device, requires_grad=True)
+    y = getattr(F, name)(_view(leaf, layout), **options)
+    y.backward(torch.tensor(weights, device=device))
+    dx = leaf.grad.cpu().numpy()
+    outside = ~np.isin(indices.numpy(), view.numpy())
+    assert np.count_nonzero(dx[outside]) == 0
+    if layout == "rectangle":
+        assert outside.sum() == 18
+    return x, direction, weights, y.detach().cpu().numpy(), dx
+
+
 if __name__ == "__main__":
     cuda = torch.cuda.is_available()
     print(torch.__version__, torch.__file__, torch.version.cuda, cuda)

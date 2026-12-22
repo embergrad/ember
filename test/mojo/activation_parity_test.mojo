@@ -1,0 +1,125 @@
+"""Directional differences and component checks on the original leaf."""
+
+from std.math import isfinite
+from std.python import Python
+from std.testing import assert_equal, assert_true
+
+from ember import Device, Tensor, gpu_count
+from ember.autograd import Tape, Value, permute, slice, tanh, transpose
+from ember.interop import from_numpy
+
+comptime F = DType.float32
+comptime T = Tensor[F]
+comptime Activation = def(mut Tape[F], Value) raises thin -> Value
+
+
+def _view(mut tape: Tape[F], x: Value, layout: String) raises -> Value:
+    if layout == "dense":
+        return x
+    if layout == "offset":
+        var row = slice(tape, x, 1, 0, 1, 6)
+        assert_true(tape[row].is_contiguous())
+        assert_equal(tape[row].storage_offset(), 6)
+        return row
+    if layout == "permute":
+        return permute(tape, x, [1, 0])
+    if layout == "transpose":
+        return transpose(tape, x, 0, 1)
+    var rect = slice(tape, x, 1, 1, 2, 3)
+    if layout == "slice":
+        return rect
+    assert_equal(layout, "rectangle")
+    var v = permute(tape, rect, [1, 0])
+    assert_true(not tape[v].is_contiguous())
+    assert_equal(tape[v].layout.strides[0], 1)
+    assert_equal(tape[v].layout.strides[1], 6)
+    assert_equal(tape[v].storage_offset(), 7)
+    return v
+
+
+def _dot(x: T, weights: T) raises -> Float64:
+    assert_equal(x.shape(), weights.shape())
+    var total = Float64(0)
+    for i in range(x.size):
+        total += Float64(x.load(i)) * Float64(weights.load(i))
+    assert_true(isfinite(total))
+    return total
+
+
+def _objective[f: Activation](
+    x: T, direction: T, weights: T, layout: String, step: Float32
+) raises -> Float64:
+    var data = x.clone()
+    for i in range(data.size):
+        var delta = step * direction.load(i)
+        var z = x.load(i) + delta
+        assert_equal(z - x.load(i), delta)
+        assert_true(z * x.load(i) > 0 and z < 20)
+        data.store(i, z)
+    var tape = Tape[F]()
+    var leaf = tape.leaf(data^)
+    var v = _view(tape, leaf, layout)
+    var y = f(tape, v)
+    return _dot(tape[y], weights)
+
+
+def _compare(actual: T, expected: T) raises:
+    assert_equal(actual.shape(), expected.shape())
+    for i in range(actual.size):
+        var a = actual.load(i)
+        var b = expected.load(i)
+        assert_equal(a == 0, b == 0)
+        assert_true(abs(a - b) <= 2e-6 + 1e-5 * abs(b))
+
+
+def check_activation[f: Activation](name: String, device: Device) raises:
+    Python.add_to_path("python")
+    Python.add_to_path("test/python")
+    var oracle = Python.import_module("activation_reference")
+    var backend = "cuda" if device.is_gpu() else "cpu"
+    for item in oracle.LAYOUTS:
+        var layout = String(py=item)
+        var case = oracle.fixture(name, layout, backend)
+        var x = from_numpy[F](case[0])
+        var direction = from_numpy[F](case[1])
+        var weights = from_numpy[F](case[2])
+        var numerical = Float64(0)
+        if not device.is_gpu():
+            var hi = _objective[f](x, direction, weights, layout, 1.0 / 128)
+            var lo = _objective[f](x, direction, weights, layout, -1.0 / 128)
+            numerical = (hi - lo) * 64
+            assert_true(isfinite(numerical))
+        var wrong = Float64(0)
+        for swap in [True, False]:
+            if swap and device.is_gpu():
+                continue
+            var tape = Tape[F]()
+            var leaf = tape.leaf(x.to(device))
+            var v = _view(tape, leaf, layout)
+            var y = f(tape, v)
+            _compare(tape[y].cpu(), from_numpy[F](case[3]))
+            var seed = weights.clone()
+            if swap:
+                seed.store(0, weights.load(1))
+                seed.store(1, weights.load(0))
+            tape.backward(y, seed.to(device))
+            var dx = tape.grad(leaf).cpu()
+            var projection = _dot(dx, direction)
+            if swap:
+                wrong = projection
+                assert_true(abs(wrong - numerical) > 0.001)
+            else:
+                _compare(dx, from_numpy[F](case[4]))
+                if not device.is_gpu():
+                    assert_true(abs(projection - numerical) <= 0.001)
+                    if name == "leaky_relu":
+                        assert_equal(projection - wrong, Float64(10))
+    print(name, "six taped layouts and original gradients", device)
+
+
+def activation_parity_test() raises:
+    for index in range(2 if gpu_count() else 1):
+        var device = Device.cpu() if index == 0 else Device.gpu()
+        check_activation[tanh[F]]("tanh", device)
+    if not gpu_count():
+        print("Skipped activation parity GPU cases (no GPU)")

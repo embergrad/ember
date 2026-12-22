@@ -75,10 +75,12 @@ copy.
 !!! warning "Weights that sum to zero"
     If the target weights sum to zero, the mean divides by zero. The loss is then NaN or
     infinite, as in PyTorch, and NaN or infinite gradients reach the model. If all target
-    weights are 0, the gradients are NaN. Weights can also cancel, such as `[1, -1]` with one
-    row of each class. `nll_loss` then gives infinite gradients. `cross_entropy` gives both
-    NaN and infinite gradients, or only NaN with `label_smoothing`. Use `reduction="sum"` if
-    the target weights of a batch can sum to zero.
+    weights are 0, `cross_entropy` gives NaN gradients for every class of each row that is
+    not ignored. `nll_loss` gives NaN only at the target entries, and the other gradients
+    stay 0. Weights can also cancel, such as `[1, -1]` with one row of each class.
+    `nll_loss` then gives infinite gradients at the target entries. `cross_entropy` gives
+    both NaN and infinite gradients, or only NaN with `label_smoothing`. Use
+    `reduction="sum"` if the target weights of a batch can sum to zero.
 
 ## Backward through unreduced losses
 

@@ -12,6 +12,7 @@ from ember.nn import Parameter, ParamRef
 from ember.ops.gelu import gelu as eager
 from ember.ops.leaky_relu import leaky_relu as eager_leaky
 from ember.tensor import capture
+from test.utils.test_results import TensorTestResults
 
 comptime F = DType.float32
 comptime BF = DType.bfloat16
@@ -30,11 +31,15 @@ def _reference(x: Float64, mode: String) -> Tuple[Float64, Float64]:
     return (x * cdf, cdf + x * pdf)
 
 
-def _check[d: DType](got: Scalar[d], want: Float64) raises:
+def _check[d: DType](
+    mut results: TensorTestResults, got: Scalar[d], want: Float64, name: String
+):
     comptime if d == BF:
-        assert_equal(got, Scalar[d](Float32(want)))
+        results.assert_close(
+            Float64(got), Float64(Scalar[d](Float32(want))), name, rtol=0, atol=0
+        )
     else:
-        assert_true(abs(Float64(got) - want) <= 1e-5 * abs(want))
+        results.assert_close(Float64(got), want, name, rtol=1e-5, atol=0)
 
 
 def _base_index(layout: String, j: Int) -> Int:
@@ -47,7 +52,9 @@ def _base_index(layout: String, j: Int) -> Int:
     return j + (6 if layout == "offset" else 0)
 
 
-def _view[d: DType](device: Device, mode: String, layout: String) raises:
+def _view[d: DType](
+    device: Device, mode: String, layout: String, mut results: TensorTestResults
+) raises:
     var shape: List[Int] = [4, 6]
     if layout == "rectangle":
         shape = [3, 2]
@@ -104,7 +111,7 @@ def _view[d: DType](device: Device, mode: String, layout: String) raises:
         weights.append(seed.to(device))
 
     def check(b: Int, y: Tensor[d], dx: Tensor[d]) raises {
-        imm inputs, imm weights, imm layout, imm mode
+        imm inputs, imm weights, imm layout, imm mode, mut results
     }:
         var host = inputs[b].cpu()
         var seed = weights[b].cpu()
@@ -112,8 +119,11 @@ def _view[d: DType](device: Device, mode: String, layout: String) raises:
         for j in range(seed.size):
             var k = _base_index(layout, j)
             var pair = _reference(Float64(host.load(k)), mode)
-            _check(y.load(j), pair[0])
-            _check(dx.load(k), pair[1] * Float64(seed.load(j)))
+            var label = String(mode, " ", layout, " at ", k)
+            _check(results, y.load(j), pair[0], label + " value")
+            _check(
+                results, dx.load(k), pair[1] * Float64(seed.load(j)), label + " gradient"
+            )
             visited[k] = True
         for k in range(24):
             if not visited[k]:
@@ -124,6 +134,13 @@ def _view[d: DType](device: Device, mode: String, layout: String) raises:
         seeds.copy_from(weights[b])
         step()
         check(b, output.cpu(), grad.cpu())
+        if layout == "rectangle":
+            var view = data.slice(1, 1, 2, 3).permute([1, 0])
+            var direct = eager(view, approximate=mode).cpu()
+            var recorded = output.cpu()
+            assert_equal(direct.layout.shape, [3, 2])
+            for j in range(6):
+                assert_equal(direct.load(j), recorded.load(j))
     if device.is_gpu():
         var graph = capture(device, step)
         var ys = List[Tensor[d]]()
@@ -269,6 +286,7 @@ def _limits[d: DType](device: Device, mode: String) raises:
 
 
 def gelu_test() raises:
+    var results = TensorTestResults()
     for i in range(2 if gpu_count() else 1):
         var device = Device.cpu() if i == 0 else Device.gpu()
         _rounding(device)
@@ -277,13 +295,20 @@ def gelu_test() raises:
             _limits[F](device, mode)
             _limits[BF](device, mode)
             for layout in [
-                String("rectangle"), "slice", "permute", "transpose", "offset", "dense"
+                String("rectangle"),
+                "slice",
+                "permute",
+                "transpose",
+                "offset",
+                "dense",
             ]:
-                _view[F](device, mode, layout)
-                _view[BF](device, mode, layout)
+                _view[F](device, mode, layout, results)
+                _view[BF](device, mode, layout, results)
             print("GELU", mode, "views and gradients", device)
     if not gpu_count():
         print("Skipped GELU replay and BF16 GPU cases (no GPU)")
+    results.print_summary()
+    assert_equal(results.failed, 0)
 
 
 def main() raises:

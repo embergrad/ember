@@ -52,6 +52,25 @@ def leaky_relu() raises:
     print("LeakyReLU", tape[y].load(0), tape.grad(x).load(1))
 
 
+def softplus() raises:
+    var data = Tensor[F32]([4])
+    for i in range(4):
+        data.store(i, Float32(i - 1))
+    # --8<-- [start:softplus]
+    var tape = Tape[F32]()
+    var x = tape.leaf(data^)  # -1, 0, 1, 2
+    var y = F.softplus(tape, x, beta=2, threshold=2)
+    tape.retain(y)
+    tape.backward(ag.sum(tape, y))
+    # --8<-- [end:softplus]
+    var values: List[Float64] = [0.063464006, 0.346573590, 1.063464006, 2]
+    var slopes: List[Float64] = [0.119202922, 0.5, 0.880797078, 1]
+    for i in range(4):
+        close(tape[y].load(i), values[i])
+        close(tape.grad(x).load(i), slopes[i])
+    print("Softplus", tape[y].load(2), tape.grad(x).load(2))
+
+
 def view() raises:
     # Row 1 of the window is -1, 0, 1 and row 2 is 2, 1, 0.
     var data = Tensor[F32]([4, 6], fill=3)
@@ -125,6 +144,7 @@ def replayed() raises:
 def main() raises:
     layers()
     leaky_relu()
+    softplus()
     view()
     if gpu_count() == 0:
         print("no GPU: skipped replayed")

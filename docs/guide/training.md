@@ -24,7 +24,7 @@ evaluation without a tape, `fc1.forward(batch)` takes and returns tensors.
 
 For a plain stack of layers, `Sequential` saves the struct. It holds the layers of `ember.nn`:
 `Linear`, `Conv2d`, `MaxPool2d`, `Flatten` and the [activations](activations.md) `ReLU`,
-`GELU`, `SiLU`, `LeakyReLU`, `Sigmoid` and `Tanh`.
+`GELU`, `SiLU`, `LeakyReLU`, `ELU`, `Softplus`, `Sigmoid` and `Tanh`.
 
 ```mojo
 from ember.nn import Linear, ReLU, Sequential, seed

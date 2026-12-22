@@ -52,6 +52,31 @@ def leaky_relu():
     # --8<-- [end:leaky_relu]
 
 
+def elu():
+    # --8<-- [start:elu]
+    tape = ember.autograd.Tape()
+    x = tape.leaf([-20, -1, 0, 3])
+    y = F.elu(x, alpha=2)
+    np.testing.assert_allclose(y.numpy(), [-2, -1.264241, 0, 3], rtol=1e-5)
+    y.sum().backward()
+    np.testing.assert_allclose(x.grad, [4.122307e-9, 0.7357589, 2, 1], rtol=1e-5)
+    # --8<-- [end:elu]
+
+
+def softplus():
+    # --8<-- [start:softplus]
+    tape = ember.autograd.Tape()
+    x = tape.leaf([-1, 0, 1, 2])
+    y = F.softplus(x, beta=2, threshold=2)
+    np.testing.assert_allclose(
+        y.numpy(), [0.0634640, 0.3465736, 1.0634640, 2], rtol=1e-5
+    )
+    y.sum().backward()
+    np.testing.assert_allclose(x.grad, [0.1192029, 0.5, 0.8807971, 1], rtol=1e-5)
+    # --8<-- [end:softplus]
+    np.testing.assert_array_equal(F.softplus([100], threshold=100), [100])
+
+
 def layers():
     # --8<-- [start:layer]
     model = nn.Sequential(
@@ -70,6 +95,8 @@ def layers():
             nn.LeakyReLU(negative_slope=0.1),
             lambda x: F.leaky_relu(x, negative_slope=0.1),
         ),
+        (nn.ELU(alpha=2), lambda x: F.elu(x, alpha=2)),
+        (nn.Softplus(beta=2), lambda x: F.softplus(x, beta=2)),
     ]:
         np.testing.assert_array_equal(layer(x), function(x))
 
@@ -102,6 +129,8 @@ def other_views():
     slopes = {
         "silu": sigmoid * (1 + inside * (1 - sigmoid)),
         "leaky_relu": np.where(inside > 0, 1, 0.01),
+        "elu": np.where(inside > 0, 1, np.exp(inside)),
+        "softplus": sigmoid,
     }
     for name, slope in slopes.items():
         tape = ember.autograd.Tape()
@@ -129,6 +158,7 @@ def small_values():
 
     # --8<-- [start:silu_tail]
     np.testing.assert_allclose(F.silu([-20]), [-4.122307e-8], rtol=1e-5)
+    np.testing.assert_allclose(F.softplus([-20]), [2.061154e-9], rtol=1e-5)
     # --8<-- [end:silu_tail]
 
 
@@ -186,6 +216,8 @@ if __name__ == "__main__":
         gelu_forms,
         silu,
         leaky_relu,
+        elu,
+        softplus,
         layers,
         view,
         other_views,

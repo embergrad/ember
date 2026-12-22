@@ -69,10 +69,52 @@ def reductions(fn):
     return ("none", "sum", "mean") + (("batchmean",) if fn == F.kl_div else ())
 
 
+def ce64(case, reduction, smoothing):
+    """Independent finite-divisor calculation, including the full upstream."""
+    x = np.asarray(case.x, np.float32).astype(np.float64)
+    labels = np.asarray(case.target)
+    valid = labels != case.ignore_index
+    n, c = x.shape
+    weights = np.ones(c) if case.weight is None else np.asarray(case.weight, np.float64)
+    masses = (labels[:, None] == np.arange(c)) * (1 - smoothing) + smoothing / c
+    masses *= weights
+    masses[~valid] = 0
+    logp = x - np.logaddexp.reduce(x, axis=1, keepdims=True)
+    rows = -(masses * logp).sum(axis=1)
+    dx = np.exp(logp) * masses.sum(axis=1, keepdims=True) - masses
+    if reduction == "none":
+        return rows, dx * np.asarray(case.seed).reshape(n, 1)
+    divisor = weights[labels[valid]].sum() if reduction == "mean" else 1
+    if divisor:
+        return rows.sum() / divisor, dx * (-1.5 / divisor)
+    # Torch reduces NLL and smoothing separately. Use its live nonfinite
+    # masks, not the ratio of a combined numerator and zero.
+    return None
+
+
+def compare(got, expected, *, bf16=False, bce=False):
+    """Pin shapes and masks independently of the finite-value tolerance."""
+    assert len(got) == len(expected)
+    for index, (actual, want) in enumerate(zip(got, expected)):
+        actual, want = np.asarray(actual), np.asarray(want)
+        assert actual.shape == want.shape, (actual.shape, want.shape)
+        for mask in (np.isnan, np.isposinf, np.isneginf):
+            np.testing.assert_array_equal(mask(actual), mask(want))
+        # Torch FP32 rounds the -20 BCE loss and +20 sigmoid tail to
+        # zero. The stable formula may retain them; never relax target dx.
+        if bce and index < 2:
+            assert np.all(np.abs(actual[want == 0]) < 1e-7)
+        else:
+            np.testing.assert_array_equal(actual == 0, want == 0)
+        np.testing.assert_allclose(actual, want, rtol=0.016 if bf16 else 1e-5,
+                                   atol=2e-6, equal_nan=True)
+
+
 def reference(fn, case, reduction, device, precision, **kwargs):
     # Native BF16 is diagnostic only: Ember accumulates in FP32 and uses
     # FP32 class weights even on a BF16 tape.
     dtype = torch.bfloat16 if precision == "native" else torch.float32
+
     def operand(data):
         t = torch.tensor(data, device=device, dtype=dtype)
         if precision == "rounded":
@@ -108,5 +150,9 @@ if __name__ == "__main__":
         for reduction in reductions(fn):
             for precision in ("fp32", "rounded", "native"):
                 values = reference(fn, case, reduction, device, precision, **options)
+                if fn == F.cross_entropy and precision == "fp32":
+                    analytic = ce64(case, reduction, options["label_smoothing"])
+                    if analytic is not None:
+                        compare(values, analytic)
                 print(fn.__name__, case.name, options, reduction, precision,
                       *(v.tolist() for v in values))

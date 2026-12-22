@@ -108,3 +108,8 @@ ea4a99983d742fa8795fe7640a917894e0e13b5a  # Show negative log-likelihood from a 
 879f0a9f93e645152295dd0321d11c7ebf804248  # Show binary cross-entropy on extreme logits and fractional targets
 67c9f50290f981bf9f22d7971bbec936aa5faa28  # Show L1, Huber and KL divergence with their reductions
 75b984f87700100abb6f0a15531bb7d3a86305ef  # Warn about infinite loss gradients and operands changed before backward
+
+# After 0.5.5: roadmap and guide wording
+af7999f201e98b962db6b3bfe59d711c85ce74a9  # Suggest capture recovery, BatchNorm, embedding, attention and diagnostic checks
+4fc7dfdcf71e08ecf53cb21e64513350bb52cd05  # Mark the 0.5.5 loss milestone complete
+fab48e59babeb0fa0f372e11e6b881be3fd2f5e8  # Explain which gradients become NaN when all target weights are zero

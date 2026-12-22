@@ -337,14 +337,15 @@ to update parameters and optimizer state in one pass.
   prove that the check catches a wrong gradient. One direction can miss
   errors, so keep the exact checks for zeros outside the slice and the tests
   near branch boundaries.
-- [x] **Suggestion:** give Softplus and ELU stable formulas with their own
-  derivatives. Compute Softplus as `max(x, 0) + log1p(exp(-abs(x)))` with a
-  sigmoid derivative, so that small values survive at -20 and the slope at zero
-  is 0.5. Use `expm1` for ELU and keep its input at zero or below, so that the
-  unused branch cannot overflow.
-- [x] **Suggestion:** accept sliced and transposed tensors in GELU on the tape. Tape
-  formulas require contiguous inputs today. Pack the input only when needed, and
-  send the gradient back through the view to the original tensor.
+- [x] Give Softplus and ELU stable formulas with their own derivatives. Compute
+  Softplus as `(max(z, 0) + log1p(exp(-abs(z)))) / beta` with `z = beta * x` and
+  a sigmoid derivative. With the default options, small values survive at -20 and
+  the slope at zero is 0.5. Use `expm1` for ELU and keep its input at zero or
+  below, so that the unused branch cannot overflow.
+- [x] Accept [sliced and transposed tensors](guide/activations.md#apply-it-to-slices-and-transposed-inputs)
+  in all five activations on the tape. Pack the input only when needed, and send
+  the gradient back through the view to the original tensor. Custom `map`
+  formulas on the tape still require contiguous inputs.
 
 ### 0.5.7 — Training integration
 

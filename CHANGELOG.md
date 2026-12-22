@@ -2,6 +2,14 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.6](https://github.com/nico-byte/ember/releases/tag/v0.5.6) - 2026-12-23
+
+- Guide PyTorch users and hand-written GELU formulas to the 0.5.6 activations ([af9f579](https://github.com/nico-byte/ember/commit/af9f579ec875d8a0d74f121c73d50d84bdfa889c))
+- Add ELU and Softplus functions and modules in Mojo and Python ([19179dd](https://github.com/nico-byte/ember/commit/19179dd79fa8e57d264a69532ab0a32ed4268c33))
+- Add LeakyReLU and SiLU functions and modules in Mojo and Python ([8b15ef4](https://github.com/nico-byte/ember/commit/8b15ef44b938831e84763e39f06f41e89517cdad))
+- Show the roadmap's finished items as checkboxes ([1665ca0](https://github.com/nico-byte/ember/commit/1665ca09886b2861ee758a8f758ecf773b39e1de))
+- Add GELU functions and modules in Mojo and Python with PyTorch's exact default ([49da6e7](https://github.com/nico-byte/ember/commit/49da6e7da2e0a4e32eeb242d7e79d8a616b3fc1a))
+
 ## [0.5.5](https://github.com/nico-byte/ember/releases/tag/v0.5.5) - 2026-12-22
 
 - Reject an invalid reduction or weight shape when nn.NLLLoss is created ([b409e0e](https://github.com/nico-byte/ember/commit/b409e0ec66c766fa5acb234a368008e0ccca3b03))

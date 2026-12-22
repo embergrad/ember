@@ -1,4 +1,4 @@
-"""GELU in both forms, on a view and in a replayed step. Checks each result."""
+"""Activations with options, on views and in a replayed step. Checks each result."""
 
 import math
 
@@ -30,6 +30,28 @@ def gelu_forms():
     # --8<-- [end:gelu]
 
 
+def silu():
+    # --8<-- [start:silu]
+    tape = ember.autograd.Tape()
+    x = tape.leaf([-2, 0, 2])
+    y = F.silu(x)
+    np.testing.assert_allclose(y.numpy(), [-0.2384058, 0, 1.7615942], rtol=1e-5)
+    y.sum().backward()
+    np.testing.assert_allclose(x.grad, [-0.0907842, 0.5, 1.0907842], rtol=1e-5)
+    # --8<-- [end:silu]
+
+
+def leaky_relu():
+    # --8<-- [start:leaky_relu]
+    tape = ember.autograd.Tape()
+    x = tape.leaf([-2, 0, 3])
+    y = F.leaky_relu(x, negative_slope=0.1)
+    np.testing.assert_allclose(y.numpy(), [-0.2, 0, 3], rtol=1e-6)
+    y.sum().backward()
+    np.testing.assert_allclose(x.grad, [0.1, 0.1, 1], rtol=1e-6)
+    # --8<-- [end:leaky_relu]
+
+
 def layers():
     # --8<-- [start:layer]
     model = nn.Sequential(
@@ -42,6 +64,14 @@ def layers():
     expected = model[2](F.gelu(model[0](x), approximate="tanh"))
     np.testing.assert_array_equal(model(x), expected)
     assert len(model.parameters()) == 4  # GELU adds none
+    for layer, function in [
+        (nn.SiLU(), F.silu),
+        (
+            nn.LeakyReLU(negative_slope=0.1),
+            lambda x: F.leaky_relu(x, negative_slope=0.1),
+        ),
+    ]:
+        np.testing.assert_array_equal(layer(x), function(x))
 
 
 def view():
@@ -63,6 +93,27 @@ def view():
     assert (expected == 0).sum() == 18
 
 
+def other_views():
+    """The window of view() for the other activations, against their slopes."""
+    data = (np.arange(24, dtype=np.float32).reshape(4, 6) - 11) / 4
+    factors = np.array([[2, -3], [-0.5, 0.25], [7, 1.5]], dtype=np.float32)
+    inside = data[1:3, 1:4].astype(np.float64)
+    sigmoid = 1 / (1 + np.exp(-inside))
+    slopes = {
+        "silu": sigmoid * (1 + inside * (1 - sigmoid)),
+        "leaky_relu": np.where(inside > 0, 1, 0.01),
+    }
+    for name, slope in slopes.items():
+        tape = ember.autograd.Tape()
+        x = tape.leaf(data)
+        y = getattr(F, name)(x.slice(1, 1, 2, 3).permute(1, 0))
+        (y * tape.input(factors)).sum().backward()
+        expected = np.zeros((4, 6))
+        expected[1:3, 1:4] = slope * factors.T
+        np.testing.assert_allclose(x.grad, expected, rtol=1e-5, atol=2e-6)
+        assert (x.grad[expected == 0] == 0).all(), name
+
+
 def small_values():
     # --8<-- [start:tail]
     tape = ember.autograd.Tape()
@@ -75,6 +126,10 @@ def small_values():
     y = F.gelu([-6, -5], approximate="tanh")
     np.testing.assert_allclose(y, [-8.439647e-11, -2.291796e-7], rtol=1e-5)
     # --8<-- [end:tail]
+
+    # --8<-- [start:silu_tail]
+    np.testing.assert_allclose(F.silu([-20]), [-4.122307e-8], rtol=1e-5)
+    # --8<-- [end:silu_tail]
 
 
 def replayed():
@@ -127,7 +182,15 @@ def replayed():
 
 
 if __name__ == "__main__":
-    examples = [gelu_forms, layers, view, small_values]
+    examples = [
+        gelu_forms,
+        silu,
+        leaky_relu,
+        layers,
+        view,
+        other_views,
+        small_values,
+    ]
     if ember.gpu_count():
         examples.append(replayed)
     for example in examples:

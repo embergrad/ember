@@ -1,4 +1,5 @@
-# GELU on a transposed slice, then in a captured GPU step. Checks each result.
+# Activations with their options, on a transposed slice and in a captured GPU
+# step. Checks each result.
 from std.testing import assert_true
 
 from ember import Device, Tensor, gpu_count
@@ -30,6 +31,25 @@ def layers() raises:
     var out = model.forward(Tensor[F32]([4, 6], fill=1))
     assert_true(out.size == 4 and len(model.parameters()) == 4)
     print(model)
+
+
+def leaky_relu() raises:
+    var data = Tensor[F32]([3])
+    data.store(0, -2)
+    data.store(2, 3)
+    # --8<-- [start:leaky_relu]
+    var tape = Tape[F32]()
+    var x = tape.leaf(data^)  # -2, 0, 3
+    var y = F.leaky_relu(tape, x, negative_slope=0.1)
+    tape.retain(y)
+    tape.backward(ag.sum(tape, y))
+    # --8<-- [end:leaky_relu]
+    close(tape[y].load(0), -0.2)
+    close(tape[y].load(2), 3)
+    close(tape.grad(x).load(0), 0.1)
+    close(tape.grad(x).load(1), 0.1)
+    close(tape.grad(x).load(2), 1)
+    print("LeakyReLU", tape[y].load(0), tape.grad(x).load(1))
 
 
 def view() raises:
@@ -104,6 +124,7 @@ def replayed() raises:
 
 def main() raises:
     layers()
+    leaky_relu()
     view()
     if gpu_count() == 0:
         print("no GPU: skipped replayed")

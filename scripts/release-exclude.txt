@@ -78,3 +78,33 @@ baaa08c1268b831f3ac0d51a692a5c1337b818b4  # Add ten learning-rate schedulers in 
 bdc9d2e1b8e0ed6494e93f65efee8dccb986f127  # Report both MNIST timing sessions and pool all ten pairs in the README
 93f113d601d10a2278265ec8658d4aea0975abb0  # Distinguish the grouped-transfer experiment from the README comparison
 137a7d8757d9c917941a1c771be1c8ff513130d5  # Mark the 0.5.4 scheduler milestone complete
+367578e281640be0df3152a1207ebd7b445f53e4  # Plan directional gradient checks, training-step counts and shared GPU memory accounting
+3fa297a8aeea9d250807fbfe401080d2661304a5  # Suggest numerical, layer and memory improvements and a 0.11 diagnostics version
+
+# 0.5.5: native parts, tests, fixups, guide sections and the parity and trace harness
+a44faacccd382d73531a03e1b39e242ea6babf68  # Support weighted and smoothed classification losses with device reductions and row seeds
+c986c5703de7dc792d67a585b2d1771fb76aa164  # Validate new loss tape types and check saved aliases and legacy invalid gradients
+eaee96c6e1853b03994838158bcf38971fc3a703  # Exercise loss stride rejection with a permuted view instead of a packed transpose
+0902b28ae20bc0d2da04099825d58848842fe616  # Restore operation names in shared loss validation errors
+996497ee9140e7eb5fe8912ee73eec2763ab57d9  # Document int64 labels for Python cross_entropy and check named errors
+3d7e09fa2422468a416a930b6d5aa40cd910a4d5  # Leave roadmap and README wording commits out of the 0.5.5 release notes
+83be15635ee37bf0975f72d6c00ea8be1f70dcf4  # Select log-probabilities and scatter weighted NLL gradients on the tape
+b270ed11fb10e2c5c8307d4bcb0b5d44c3ea0314  # Check NLL against cross-entropy and exercise stored weights and replay in Python
+811891eb1ea774e552000523fba73ed02c1db45f  # Compute binary cross-entropy and both gradients directly from logits
+cd2880e446726af1f0fc0500a4c80530078093c4  # Use a floating sign for the mirrored BCE gradient reference
+841d608bf38d49f232d3c1b30ae336fd65d6a808  # Check binary cross-entropy reductions and both gradients against PyTorch on eager and replayed steps
+40062aa6655cd5823703d7b90aa58094f7ebf32f  # Differentiate L1, Huber and KL divergence on both tape operands
+5677acb396c3c38b5afcb1e0ccfaaa0bf1073cd5  # Check loss boundaries, parameter updates and changing inputs during replay
+97b4014c4846ed1566fbd864ed14a031a2b411a5  # Probe torch cross-entropy reductions and gradient masks on valid and ignored rows
+3b220d2d891f17d40f40b80fd126e380c9fe2f1b  # Cover NLL, logit BCE, L1, Huber and both KL targets with live torch gradients
+ecdcf392eb584075062056bbb333ccc9db18ecf1  # Check finite cross-entropy values and every seeded derivative in Float64
+88bf5bd5230cd27787cd61bb8687debbacf74945  # Isolate default CE and capture exact results and Nsight windows from a frozen wheel
+f2176b1645e10d9ae4ff61633e443677b80f2fb2  # Check each loss on tapes and repeated CUDA replays against eager torch
+f82405119696892c690d3f577bafb45a08ca8d4c  # Gate steady CUDA activity by API correlation and calibrate paired kernel times
+98f9917fe957ad6105b1e3b23a99a1328a54b75b  # Allow context checks during the external stream fence and document the gate
+61e616eb3414519f14c6c5ba14f4daa9fd83397d  # Materialize the loss cases for pytest parametrization
+7ee2c3f4e4387c07a5157039ccff6de70e4a704e  # Build the restored NLL weights with Tensor.zeros in the state test
+ea4a99983d742fa8795fe7640a917894e0e13b5a  # Show negative log-likelihood from a safe log-softmax composition
+879f0a9f93e645152295dd0321d11c7ebf804248  # Show binary cross-entropy on extreme logits and fractional targets
+67c9f50290f981bf9f22d7971bbec936aa5faa28  # Show L1, Huber and KL divergence with their reductions
+75b984f87700100abb6f0a15531bb7d3a86305ef  # Warn about infinite loss gradients and operands changed before backward

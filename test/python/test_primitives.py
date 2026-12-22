@@ -186,6 +186,8 @@ def test_cross_entropy_rejects_options():
             cross_entropy(x, np.array([0, 2**64 - 1], dtype), ignore_index=-1)
     with pytest.raises(ValueError, match="int64"):
         cross_entropy(x, [0, 1], ignore_index=2**63)
+    with pytest.raises(TypeError, match="need logits on a tape"):
+        cross_entropy(x, ember.Tensor([0, 1]))
     with pytest.raises(TypeError, match="array"):
         cross_entropy(x, [0, 1], weight=ember.Tensor([1.0, 1.0, 1.0]))
     with pytest.raises(TypeError, match="Tensor"):

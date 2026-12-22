@@ -1336,7 +1336,8 @@ def _class_loss(name, input, target, options):
     taped = isinstance(input, Value)
     if isinstance(target, Tensor):
         if not taped:
-            raise TypeError(f"{name}: labels in a Tensor need scores on a tape")
+            scores = "logits" if name == "cross_entropy" else "log-probabilities"
+            raise TypeError(f"{name}: labels in a Tensor need {scores} on a tape")
         input._tape._check(input)
         t = input._tape
         op = getattr(t._tape, f"{name}_tensor")
@@ -2014,10 +2015,14 @@ class NLLLoss(Module):
         ignore_index: int | None = None,
         reduction: str = "mean",
     ) -> None:
+        if reduction not in ("none", "sum", "mean"):
+            raise ValueError(f"NLLLoss: invalid loss reduction: {reduction}")
         self.weight = None
         if weight is not None:
             if not isinstance(weight, Tensor) or weight.dtype != "float32":
                 raise TypeError("NLLLoss needs weight as a float32 Tensor")
+            if len(weight.shape) != 1 or not weight.shape[0]:
+                raise ValueError("NLLLoss: expected nonempty class weights [classes]")
             del self.weight
             # A second wrapper, so moving the module leaves the caller's tensor.
             self.register_buffer("weight", Tensor(weight._t))

@@ -140,6 +140,12 @@ def test_nll_validation():
             nn.NLLLoss(weight=bad)
         with pytest.raises(TypeError):
             F.nll_loss(x, [0, 1], weight=bad)
+    for reduction in ("avg", "batchmean", None):
+        with pytest.raises(ValueError, match="reduction"):
+            nn.NLLLoss(reduction=reduction)
+    for shape in ((1, 3), (), (0,)):
+        with pytest.raises(ValueError, match="class weights"):
+            nn.NLLLoss(weight=ember.Tensor.zeros(shape))
     with pytest.raises(TypeError):
         F.nll_loss(scores, [0, 1], weight=ember.ones(3))
     with pytest.raises(TypeError):

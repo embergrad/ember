@@ -395,21 +395,30 @@ def _validation(device: Device, mut results: TensorTestResults) raises:
     for s in [nan[DType.float64](), inf[DType.float64](), -0.1, 1.000000001]:
         with assert_raises():
             _ = F.cross_entropy(tape, x, [0, 1], label_smoothing=s)
-    with assert_raises():
+    with assert_raises(contains="cross_entropy: label -100 out of range"):
         _ = F.cross_entropy(tape, x, [0, -100])
-    with assert_raises():
+    with assert_raises(contains="cross_entropy: invalid loss reduction"):
         _ = F.cross_entropy(tape, x, [0, 1], reduction="batchmean")
-    with assert_raises():
+    with assert_raises(contains="probe: invalid loss reduction"):
+        _ = _elementwise_loss[_f, _dx, _dt](tape, "probe", x, x, "batchmean")
+    with assert_raises(
+        contains="cross_entropy: expected contiguous class weights"
+    ):
         _ = F.cross_entropy(
             tape, x, [0, 1], weight=Tensor[F32].zeros([1, 3], device)
         )
     var strided = tape.input(Tensor[F32].zeros([3, 2], device).permute([1, 0]))
     assert_true(not tape[strided].is_contiguous())
-    with assert_raises():
+    with assert_raises(contains="cross_entropy: expected non-empty contiguous"):
         _ = F.cross_entropy(tape, strided, [0, 1], reduction="none")
     var wide = _data[I64]([4294967296, 0]).to(device)
+    var short = tape.input(Tensor[F32].zeros([2], device))
+    with assert_raises(contains="probe: elementwise shapes differ"):
+        _ = _elementwise_loss[_f, _dx, _dt](tape, "probe", x, short, "mean")
     if device.is_cpu():
-        with assert_raises():
+        with assert_raises(
+            contains="cross_entropy: label 4294967296 out of range"
+        ):
             _ = F.cross_entropy(tape, x, wide, ignore_index=-1)
     else:
         with assert_raises():

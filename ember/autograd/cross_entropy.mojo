@@ -35,7 +35,7 @@ def _default_mean[
         and smoothing == 0
     )
     if not fast:
-        _check_loss_dtype[d]()
+        _check_loss_dtype[d]("cross_entropy")
     return fast
 
 
@@ -75,9 +75,10 @@ def cross_entropy[
         tape, weight, ignore_index, reduction, label_smoothing
     )
     ref x = tape[logits]
-    _check_classification(x, len(labels), weight, reduction)
+    var name = String("cross_entropy")
+    _check_classification(name, x, len(labels), weight, reduction)
     for y in labels:
-        _check_label(y, x.layout.shape[1], ignore_index)
+        _check_label(name, y, x.layout.shape[1], ignore_index)
     if x.device().is_gpu() and is_recording():
         raise Error("cross_entropy: capture needs labels on the scores device")
     if fast:
@@ -98,9 +99,7 @@ def cross_entropy[
         reduction,
         Float32(label_smoothing),
     )
-    return _record_classification(
-        tape, "cross_entropy", logits, result[0], result[1]
-    )
+    return _record_classification(tape, name, logits, result[0], result[1])
 
 
 def cross_entropy[
@@ -120,6 +119,8 @@ def cross_entropy[
     Smoothing weights every class, but the mean divides by the sum of
     target weights (the valid row count without weights). Ignored rows
     contribute zero even when all rows are ignored and the mean is NaN.
+    Outside the default mean path, zero local derivatives stay zero even
+    when the upstream gradient is infinite or NaN.
     GPU labels outside the class range give infinite loss without a host
     wait. Validate labels before upload. During capture the graph reads
     the labels and weights again on every replay.
@@ -147,7 +148,8 @@ def cross_entropy[
         tape, weight, ignore_index, reduction, label_smoothing
     )
     ref x = tape[logits]
-    _check_class_tensor(x, labels, weight, ignore_index, reduction)
+    var name = String("cross_entropy")
+    _check_class_tensor(name, x, labels, weight, ignore_index, reduction)
     if fast:
         if x.device().is_cpu():
             var list = List[Int](capacity=labels.size)
@@ -166,9 +168,7 @@ def cross_entropy[
     var result = _cross_entropy_options(
         x, labels, weight, ignore_index, reduction, Float32(label_smoothing)
     )
-    return _record_classification(
-        tape, "cross_entropy", logits, result[0], result[1]
-    )
+    return _record_classification(tape, name, logits, result[0], result[1])
 
 
 def _label32[w: Int](x: SIMD[DType.int64, w]) -> SIMD[DType.int64, w]:

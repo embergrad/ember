@@ -73,11 +73,14 @@ def _elementwise_loss[
     Their third argument is a runtime scalar, e.g. Huber's delta. Reduce
     before narrowing and apply the seed before rounding each gradient.
     """
-    _check_loss_dtype[d]()
-    _check_reduction(reduction, allow_batchmean)
+    _check_loss_dtype[d](name)
+    _check_reduction(name, reduction, allow_batchmean)
     ref x = tape[input]
     ref t = tape[target]
-    x._check_binary(t)
+    try:
+        x._check_binary(t)
+    except err:
+        raise Error(name, ": ", err)
     if x.size == 0 or tape._backward_done:
         raise Error(name, ": expected nonempty inputs on an active tape")
     var divisor = 1

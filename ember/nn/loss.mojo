@@ -165,31 +165,36 @@ def _loss_cast[
         return x.cast[dst]()
 
 
-def _check_loss_dtype[d: DType]() raises:
+def _check_loss_dtype[d: DType](name: String) raises:
     comptime if d != DType.float32 and d != DType.bfloat16:
-        raise Error("expected a float32 or bfloat16 loss tape")
+        raise Error(name, ": expected a float32 or bfloat16 loss tape")
 
 
-def _check_reduction(reduction: String, batchmean: Bool = False) raises:
+def _check_reduction(
+    name: String, reduction: String, batchmean: Bool = False
+) raises:
     if reduction == "none" or reduction == "sum" or reduction == "mean":
         return
     if not batchmean or reduction != "batchmean":
-        raise Error("invalid loss reduction: ", reduction)
+        raise Error(name, ": invalid loss reduction: ", reduction)
 
 
 def _check_classification[
     d: DType
 ](
+    name: String,
     x: Tensor[d],
     count: Int,
     weight: Optional[Tensor[DType.float32]],
     reduction: String,
 ) raises:
-    _check_reduction(reduction)
+    _check_reduction(name, reduction)
     if x.rank() != 2 or not x.is_contiguous() or not x.size:
-        raise Error("expected non-empty contiguous scores [batch, classes]")
+        raise Error(
+            name, ": expected non-empty contiguous scores [batch, classes]"
+        )
     if count != x.layout.shape[0]:
-        raise Error("expected one label per row")
+        raise Error(name, ": expected one label per row")
     if weight and (
         weight[].rank() != 1
         or not weight[].is_contiguous()
@@ -197,20 +202,24 @@ def _check_classification[
         or weight[].device() != x.device()
     ):
         raise Error(
-            "expected contiguous class weights [classes] on the scores device"
+            name,
+            ": expected contiguous class weights [classes] on the scores device",
         )
 
 
-def _check_label(y: Int, classes: Int, ignore_index: Optional[Int]) raises:
+def _check_label(
+    name: String, y: Int, classes: Int, ignore_index: Optional[Int]
+) raises:
     if ignore_index and y == ignore_index[]:
         return
     if y < 0 or y >= classes:
-        raise Error(String(t"label {y} out of range"))
+        raise Error(name, ": label ", y, " out of range")
 
 
 def _check_class_tensor[
     d: DType, index: DType
 ](
+    name: String,
     x: Tensor[d],
     labels: Tensor[index],
     weight: Optional[Tensor[DType.float32]],
@@ -218,16 +227,20 @@ def _check_class_tensor[
     reduction: String,
 ) raises:
     comptime assert index == DType.int32 or index == DType.int64
-    _check_classification(x, labels.size, weight, reduction)
+    _check_classification(name, x, labels.size, weight, reduction)
     if (
         labels.rank() != 1
         or not labels.is_contiguous()
         or labels.device() != x.device()
     ):
-        raise Error("expected contiguous labels [batch] on the scores device")
+        raise Error(
+            name, ": expected contiguous labels [batch] on the scores device"
+        )
     if x.device().is_cpu():
         for i in range(labels.size):
-            _check_label(Int(labels.load(i)), x.layout.shape[1], ignore_index)
+            _check_label(
+                name, Int(labels.load(i)), x.layout.shape[1], ignore_index
+            )
 
 
 def _class_rows[

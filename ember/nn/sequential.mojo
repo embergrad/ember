@@ -4,7 +4,16 @@ from std.utils import Variant
 
 from ember.autograd.tape import Tape, Value
 from ember.nn.conv import Conv2d
-from ember.nn.layers import Flatten, GELU, MaxPool2d, ReLU, Sigmoid, Tanh
+from ember.nn.layers import (
+    Flatten,
+    GELU,
+    LeakyReLU,
+    MaxPool2d,
+    ReLU,
+    Sigmoid,
+    SiLU,
+    Tanh,
+)
 from ember.nn.linear import Linear
 from ember.nn.module import Module, _Transfer
 from ember.nn.param import ParamRef
@@ -20,6 +29,8 @@ comptime Layer[dtype: DType] = Variant[
     MaxPool2d[dtype],
     Flatten[dtype],
     GELU[dtype],
+    LeakyReLU[dtype],
+    SiLU[dtype],
 ]
 """One layer of a `Sequential`: any of the layers of `ember.nn`.
 
@@ -80,6 +91,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 layer[Flatten[Self.dtype]].train(mode)
             elif layer.isa[GELU[Self.dtype]]():
                 layer[GELU[Self.dtype]].train(mode)
+            elif layer.isa[LeakyReLU[Self.dtype]]():
+                layer[LeakyReLU[Self.dtype]].train(mode)
+            elif layer.isa[SiLU[Self.dtype]]():
+                layer[SiLU[Self.dtype]].train(mode)
 
     def eval(mut self):
         """Switch to evaluation mode."""
@@ -147,6 +162,18 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 var copied = GELU[dst](approximate=src.approximate)
                 copied.training = src.training
                 result.append(copied^)
+            elif layer.isa[LeakyReLU[Self.dtype]]():
+                ref src = layer[LeakyReLU[Self.dtype]]
+                var copied = LeakyReLU[dst](negative_slope=src.negative_slope)
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[SiLU[Self.dtype]]():
+                ref src = layer[SiLU[Self.dtype]]
+                var copied = SiLU[dst]()
+                copied.training = src.training
+                result.append(copied^)
+            else:
+                raise Error("Sequential: cannot copy layer ", i)
         return result^
 
     def named_parameters(self) -> List[Tuple[String, ParamRef[Self.dtype]]]:
@@ -224,8 +251,14 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 h = layer[MaxPool2d[Self.dtype]](tape, h)
             elif layer.isa[Flatten[Self.dtype]]():
                 h = layer[Flatten[Self.dtype]](tape, h)
-            else:
+            elif layer.isa[GELU[Self.dtype]]():
                 h = layer[GELU[Self.dtype]](tape, h)
+            elif layer.isa[LeakyReLU[Self.dtype]]():
+                h = layer[LeakyReLU[Self.dtype]](tape, h)
+            elif layer.isa[SiLU[Self.dtype]]():
+                h = layer[SiLU[Self.dtype]](tape, h)
+            else:
+                raise Error("Sequential: cannot call layer ", i)
         return h
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -257,8 +290,14 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 h = layer[MaxPool2d[Self.dtype]].forward(h)
             elif layer.isa[Flatten[Self.dtype]]():
                 h = layer[Flatten[Self.dtype]].forward(h)
-            else:
+            elif layer.isa[GELU[Self.dtype]]():
                 h = layer[GELU[Self.dtype]].forward(h)
+            elif layer.isa[LeakyReLU[Self.dtype]]():
+                h = layer[LeakyReLU[Self.dtype]].forward(h)
+            elif layer.isa[SiLU[Self.dtype]]():
+                h = layer[SiLU[Self.dtype]].forward(h)
+            else:
+                raise Error("Sequential: cannot call layer ", i)
         return h^
 
     def parameters(self) -> List[ParamRef[Self.dtype]]:
@@ -296,6 +335,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 writer.write(layer[MaxPool2d[Self.dtype]])
             elif layer.isa[Flatten[Self.dtype]]():
                 writer.write(layer[Flatten[Self.dtype]])
-            else:
+            elif layer.isa[GELU[Self.dtype]]():
                 writer.write(layer[GELU[Self.dtype]])
+            elif layer.isa[LeakyReLU[Self.dtype]]():
+                writer.write(layer[LeakyReLU[Self.dtype]])
+            elif layer.isa[SiLU[Self.dtype]]():
+                writer.write(layer[SiLU[Self.dtype]])
         writer.write("\n)")

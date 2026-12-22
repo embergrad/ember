@@ -9,6 +9,7 @@ from ..._api import (
     huber_loss,
     kl_div,
     l1_loss,
+    leaky_relu,
     linear,
     max_pool2d,
     mse_loss,
@@ -16,6 +17,7 @@ from ..._api import (
     relu,
     relu_,
     sigmoid,
+    silu,
     tanh,
 )
 
@@ -28,6 +30,7 @@ __all__ = [
     "huber_loss",
     "kl_div",
     "l1_loss",
+    "leaky_relu",
     "linear",
     "max_pool2d",
     "mse_loss",
@@ -35,5 +38,6 @@ __all__ = [
     "relu",
     "relu_",
     "sigmoid",
+    "silu",
     "tanh",
 ]

@@ -13,12 +13,15 @@ from ember.nn import (
     Conv2d,
     Flatten,
     GELU,
+    Layer,
+    LeakyReLU,
     Linear,
     MaxPool2d,
     ParamRef,
     ReLU,
     Sequential,
     Sigmoid,
+    SiLU,
     Tanh,
     cross_entropy,
     seed,
@@ -612,6 +615,53 @@ def check_gelu_module(mut results: TensorTestResults) raises:
         raise Error("GELU must reject an unknown form when it is built")
 
 
+def _check_activation(
+    mut results: TensorTestResults,
+    var layer: Layer[F32],
+    x: Tensor[F32],
+    expected: Tensor[F32],
+    text: String,
+) raises:
+    from ember.tensor import Device
+
+    var model = Sequential[F32]()
+    model.append(layer^)
+    var moved = model.to(Device.cpu())
+    results.assert_close(
+        Float64(Int(text in String(moved))), 1, text + " text after a transfer"
+    )
+    results.assert_close(
+        _max_diff(moved.forward(x), expected), 0, text + " eager"
+    )
+    var tape = Tape[F32]()
+    var y = moved(tape, tape.input(x.copy()))
+    results.assert_close(_max_diff(tape[y], expected), 0, text + " taped")
+
+
+def check_activation_modules(mut results: TensorTestResults) raises:
+    """Activation layers keep their options in a transferred Sequential."""
+    print("\nTest: activation modules against the functions")
+    import ember.ops as ops
+
+    var x = Tensor[F32]([4, 6])
+    for i in range(24):
+        x.store(i, Float32(i - 11) / 4)
+    _check_activation(
+        results,
+        LeakyReLU[F32](negative_slope=0.2),
+        x,
+        ops.leaky_relu(x, negative_slope=0.2),
+        "LeakyReLU(negative_slope=0.2)",
+    )
+    _check_activation(results, SiLU[F32](), x, ops.silu(x), "SiLU()")
+    var rejected = 0
+    try:
+        _ = LeakyReLU[F32](negative_slope=1e60)
+    except:
+        rejected += 1
+    results.assert_close(Float64(rejected), 1, "options checked when built")
+
+
 def check_module_state() raises:
     from ember.nn import Buffers, ModuleState, Parameter, get_rng_state
     from ember.tensor import Device
@@ -692,6 +742,7 @@ def nn_test() raises:
     check_adam_against_torch(results)
     check_sequential(results)
     check_gelu_module(results)
+    check_activation_modules(results)
     results.print_summary()
     if results.failed > 0:
         raise Error(String(results.failed) + " nn checks failed")

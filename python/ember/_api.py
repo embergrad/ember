@@ -1228,6 +1228,24 @@ def tanh(x):
     return _ext.tanh(_f32(x))
 
 
+def _activation(name, input, *options):
+    """Run the native activation `name`, on the tape of a Value or directly."""
+    if isinstance(input, _Sym):
+        raise TypeError(f"ember.compile: {name} is not supported in a formula")
+    if isinstance(input, Value):
+        t = input._tape
+        t._check(input)
+        return Value(t, getattr(t._tape, name)(input._id, *options))
+    return getattr(_ext, name)(_f32(input), *options)
+
+
+def _finite_option(name, option, value) -> float:
+    value = float(value)
+    if not math.fabs(value) < _F32_LIMIT:
+        raise ValueError(f"{name}: {option} must be finite in float32")
+    return value
+
+
 def _gelu_mode(approximate) -> str:
     if approximate not in ("none", "tanh"):
         raise ValueError(
@@ -1246,14 +1264,31 @@ def gelu(input, *, approximate: str = "none"):
     :param approximate: ``"none"`` for the exact form, ``"tanh"`` for the tanh
         approximation.
     """
-    approximate = _gelu_mode(approximate)
-    if isinstance(input, _Sym):
-        raise TypeError("ember.compile: gelu is not supported in a formula")
-    if isinstance(input, Value):
-        t = input._tape
-        t._check(input)
-        return Value(t, t._tape.gelu(input._id, approximate))
-    return _ext.gelu(_f32(input), approximate)
+    return _activation("gelu", input, _gelu_mode(approximate))
+
+
+def leaky_relu(input, *, negative_slope: float = 0.01):
+    """`x` where it is positive and `negative_slope * x` elsewhere, as
+    `torch.nn.functional.leaky_relu`.
+
+    `ember.compile` formulas do not support it.
+
+    :param input: Tape value of any layout or array to transform elementwise.
+    :param negative_slope: Multiplier for inputs that are not positive, finite
+        in float32. A captured step keeps the value it had at capture.
+    """
+    slope = _finite_option("leaky_relu", "negative_slope", negative_slope)
+    return _activation("leaky_relu", input, slope)
+
+
+def silu(input):
+    """`x * sigmoid(x)` of a Value or an array, as `torch.nn.functional.silu`.
+
+    `ember.compile` formulas do not support it.
+
+    :param input: Tape value of any layout or array to transform elementwise.
+    """
+    return _activation("silu", input)
 
 
 def _as_value(tape: Tape, p) -> Value:
@@ -2183,6 +2218,35 @@ class GELU(Module):
 
     def __repr__(self) -> str:
         return f"GELU(approximate={self.approximate!r})"
+
+
+class LeakyReLU(Module):
+    """`nn.functional.leaky_relu` with a fixed slope, as `torch.nn.LeakyReLU`.
+
+    :param negative_slope: Multiplier for inputs that are not positive, finite
+        in float32.
+    """
+
+    def __init__(self, *, negative_slope: float = 0.01) -> None:
+        self.negative_slope = _finite_option(
+            "leaky_relu", "negative_slope", negative_slope
+        )
+
+    def forward(self, x):
+        return leaky_relu(x, negative_slope=self.negative_slope)
+
+    def __repr__(self) -> str:
+        return f"LeakyReLU(negative_slope={self.negative_slope})"
+
+
+class SiLU(Module):
+    """`x * sigmoid(x)`, as `torch.nn.SiLU`."""
+
+    def forward(self, x):
+        return silu(x)
+
+    def __repr__(self) -> str:
+        return "SiLU()"
 
 
 class MaxPool2d(Module):

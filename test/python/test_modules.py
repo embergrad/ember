@@ -5,6 +5,70 @@ import pytest
 
 import ember
 from ember import nn
+from ember.nn import functional as F
+
+ACTIVATIONS = [
+    (
+        nn.LeakyReLU,
+        F.leaky_relu,
+        {"negative_slope": 0.2},
+        "LeakyReLU(negative_slope=0.2)",
+    ),
+    (nn.SiLU, F.silu, {}, "SiLU()"),
+]
+
+
+@pytest.mark.parametrize("module,function,options,text", ACTIVATIONS)
+def test_activation_modules(module, function, options, text):
+    x = (np.arange(24, dtype=np.float32).reshape(4, 6) - 11) / 4
+
+    class Doubled(module):
+        def forward(self, x):
+            return super().forward(x + x)
+
+    layer = module(**options)
+    assert repr(layer) == text and layer.parameters() == []
+    model = nn.Sequential(layer, Doubled(**options)).eval()
+    assert not layer.training and model.to("cpu") is model
+
+    def by_hand(x):
+        y = function(x, **options)
+        return function(y + y, **options)
+
+    np.testing.assert_array_equal(model(x), by_hand(x))
+    results = []
+    for run in (model, by_hand):
+        leaf = ember.autograd.Tape().leaf(x)
+        y = run(leaf)
+        value = y.numpy()
+        y.sum().backward()
+        results.append((value, leaf.grad))
+    np.testing.assert_array_equal(results[0], results[1])
+    with pytest.raises(TypeError, match="not supported in a formula"):
+        ember.compile(lambda v: function(v, **options))(x)
+
+
+@pytest.mark.parametrize(
+    "module,function,bad",
+    [
+        (nn.LeakyReLU, F.leaky_relu, {"negative_slope": float("nan")}),
+        (nn.LeakyReLU, F.leaky_relu, {"negative_slope": -1e60}),
+    ],
+)
+def test_activation_options_are_checked(module, function, bad):
+    x = np.ones(3, np.float32)
+    leaf = ember.autograd.Tape().leaf(x)
+    for call in (
+        lambda: module(**bad),
+        lambda: function(x, **bad),
+        lambda: function(leaf, **bad),
+    ):
+        with pytest.raises(ValueError, match=next(iter(bad))):
+            call()
+    with pytest.raises(TypeError):
+        function(x, *bad.values())
+    function(leaf).sum().backward()
+    assert np.isfinite(leaf.grad).all()
 
 
 class Shared(nn.Module):

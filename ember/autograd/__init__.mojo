@@ -24,6 +24,7 @@ from .gelu import gelu
 from .huber_loss import huber_loss
 from .kl_div import kl_div
 from .l1_loss import l1_loss
+from .leaky_relu import leaky_relu
 from .linear import linear
 from .map import map
 from .mse import mse
@@ -44,6 +45,7 @@ from .reshape import (
     T,
 )
 from .sigmoid import sigmoid
+from .silu import silu
 from .sum import mean, sum, max, min, variance, stddev
 from .broadcast import expand, broadcast_to
 from .tanh import tanh

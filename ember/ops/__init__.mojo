@@ -15,6 +15,8 @@ from .activation import relu, relu_, relu_backward, sigmoid, tanh
 from .conv import conv2d, max_pool2d, max_pool2d_backward
 from .gather import gather_rows
 from .gelu import gelu
+from .leaky_relu import leaky_relu
+from .silu import silu
 from .map import map, map_
 from .precision import (
     allow_tf32,

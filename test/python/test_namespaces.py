@@ -52,9 +52,11 @@ def test_training_namespaces():
         "huber_loss",
         "kl_div",
         "l1_loss",
+        "leaky_relu",
         "mse",
         "mse_loss",
         "nll_loss",
+        "silu",
     ):
         assert not hasattr(ember, name)
     for name in ("relu", "relu_", "sigmoid", "tanh"):

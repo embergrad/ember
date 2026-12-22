@@ -88,6 +88,8 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[sigmoid]("sigmoid")
         m.def_function[tanh]("tanh")
         m.def_function[gelu]("gelu")
+        m.def_function[leaky_relu]("leaky_relu")
+        m.def_function[silu]("silu")
         m.def_function[conv2d]("conv2d")
         m.def_function[max_pool2d]("max_pool2d")
         m.def_function[seed]("seed")
@@ -317,6 +319,8 @@ def _register_tape[
         .def_method[PyTape[dtype].cross_entropy_tensor]("cross_entropy_tensor")
         .def_method[PyTape[dtype].elementwise_loss]("elementwise_loss")
         .def_method[PyTape[dtype].gelu]("gelu")
+        .def_method[PyTape[dtype].leaky_relu]("leaky_relu")
+        .def_method[PyTape[dtype].silu]("silu")
         .def_method[PyTape[dtype].nll_loss]("nll_loss")
         .def_method[PyTape[dtype].nll_loss_tensor]("nll_loss_tensor")
         .def_method[PyTape[dtype].backward]("backward")
@@ -448,6 +452,18 @@ def tanh(x: PythonObject) raises -> PythonObject:
 def gelu(x: PythonObject, approximate: PythonObject) raises -> PythonObject:
     """The GELU of a float32 C-contiguous array, as a new array."""
     return _to_numpy(ops.gelu(_array(x), approximate=String(approximate)))
+
+
+def leaky_relu(x: PythonObject, slope: PythonObject) raises -> PythonObject:
+    """The leaky ReLU of a float32 C-contiguous array, as a new array."""
+    return _to_numpy(
+        ops.leaky_relu(_array(x), negative_slope=Float64(py=slope))
+    )
+
+
+def silu(x: PythonObject) raises -> PythonObject:
+    """The SiLU of a float32 C-contiguous array, as a new array."""
+    return _to_numpy(ops.silu(_array(x)))
 
 
 def conv2d(
@@ -1964,6 +1980,24 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         return _id(
             ag.gelu(t, t._handle(Int(py=x)), approximate=String(approximate))
         )
+
+    @staticmethod
+    def leaky_relu(
+        py_self: PythonObject, x: PythonObject, slope: PythonObject
+    ) raises -> PythonObject:
+        """Leaky ReLU with the given slope for inputs that are not positive."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        return _id(
+            ag.leaky_relu(
+                t, t._handle(Int(py=x)), negative_slope=Float64(py=slope)
+            )
+        )
+
+    @staticmethod
+    def silu(py_self: PythonObject, x: PythonObject) raises -> PythonObject:
+        """The input times its sigmoid."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        return _id(ag.silu(t, t._handle(Int(py=x))))
 
     @staticmethod
     def op2(

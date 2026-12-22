@@ -7,11 +7,13 @@ without a tape.
 
 from ember.autograd import (
     gelu,
+    leaky_relu,
     max_pool2d,
     relu,
     relu_,
     reshape,
     sigmoid,
+    silu,
     tanh,
 )
 from ember.autograd.tape import Tape, Value
@@ -23,6 +25,9 @@ from ember.ops.activation import tanh as tanh_eager
 from ember.ops.conv import max_pool2d as max_pool2d_eager
 from ember.ops.gelu import _check_gelu
 from ember.ops.gelu import gelu as gelu_eager
+from ember.ops.leaky_relu import _check_leaky_relu
+from ember.ops.leaky_relu import leaky_relu as leaky_relu_eager
+from ember.ops.silu import silu as silu_eager
 from ember.tensor import Tensor
 
 
@@ -349,6 +354,169 @@ struct GELU[dtype_: DType](Copyable, Module, Writable):
             writer: The destination.
         """
         writer.write("GELU(approximate='", self.approximate, "')")
+
+
+struct LeakyReLU[dtype_: DType](Copyable, Module, Writable):
+    """The leaky ReLU activation, as `torch.nn.LeakyReLU`.
+
+    Parameters:
+        dtype_: The element type.
+    """
+
+    comptime dtype = Self.dtype_
+    """The element type."""
+
+    var negative_slope: Float64
+    """The multiplier for inputs that are not positive."""
+
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def __init__(out self, *, negative_slope: Float64 = 0.01) raises:
+        """Create the layer.
+
+        Args:
+            negative_slope: The multiplier for inputs that are not positive,
+                finite in float32.
+
+        Raises:
+            An error for a slope that is not finite in float32.
+        """
+        _check_leaky_relu(negative_slope)
+        self.negative_slope = negative_slope
+        self.training = True
+
+    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+        """Apply the layer on a tape.
+
+        Args:
+            tape: The tape.
+            x: The input.
+
+        Returns:
+            The output.
+
+        Raises:
+            An error if `x` is not on the tape.
+        """
+        return leaky_relu(tape, x, negative_slope=self.negative_slope)
+
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
+        """Apply the layer without a tape.
+
+        Args:
+            input: The input.
+
+        Returns:
+            A new tensor.
+
+        Raises:
+            An error if a device operation fails.
+        """
+        return leaky_relu_eager(input, negative_slope=self.negative_slope)
+
+    def parameters(self) -> List[ParamRef[Self.dtype]]:
+        """The layer has no parameters.
+
+        Returns:
+            An empty list.
+        """
+        return List[ParamRef[Self.dtype]]()
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the layer as text, e.g. `LeakyReLU(negative_slope=0.01)`.
+
+        Args:
+            writer: The destination.
+        """
+        writer.write("LeakyReLU(negative_slope=", self.negative_slope, ")")
+
+
+struct SiLU[dtype_: DType](Copyable, Defaultable, Module, Writable):
+    """The SiLU activation x * sigmoid(x), as `torch.nn.SiLU`.
+
+    Parameters:
+        dtype_: The element type.
+    """
+
+    comptime dtype = Self.dtype_
+    """The element type."""
+
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def __init__(out self):
+        """Create the layer."""
+        self.training = True
+
+    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+        """Apply the layer on a tape.
+
+        Args:
+            tape: The tape.
+            x: The input.
+
+        Returns:
+            The output.
+
+        Raises:
+            An error if `x` is not on the tape.
+        """
+        return silu(tape, x)
+
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
+        """Apply the layer without a tape.
+
+        Args:
+            input: The input.
+
+        Returns:
+            A new tensor.
+
+        Raises:
+            An error if a device operation fails.
+        """
+        return silu_eager(input)
+
+    def parameters(self) -> List[ParamRef[Self.dtype]]:
+        """The layer has no parameters.
+
+        Returns:
+            An empty list.
+        """
+        return List[ParamRef[Self.dtype]]()
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the layer as text.
+
+        Args:
+            writer: The destination.
+        """
+        writer.write("SiLU()")
 
 
 struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):

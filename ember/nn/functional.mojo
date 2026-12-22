@@ -13,6 +13,7 @@ from ember.autograd import (
     huber_loss,
     kl_div,
     l1_loss,
+    leaky_relu,
     linear,
     max_pool2d,
     mse as mse_loss,
@@ -20,5 +21,6 @@ from ember.autograd import (
     relu,
     relu_,
     sigmoid,
+    silu,
     tanh,
 )

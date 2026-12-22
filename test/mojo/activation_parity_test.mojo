@@ -8,6 +8,7 @@ from ember import Device, Tensor, gpu_count
 from ember.autograd import Tape, Value, permute, slice, tanh, transpose
 from ember.autograd.gelu import gelu
 from ember.interop import from_numpy
+from test.utils.test_results import TensorTestResults
 
 comptime F = DType.float32
 comptime T = Tensor[F]
@@ -64,17 +65,17 @@ def _objective[f: Activation](
     return _dot(tape[y], weights)
 
 
-def _compare(actual: T, expected: T) raises:
+def _compare(mut results: TensorTestResults, actual: T, expected: T, label: String) raises:
     assert_equal(actual.shape(), expected.shape())
     for i in range(actual.size):
         var a = actual.load(i)
         var b = expected.load(i)
         assert_equal(a == 0, b == 0)
-        assert_true(abs(a - b) <= 2e-6 + 1e-5 * abs(b))
+        results.assert_close(Float64(a), Float64(b), String(label, " ", i), atol=2e-6)
 
 
 def check_activation[f: Activation](
-    name: String, device: Device, mode: String = "none"
+    mut results: TensorTestResults, name: String, device: Device, mode: String = "none"
 ) raises:
     Python.add_to_path("python")
     Python.add_to_path("test/python")
@@ -82,6 +83,7 @@ def check_activation[f: Activation](
     var backend = "cuda" if device.is_gpu() else "cpu"
     for item in oracle.LAYOUTS:
         var layout = String(py=item)
+        var label = String(name, " ", mode, " ", layout)
         var case = (
             oracle.fixture(name, layout, backend, approximate=mode)
             if name == "gelu"
@@ -104,7 +106,7 @@ def check_activation[f: Activation](
             var leaf = tape.leaf(x.to(device))
             var v = _view(tape, leaf, layout)
             var y = f(tape, v)
-            _compare(tape[y].cpu(), from_numpy[F](case[3]))
+            _compare(results, tape[y].cpu(), from_numpy[F](case[3]), label + " output")
             var seed = weights.clone()
             if swap:
                 seed.store(0, weights.load(1))
@@ -116,12 +118,16 @@ def check_activation[f: Activation](
                 wrong = projection
                 assert_true(abs(wrong - numerical) > 0.001)
             else:
-                _compare(dx, from_numpy[F](case[4]))
+                _compare(results, dx, from_numpy[F](case[4]), label + " base gradient")
                 if not device.is_gpu():
-                    assert_true(abs(projection - numerical) <= 0.001)
+                    results.assert_close(projection, numerical, label + " direction", rtol=0, atol=0.001)
                     if name == "leaky_relu":
                         assert_equal(projection - wrong, Float64(10))
     print(name, mode, "six taped layouts and original gradients", device)
+
+
+def _control(mut tape: Tape[F], x: Value) raises -> Value:
+    return tanh(tape, x)
 
 
 def _exact(mut tape: Tape[F], x: Value) raises -> Value:
@@ -133,10 +139,13 @@ def _approx(mut tape: Tape[F], x: Value) raises -> Value:
 
 
 def activation_parity_test() raises:
+    var results = TensorTestResults()
     for index in range(2 if gpu_count() else 1):
         var device = Device.cpu() if index == 0 else Device.gpu()
-        check_activation[tanh[F]]("tanh", device)
-        check_activation[_exact]("gelu", device)
-        check_activation[_approx]("gelu", device, "tanh")
+        check_activation[_control](results, "tanh", device)
+        check_activation[_exact](results, "gelu", device)
+        check_activation[_approx](results, "gelu", device, "tanh")
     if not gpu_count():
         print("Skipped activation parity GPU cases (no GPU)")
+    results.print_summary()
+    assert_equal(results.failed, 0)

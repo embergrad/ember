@@ -324,6 +324,13 @@ Compare the tanh approximation of GELU with PyTorch on transposed and
 sliced inputs. Check gradients on the original tensor, including zeros
 outside the slice.
 
+Add a directional gradient check for the new activations. Perturb the whole
+input in a fixed direction and compare the change in a weighted sum of the
+outputs with the gradient along that direction. Swap two output weights to
+prove that the check catches a wrong gradient. One direction can miss
+errors, so keep the exact checks for zeros outside the slice and the tests
+near branch boundaries.
+
 ### 0.5.7 — Training integration
 
 Save and restore scheduler state alongside model and optimizer state.
@@ -341,6 +348,13 @@ Add an optional grouped-transfer mode. Prepare and upload several mini-batches
 together, replay the graph once per mini-batch without changing any optimizer
 update, then read the losses back together. Keep per-step loss reporting as
 the default because grouping delays feedback and requires extra buffers.
+
+Count replays, optimizer updates, grouped loss reads and recaptures in the
+training-step tests. For example, five mini-batches in groups of two need
+five replays, five updates, three loss reads and no recapture after
+preparation. Compare every loss and the final optimizer state with per-step
+reporting, which stays the default. Confirm the actual transfers in a
+separate trace.
 
 Use the same grouping for Ember and PyTorch in benchmarks. A separate script
 ran both frameworks in one process to measure the effect of grouping within
@@ -395,6 +409,10 @@ versioned results after verification.
 - A batch iterator over arrays: shuffled, with or without the last partial batch, copied
   to the GPU.
 - The number of CPU threads as a setting, and the GPU memory in use as a number.
+- Memory accounting that counts each shared GPU allocation once, across views and
+  graphs, until its last owner releases it. Report memory owned by graphs separately
+  from other live allocations. Neither number is the memory that the driver reserves.
+  Do not change the allocator or wait for the GPU to count.
 - A benchmark suite that fails when a kernel gets slower, and the matrix products that
   are still more than 5 % behind cuBLAS.
 

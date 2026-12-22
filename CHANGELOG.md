@@ -2,6 +2,17 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.5.5](https://github.com/nico-byte/ember/releases/tag/v0.5.5) - 2026-12-22
+
+- Reject an invalid reduction or weight shape when nn.NLLLoss is created ([b409e0e](https://github.com/nico-byte/ember/commit/b409e0ec66c766fa5acb234a368008e0ccca3b03))
+- Guide PyTorch users to the 0.5.5 losses and list the milestone's checks ([6061837](https://github.com/nico-byte/ember/commit/6061837cb69f296cda566b6cb3b9d883541b2767))
+- Expose L1, Huber and KL divergence losses in Python and the Mojo namespaces ([d0900c8](https://github.com/nico-byte/ember/commit/d0900c845abca1e6241d5ed19ddb0ab3f3f5eb9a))
+- Expose binary cross-entropy with logits in Python and the Mojo namespaces ([1ead9d6](https://github.com/nico-byte/ember/commit/1ead9d6a9307904ff4393956ac1e3126f954e14b))
+- Expose nll_loss and NLLLoss in Python and the Mojo namespaces ([6c3c01c](https://github.com/nico-byte/ember/commit/6c3c01c94cf60eb61855dfd67fb8a31170b56722))
+- Show padding, class weights, seeded rows and capture for cross-entropy ([597850e](https://github.com/nico-byte/ember/commit/597850e01acde598d023831a4e4bf688d0f80661))
+- Accept class weights, ignored labels, smoothing and reductions in Python cross_entropy ([1794de6](https://github.com/nico-byte/ember/commit/1794de667e594b97b41e31771a5864570cbeaee3))
+- Make the README training comparison reproducible from a checkout ([fd42ab8](https://github.com/nico-byte/ember/commit/fd42ab8b7a440a8623a1f282b1d9640dce20cf84))
+
 ## [0.5.4](https://github.com/nico-byte/ember/releases/tag/v0.5.4) - 2026-12-22
 
 - Rework the README around Ember's goals, with 30-epoch GPU training and matrix benchmarks against PyTorch ([6557cf9](https://github.com/nico-byte/ember/commit/6557cf97139562c1255146e7b0a096efd11bc087))

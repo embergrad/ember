@@ -403,7 +403,8 @@ def _validation(device: Device, mut results: TensorTestResults) raises:
         _ = F.cross_entropy(
             tape, x, [0, 1], weight=Tensor[F32].zeros([1, 3], device)
         )
-    var strided = tape.input(Tensor[F32].zeros([3, 2], device).T())
+    var strided = tape.input(Tensor[F32].zeros([3, 2], device).permute([1, 0]))
+    assert_true(not tape[strided].is_contiguous())
     with assert_raises():
         _ = F.cross_entropy(tape, strided, [0, 1], reduction="none")
     var wide = _data[I64]([4294967296, 0]).to(device)

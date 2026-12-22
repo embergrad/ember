@@ -7,14 +7,14 @@ and [`examples/activations.mojo`](https://github.com/nico-byte/ember/blob/master
 
 Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape first.
 
-| Function | Layer | Use it |
-| --- | --- | --- |
-| `F.relu` | `nn.ReLU` | As a first choice. Negative inputs give 0 and get no gradient. |
-| `F.gelu` ([Mojo](../reference/autograd/gelu.md), [Python](../reference/autograd/gelu.md#python)) | [`nn.GELU`](../reference/nn/gelu.md) | In transformer blocks, or for a smooth curve that keeps a small gradient below 0. |
-| `F.silu` ([Mojo](../reference/autograd/silu.md), [Python](../reference/autograd/silu.md#python)) | [`nn.SiLU`](../reference/nn/silu.md) | In convolutional networks and gated feed-forward blocks. Its curve is close to GELU, and it has no options. |
-| `F.leaky_relu` ([Mojo](../reference/autograd/leaky_relu.md), [Python](../reference/autograd/leaky_relu.md#python)) | [`nn.LeakyReLU`](../reference/nn/leakyrelu.md) | If ReLU units stop learning. Negative inputs keep a constant slope. |
-| `F.elu` ([Mojo](../reference/autograd/elu.md), [Python](../reference/autograd/elu.md#python)) | [`nn.ELU`](../reference/nn/elu.md) | For outputs with a mean near 0. Negative outputs level off at `-alpha`. |
-| `F.softplus` ([Mojo](../reference/autograd/softplus.md), [Python](../reference/autograd/softplus.md#python)) | [`nn.Softplus`](../reference/nn/softplus.md) | For outputs that must be positive, such as a variance. |
+| Function and layer | Use it |
+| --- | --- |
+| `F.relu`<br>`nn.ReLU` | As a first choice. Negative inputs give 0 and get no gradient. |
+| `F.gelu` ([Mojo](../reference/autograd/gelu.md), [Python](../reference/autograd/gelu.md#python))<br>[`nn.GELU`](../reference/nn/gelu.md) | In transformer blocks, or for a smooth curve that keeps a small gradient below 0. |
+| `F.silu` ([Mojo](../reference/autograd/silu.md), [Python](../reference/autograd/silu.md#python))<br>[`nn.SiLU`](../reference/nn/silu.md) | In convolutional networks and gated feed-forward blocks. Its curve is close to GELU, and it has no options. |
+| `F.leaky_relu`{ style="white-space: nowrap" } ([Mojo](../reference/autograd/leaky_relu.md), [Python](../reference/autograd/leaky_relu.md#python))<br>[`nn.LeakyReLU`{ style="white-space: nowrap" }](../reference/nn/leakyrelu.md) | If ReLU units stop learning. Negative inputs keep a constant slope. |
+| `F.elu` ([Mojo](../reference/autograd/elu.md), [Python](../reference/autograd/elu.md#python))<br>[`nn.ELU`](../reference/nn/elu.md) | For outputs with a mean near 0. Negative outputs level off at `-alpha`. |
+| `F.softplus` ([Mojo](../reference/autograd/softplus.md), [Python](../reference/autograd/softplus.md#python))<br>[`nn.Softplus`](../reference/nn/softplus.md) | For outputs that must be positive, such as a variance. |
 
 All of them except ReLU need Ember 0.5.6 or later.
 

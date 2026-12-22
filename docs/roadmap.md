@@ -311,16 +311,16 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.5 — Losses
 
-- [ ] Extend cross-entropy with [label smoothing, ignored labels, class
+- [x] Extend cross-entropy with [label smoothing, ignored labels, class
   weights and an unreduced output](guide/losses.md) in Mojo and Python. Keep
   the results and the GPU work of existing calls.
-- [ ] Add `nll_loss` with the `NLLLoss` callable, binary cross-entropy with
+- [x] Add `nll_loss` with the `NLLLoss` callable, binary cross-entropy with
   logits, L1, Huber and KL divergence, each with `none`, `sum` and `mean`.
   A public `log_softmax` stays in 0.9.
-- [ ] Compare losses and gradients with PyTorch in eager execution and CUDA
+- [x] Compare losses and gradients with PyTorch in eager execution and CUDA
   graph replay. Combine smoothing and ignored labels with unequal upstream
   gradients, and check every ignored row and the all-ignored mean.
-- [ ] Test binary cross-entropy directly on extreme positive and negative
+- [x] Test binary cross-entropy directly on extreme positive and negative
   logits without clamping sigmoid probabilities.
   See [Moving to 0.5.5](project/moving-to-0.5.5.md).
 

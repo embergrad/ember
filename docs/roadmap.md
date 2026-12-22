@@ -384,6 +384,12 @@ from 6.98 s to 4.32 s for PyTorch. Losses and predictions matched bit for
 bit within each framework.
 Measure SD19 separately. We have no grouped-transfer results for it yet.
 
+**Suggestion:** test that the optimizer still updates correctly after a GPU
+capture fails partway. Start with nonzero Adam moments, record `step()`, then
+raise an error before the capture ends. Check that weights, moments and step
+counts did not change. Then capture again and compare the next update with a
+run that had no failure. This closes a test gap. It is not a known bug.
+
 ### 0.6.0 — Review and release
 
 Review the Python and Mojo APIs, update guides, examples and reference
@@ -410,11 +416,20 @@ implementation has no version yet.
 - **Suggestion, optional and after `BatchNorm2d`:** fold a trained `BatchNorm2d` into the
   weights and bias of the convolution before it, in a separate copy for inference. Never
   change the training weights.
+- **Suggestion:** check that `BatchNorm` saves the right variance for evaluation. Training
+  divides by N, but the saved running variance uses N - 1. For a channel with the values 1
+  and 3, these are 1 and 2. Compute both from one reduction, and update the saved values
+  once per training step. Test them after replay and resume. Capture alone and `eval()`
+  leave them unchanged.
 
 ### 0.8: recurrent layers
 
 - `nn.Embedding`: a lookup of rows by token id, whose gradient adds each output row into
   the row it came from. `gather_rows` is the forward pass on the CPU.
+- **Suggestion:** give `nn.Embedding` an optional `padding_idx`. A lookup of that row adds no
+  gradient, but the row stays readable, and another use of the same weight can still change
+  it. Gradients of repeated tokens add up in a fixed order, so that every run gives the
+  same result.
 - `nn.RNN`, `nn.LSTM`, `nn.GRU` and their cells. The cell h = tanh(W x + U h + b) is
   `linear`, `add` and `tanh`. A parameter that is used at every time step already gets
   its gradients added up. The layer unrolls the cell over the time steps. The slice and
@@ -435,6 +450,11 @@ implementation has no version yet.
   in a position that is not masked must stay visible.
 - `LayerNorm` as a kernel for each pass: the mean and the variance of each row.
 - `nn.MultiheadAttention`, `nn.TransformerEncoderLayer` and `nn.TransformerDecoderLayer`.
+- **Suggestion, an optional experiment that does not hold up 0.9:** rebuild the attention
+  probabilities in tiles during the backward pass instead of saving them. Save one number
+  per row. Start with causal self-attention without dropout, and compare all three input
+  gradients with the normal path. Stop if the peak memory does not fall or the model gets
+  slower.
 
 ### 0.10: hardware and what surrounds training
 
@@ -485,6 +505,13 @@ normal step.
   tensor, with the size of the copy.
 - **Kernel choice.** Report which matrix product or convolution kernel a call uses, and why it
   did not qualify for a faster one. `autotune` reports its choice for three operations only.
+- **Accidental waits.** Report the first call in a chosen part of an eager step that makes the
+  CPU wait for the GPU, and why. Copies on the GPU and streams that wait for an event do not
+  count. This check cannot see every wait in the driver or in other libraries.
+- **Wrong gradients.** Find the operation whose gradient is finite but wrong, by comparing it
+  with a numerical gradient on copied inputs. Start with `map` formulas that have a
+  handwritten derivative. Skip points where the derivative jumps. Never change the gradients
+  of the model.
 
 ### 1.0: the API is frozen
 

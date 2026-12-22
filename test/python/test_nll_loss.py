@@ -99,7 +99,7 @@ def test_nll_buffer_and_state():
     criterion.load_state_dict(state)
     np.testing.assert_array_equal(w.numpy(), [1, 2, 4])
     assert criterion(scores, [2]) == 12
-    restored = nn.NLLLoss(weight=ember.zeros(3), reduction="sum")
+    restored = nn.NLLLoss(weight=ember.Tensor.zeros((3,)), reduction="sum")
     restored.load_state_dict(criterion.state_dict(named=True), named=True)
     assert restored(scores, [2]) == 12
 

@@ -1,0 +1,124 @@
+"""Padding, class weights, seeded rows and extreme scores. Checks each result."""
+
+import numpy as np
+
+import ember
+import ember.nn.functional as F
+
+
+def padding():
+    # --8<-- [start:padding]
+    logits = np.array(
+        [[0.31, -1, 2], [-2, 3, 1], [1, 0.7, -1.2], [4, 1, -1]], dtype=np.float32
+    )
+    labels = np.array([2, -100, 0, -100])  # rows 1 and 3 are padding
+
+    loss = F.cross_entropy(logits, labels, ignore_index=-100)
+    kept = F.cross_entropy(logits[[0, 2]], labels[[0, 2]])
+    np.testing.assert_allclose(loss, kept, rtol=1e-5)
+    # --8<-- [end:padding]
+
+
+def weights():
+    # --8<-- [start:weights]
+    logits = np.zeros((4, 3), dtype=np.float32)
+    labels = np.array([2, -100, 0, -100])
+    options = dict(weight=[1, 2, 4], ignore_index=-100, label_smoothing=0.2)
+
+    rows = F.cross_entropy(logits, labels, reduction="none", **options)
+    mean = F.cross_entropy(logits, labels, **options)
+    np.testing.assert_allclose(
+        rows, np.array([55, 0, 19, 0]) / 15 * np.log(3), rtol=1e-5
+    )
+    np.testing.assert_allclose(mean, rows.sum() / (4 + 1), rtol=1e-5)
+    # --8<-- [end:weights]
+
+
+def seeded_rows():
+    # --8<-- [start:rows]
+    tape = ember.autograd.Tape()
+    x = tape.leaf(np.zeros((4, 3), dtype=np.float32))
+    rows = F.cross_entropy(
+        x,
+        [2, -100, 0, -100],
+        weight=ember.Tensor([1, 2, 4], dtype="float32"),
+        ignore_index=-100,
+        reduction="none",
+        label_smoothing=0.2,
+    )
+    seeds = tape.input([2, -3, -0.5, 7])  # one factor per row
+    (rows * seeds).sum().backward()
+
+    expected = np.array([[104, 98, -202], [0, 0, 0], [10, -6.5, -3.5], [0, 0, 0]]) / 45
+    np.testing.assert_allclose(x.grad, expected, rtol=1e-5)
+    # --8<-- [end:rows]
+
+
+def extreme_logits():
+    # --8<-- [start:extreme]
+    logits = [[1000, -1000], [20, 0]]
+    rows = F.cross_entropy(logits, [1, 0], reduction="none")
+    np.testing.assert_allclose(rows, [2000, np.log1p(np.exp(-20))], rtol=1e-5)
+    # --8<-- [end:extreme]
+
+
+def replayed():
+    images = np.random.default_rng(0).random((4, 8), dtype=np.float32)
+    batches = [[2, -100, 0, -100], [1, 2, -100, 0], [-100] * 4, [2, -100, 0, -100]]
+    ember.seed(42)
+    model = ember.nn.Linear(8, 3, device="gpu")
+    opt = ember.optim.SGD(model.parameters(), lr=0.1)
+    losses = []
+
+    # --8<-- [start:capture]
+    x = ember.Tensor(images, device="gpu")
+    labels = ember.Tensor.zeros((4,), dtype="int64", device="gpu")
+    weight = ember.Tensor([1, 2, 4], device="gpu", dtype="float32")
+    loss_out = ember.Tensor.zeros((), device="gpu")
+    tape = ember.autograd.Tape()
+
+    def step():
+        opt.zero_grad()
+        loss = F.cross_entropy(
+            model(tape.input(x)), labels, weight=weight, ignore_index=-100
+        )
+        loss.backward()
+        opt.step()
+        loss_out.copy_from(loss)
+        tape.reset()
+
+    graph = ember.capture(step)
+    for batch in batches:  # the number of padded rows can change
+        labels.copy_from(batch)
+        graph.replay()
+        losses.append(loss_out.item())
+    # --8<-- [end:capture]
+
+    # The same steps, eager on the CPU.
+    ember.seed(42)
+    model = ember.nn.Linear(8, 3)
+    opt = ember.optim.SGD(model.parameters(), lr=0.1)
+    weight = ember.Tensor([1, 2, 4], dtype="float32")
+    expected = []
+    for batch in batches:
+        opt.zero_grad()
+        loss = F.cross_entropy(
+            model(tape.input(images)), batch, weight=weight, ignore_index=-100
+        )
+        loss.backward()
+        opt.step()
+        expected.append(loss.item())
+        tape.reset()
+    np.testing.assert_allclose(losses, expected, rtol=1e-5)
+    assert np.isnan(losses[2])  # nothing to average, and no update
+
+
+if __name__ == "__main__":
+    examples = [padding, weights, seeded_rows, extreme_logits]
+    if ember.gpu_count():
+        examples.append(replayed)
+    for example in examples:
+        example()
+        print("ok", example.__name__)
+    if not ember.gpu_count():
+        print("no GPU: skipped replayed")

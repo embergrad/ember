@@ -94,6 +94,12 @@ does. Python's `ember.optim.AdamW` is a class that sets it as torch does.
     The batch is an `input`, not a `leaf`. Thus no operation calculates its gradient: the
     first layer skips the matmul for dx without a special case.
 
+## Choose a loss
+
+`F.cross_entropy` takes raw scores and one class index per row. In Ember 0.5.5 or later it
+can also ignore padding, weight the classes, smooth the labels and return one loss per row.
+See [Losses](losses.md) for examples and the differences from PyTorch.
+
 ## Parameter groups and gradient clipping
 
 Starting in 0.5.2, SGD and Adam can divide the parameter list into

@@ -89,6 +89,7 @@ nav:
           - Tensors: guide/tensors.md
           - Matrix products: guide/matmul.md
           - Training a network: guide/training.md
+          - Losses: guide/losses.md
           - Convolutional networks: guide/cnn.md
           - Save and load: guide/save-load.md
           - Visualizing the graph: guide/visualize.md

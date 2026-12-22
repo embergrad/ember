@@ -326,23 +326,23 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.6 — Activations
 
-- [ ] Implement GELU, SiLU, LeakyReLU, ELU and Softplus as `map` formulas. Test
+- [x] Implement GELU, SiLU, LeakyReLU, ELU and Softplus as `map` formulas. Test
   outputs and gradients near branch boundaries and at extreme inputs.
-- [ ] Compare the tanh approximation of GELU with PyTorch on transposed and
+- [x] Compare the tanh approximation of GELU with PyTorch on transposed and
   sliced inputs. Check gradients on the original tensor, including zeros
   outside the slice.
-- [ ] Add a directional gradient check for the new activations. Perturb the whole
+- [x] Add a directional gradient check for the new activations. Perturb the whole
   input in a fixed direction and compare the change in a weighted sum of the
   outputs with the gradient along that direction. Swap two output weights to
   prove that the check catches a wrong gradient. One direction can miss
   errors, so keep the exact checks for zeros outside the slice and the tests
   near branch boundaries.
-- [ ] **Suggestion:** give Softplus and ELU stable formulas with their own
+- [x] **Suggestion:** give Softplus and ELU stable formulas with their own
   derivatives. Compute Softplus as `max(x, 0) + log1p(exp(-abs(x)))` with a
   sigmoid derivative, so that small values survive at -20 and the slope at zero
   is 0.5. Use `expm1` for ELU and keep its input at zero or below, so that the
   unused branch cannot overflow.
-- [ ] **Suggestion:** accept sliced and transposed tensors in GELU on the tape. Tape
+- [x] **Suggestion:** accept sliced and transposed tensors in GELU on the tape. Tape
   formulas require contiguous inputs today. Pack the input only when needed, and
   send the gradient back through the view to the original tensor.
 

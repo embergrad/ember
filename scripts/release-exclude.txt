@@ -140,3 +140,8 @@ e86685654a9734ea4d0fb08f05ca4c24a61f48d7  # Explain how to reproduce the Sequent
 41b8ede3b1049ba30b68a5ce638a942cd266d6c2  # Show SiLU and LeakyReLU with their slopes, small values and slices
 7922c8fd0ec5f99c7f450cf90738f6194a11b3af  # Show ELU and Softplus with their options, limits and stable tails
 a5b1ddf3649004066b61bd52a5afc42b44109003  # Name the activation option in the error when its value is not a number
+
+# After 0.5.6: roadmap and guide wording
+6ca181351edb5c4cdcd2917ec0619f42d9e842bb  # Mark the 0.5.6 activation milestone complete
+87f89bcb0a4ca98de69b249dcd83a75d8f37964f  # Keep the activation names whole in the guide's first table
+9fc899ac736f60eb17cedb2fd3bf82397e013593  # Describe the finished Softplus, ELU and view support as shipped in 0.5.6

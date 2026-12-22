@@ -4,7 +4,9 @@ from std.math import isnan, log
 from std.testing import assert_true
 
 from ember import Device, Tensor, gpu_count
-from ember.autograd import Tape
+from ember.autograd import Tape, Value
+import ember.autograd as ag
+from ember.nn import NLLLoss
 import ember.nn.functional as F
 from ember.tensor import capture
 
@@ -70,6 +72,31 @@ def seeded_rows() raises:
     print("seeded rows", tape[rows].load(0), tape[rows].load(2))
 
 
+# --8<-- [start:log_softmax]
+def log_softmax(mut tape: Tape[F32], x: Value) raises -> Value:
+    """Log-probabilities of scores [batch, classes]."""
+    var z = ag.sub(tape, x, ag.max(tape, x, 1, keepdim=True))
+    var total = ag.sum(tape, ag.exp(tape, z), 1, keepdim=True)
+    return ag.sub(tape, z, ag.log(tape, total))
+
+
+# --8<-- [end:log_softmax]
+
+
+def nll_class() raises:
+    var weight = class_weights()
+    var tape = Tape[F32]()
+    var logits = tape.leaf(Tensor[F32](2, 3))  # zeros
+    # --8<-- [start:nllloss]
+    var criterion = NLLLoss(weight=weight.view(), ignore_index=-100)
+    var loss = criterion(tape, log_softmax(tape, logits), [2, -100])
+    # --8<-- [end:nllloss]
+    tape.backward(loss)
+    close(tape[loss].item(), log(Float64(3)))
+    close(tape.grad(logits)[0, 2], -2.0 / 3)
+    print("NLLLoss", tape[loss].item())
+
+
 def replayed() raises:
     var gpu = Device.gpu()
     var weight = class_weights().to(gpu)
@@ -111,6 +138,7 @@ def replayed() raises:
 def main() raises:
     weighted_mean()
     seeded_rows()
+    nll_class()
     if gpu_count() == 0:
         print("no GPU: skipped replayed")
         return

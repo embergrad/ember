@@ -62,6 +62,44 @@ def extreme_logits():
     # --8<-- [end:extreme]
 
 
+# --8<-- [start:log_softmax]
+def log_softmax(x):
+    """Log-probabilities of a tape value with scores [batch, classes]."""
+    z = x - x.max(1, keepdim=True)
+    return z - z.exp().sum(1, keepdim=True).log()
+
+
+# --8<-- [end:log_softmax]
+
+
+def nll():
+    # --8<-- [start:nll]
+    scores = np.array([[0.31, -1, 2], [1000, 999, -1000]], dtype=np.float32)
+    results = []
+    for loss_of in (lambda x, y: F.nll_loss(log_softmax(x), y), F.cross_entropy):
+        tape = ember.autograd.Tape()
+        x = tape.leaf(scores)
+        loss = loss_of(x, [0, 1])
+        loss.backward()
+        results.append((loss.item(), x.grad))
+    np.testing.assert_allclose(results[0][0], results[1][0], rtol=1e-5)
+    np.testing.assert_allclose(results[0][1], results[1][1], atol=1e-6)
+    # --8<-- [end:nll]
+
+
+def nll_class():
+    scores = np.array([[0.31, -1, 2], [-2, 3, 1]], dtype=np.float32)
+    tape = ember.autograd.Tape()
+    x = tape.input(scores)
+    # --8<-- [start:nllloss]
+    weight = ember.Tensor([1, 2, 4], dtype="float32")
+    criterion = ember.nn.NLLLoss(weight=weight, ignore_index=-100)
+    loss = criterion(log_softmax(x), [2, -100])
+    # --8<-- [end:nllloss]
+    expected = F.cross_entropy(scores[:1], [2])  # one row: its weight cancels
+    np.testing.assert_allclose(loss.item(), expected, rtol=1e-5)
+
+
 def replayed():
     images = np.random.default_rng(0).random((4, 8), dtype=np.float32)
     batches = [[2, -100, 0, -100], [1, 2, -100, 0], [-100] * 4, [2, -100, 0, -100]]
@@ -114,7 +152,7 @@ def replayed():
 
 
 if __name__ == "__main__":
-    examples = [padding, weights, seeded_rows, extreme_logits]
+    examples = [padding, weights, seeded_rows, extreme_logits, nll, nll_class]
     if ember.gpu_count():
         examples.append(replayed)
     for example in examples:

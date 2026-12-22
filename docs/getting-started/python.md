@@ -143,7 +143,7 @@ bias correction, as in PyTorch. See
 | `ember.autograd.Value` | A tensor on a tape. Supports broadcast `x + y` and `x * y`, [axis reductions](../guide/tensors.md#reductions), `x.expand(...)`, `x.reshape(...)`, `x.flatten()`, `x.relu()`, `x.relu_()`, `x.numpy()`, `x.item()`, `x.grad`, `x.shape`, `x.retain()`. |
 | `F.relu`, `F.sigmoid`, `F.tanh`, `F.linear`, `F.conv2d`, `F.max_pool2d` | The tape records them on a `Value`. On an array they run directly and return an array. |
 | `F.relu_` | Applies ReLU in place to a value on a tape. |
-| `F.cross_entropy(logits, labels)`, `F.mse_loss(prediction, target)` | [Losses](../guide/losses.md). On arrays they return a float, or an array for `cross_entropy` with `reduction="none"`. |
+| `F.cross_entropy(logits, labels)`, `F.nll_loss(input, target)`, `F.mse_loss(prediction, target)` | [Losses](../guide/losses.md). On arrays they return a float, or an array with `reduction="none"`. `mse_loss` always returns the mean. |
 | `nn.Linear`, `nn.Conv2d` | Layers with the initialization of the Mojo layers: Xavier-uniform and He-uniform weights, zero biases. `weight` and `bias` are `Parameter`s. |
 | `nn.ReLU`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
 | `nn.Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |

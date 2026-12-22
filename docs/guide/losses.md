@@ -10,6 +10,7 @@ Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape fir
 | Loss | Input | Target |
 | --- | --- | --- |
 | `F.cross_entropy` ([Mojo](../reference/autograd/cross_entropy.md), [Python](../reference/nn/cross_entropy.md#python)) | Raw scores `[batch, classes]` | One class index per row |
+| `F.nll_loss`, `nn.NLLLoss` | Log-probabilities `[batch, classes]` | One class index per row |
 | `F.mse_loss` | Any shape | Same shape as the input |
 
 The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns the mean.
@@ -20,7 +21,7 @@ The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns 
 | --- | --- |
 | `"mean"` (default) | One number. Class weights change the divisor, as shown below. |
 | `"sum"` | One number, with no division. |
-| `"none"` | One loss per row for `cross_entropy`. |
+| `"none"` | One loss per row for `cross_entropy` and `nll_loss`. |
 
 In Python, a loss on arrays returns a float, or a float32 array for `"none"`. A loss on a
 tape returns a `Value` on the device of its input. Reading a GPU loss with `item()` waits
@@ -108,6 +109,58 @@ it takes exponentials, so large scores do not overflow.
 The second row is almost certainly correct. Its loss is about 2.06e-9, and Ember keeps that
 small value. A float32 softmax rounds the probability to 1 and the loss to 0.
 
+## Start from log-probabilities
+
+`F.nll_loss` takes log-probabilities and does not normalize them. Ember 0.5.5 has no public
+`log_softmax`, so build one from tape operations:
+
+=== "Python"
+
+    ```python
+    --8<-- "examples/losses.py:log_softmax"
+    ```
+
+=== "Mojo"
+
+    ```mojo
+    --8<-- "examples/losses.mojo:log_softmax"
+    ```
+
+The first line subtracts the largest score, so `exp` cannot overflow. `x.exp()` without it
+overflows float32 near 89.
+
+The result then matches `cross_entropy` in value and in gradient, also for scores near 1000:
+
+```python
+--8<-- "examples/losses.py:nll"
+```
+
+**If you have raw scores, use `cross_entropy`.** The recipe rounds the loss of an almost
+certain class to 0, which `cross_entropy` keeps. Use the recipe if you need the
+log-probabilities themselves, for example for `nll_loss` or `kl_div`.
+
+`nll_loss` takes `weight`, `ignore_index` and `reduction` with the rules above. It has no
+`label_smoothing`. `nn.NLLLoss` stores these options:
+
+=== "Python"
+
+    ```python
+    --8<-- "examples/losses.py:nllloss"
+    ```
+
+=== "Mojo"
+
+    ```mojo
+    --8<-- "examples/losses.mojo:nllloss"
+    ```
+
+In Python, `NLLLoss` takes its weights as a float32 `Tensor`, also if you call it on arrays.
+The functions take an array of weights for array inputs. The weights are a buffer of the
+module, and `criterion.to("gpu")` moves them.
+
+In Mojo, `weight.view()` shares the weights with the criterion. If you overwrite them, the
+next call uses the new values.
+
 ## Capture a loss
 
 In a [captured GPU step](training.md#capturing-the-step), keep the labels and weights in
@@ -148,9 +201,10 @@ The results follow PyTorch 2.15.0, with these intentional differences:
 
 | Topic | Ember | PyTorch |
 | --- | --- | --- |
-| Ignored label | None by default | -100 by default |
+| Ignored label | None by default, also for `nll_loss` | -100 by default |
 | Options | Keyword only | Some can be positional |
 | Names | `cross_entropy(logits, labels)` | `cross_entropy(input, target)` |
+| Loss classes | `nn.NLLLoss` only | One for each loss |
 | Targets of `cross_entropy` | Class indices for `[batch, classes]` | Also class probabilities and spatial targets |
 | Label out of range on the GPU | Infinite loss | Device assertion |
 | Tiny losses of a correct class | Kept | Can round to 0 |

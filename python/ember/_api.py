@@ -1228,6 +1228,34 @@ def tanh(x):
     return _ext.tanh(_f32(x))
 
 
+def _gelu_mode(approximate) -> str:
+    if approximate not in ("none", "tanh"):
+        raise ValueError(
+            f"gelu: approximate must be 'none' or 'tanh', not {approximate!r}"
+        )
+    return approximate
+
+
+def gelu(input, *, approximate: str = "none"):
+    """The GELU of a Value or an array, as `torch.nn.functional.gelu`.
+
+    `ember.compile` formulas do not support it. Positive infinity stays
+    infinite, while the exact form in PyTorch gives NaN there on the CPU.
+
+    :param input: Tape value of any layout or array to transform elementwise.
+    :param approximate: ``"none"`` for the exact form, ``"tanh"`` for the tanh
+        approximation.
+    """
+    approximate = _gelu_mode(approximate)
+    if isinstance(input, _Sym):
+        raise TypeError("ember.compile: gelu is not supported in a formula")
+    if isinstance(input, Value):
+        t = input._tape
+        t._check(input)
+        return Value(t, t._tape.gelu(input._id, approximate))
+    return _ext.gelu(_f32(input), approximate)
+
+
 def _as_value(tape: Tape, p) -> Value:
     if isinstance(p, Value):
         tape._check(p)
@@ -2138,6 +2166,23 @@ class Tanh(Module):
 
     def __repr__(self) -> str:
         return "Tanh()"
+
+
+class GELU(Module):
+    """`nn.functional.gelu` with a fixed form, as `torch.nn.GELU`.
+
+    :param approximate: ``"none"`` for the exact form, ``"tanh"`` for the tanh
+        approximation.
+    """
+
+    def __init__(self, *, approximate: str = "none") -> None:
+        self.approximate = _gelu_mode(approximate)
+
+    def forward(self, x):
+        return gelu(x, approximate=self.approximate)
+
+    def __repr__(self) -> str:
+        return f"GELU(approximate={self.approximate!r})"
 
 
 class MaxPool2d(Module):

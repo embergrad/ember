@@ -87,6 +87,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[relu]("relu")
         m.def_function[sigmoid]("sigmoid")
         m.def_function[tanh]("tanh")
+        m.def_function[gelu]("gelu")
         m.def_function[conv2d]("conv2d")
         m.def_function[max_pool2d]("max_pool2d")
         m.def_function[seed]("seed")
@@ -315,6 +316,7 @@ def _register_tape[
         .def_method[PyTape[dtype].cross_entropy]("cross_entropy")
         .def_method[PyTape[dtype].cross_entropy_tensor]("cross_entropy_tensor")
         .def_method[PyTape[dtype].elementwise_loss]("elementwise_loss")
+        .def_method[PyTape[dtype].gelu]("gelu")
         .def_method[PyTape[dtype].nll_loss]("nll_loss")
         .def_method[PyTape[dtype].nll_loss_tensor]("nll_loss_tensor")
         .def_method[PyTape[dtype].backward]("backward")
@@ -441,6 +443,11 @@ def sigmoid(x: PythonObject) raises -> PythonObject:
 def tanh(x: PythonObject) raises -> PythonObject:
     """The tanh of a float32 C-contiguous array, as a new array."""
     return _to_numpy(tanh_eager(_array(x)))
+
+
+def gelu(x: PythonObject, approximate: PythonObject) raises -> PythonObject:
+    """The GELU of a float32 C-contiguous array, as a new array."""
+    return _to_numpy(ops.gelu(_array(x), approximate=String(approximate)))
 
 
 def conv2d(
@@ -1947,6 +1954,16 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         if name == "mean":
             return _id(ag.mean(t, v))
         raise Error("Tape.op1: unknown operation ", name)
+
+    @staticmethod
+    def gelu(
+        py_self: PythonObject, x: PythonObject, approximate: PythonObject
+    ) raises -> PythonObject:
+        """GELU, in the exact ("none") or the "tanh" form."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        return _id(
+            ag.gelu(t, t._handle(Int(py=x)), approximate=String(approximate))
+        )
 
     @staticmethod
     def op2(

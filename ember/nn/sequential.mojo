@@ -4,7 +4,7 @@ from std.utils import Variant
 
 from ember.autograd.tape import Tape, Value
 from ember.nn.conv import Conv2d
-from ember.nn.layers import Flatten, MaxPool2d, ReLU, Sigmoid, Tanh
+from ember.nn.layers import Flatten, GELU, MaxPool2d, ReLU, Sigmoid, Tanh
 from ember.nn.linear import Linear
 from ember.nn.module import Module, _Transfer
 from ember.nn.param import ParamRef
@@ -19,6 +19,7 @@ comptime Layer[dtype: DType] = Variant[
     Tanh[dtype],
     MaxPool2d[dtype],
     Flatten[dtype],
+    GELU[dtype],
 ]
 """One layer of a `Sequential`: any of the layers of `ember.nn`.
 
@@ -77,6 +78,8 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 layer[MaxPool2d[Self.dtype]].train(mode)
             elif layer.isa[Flatten[Self.dtype]]():
                 layer[Flatten[Self.dtype]].train(mode)
+            elif layer.isa[GELU[Self.dtype]]():
+                layer[GELU[Self.dtype]].train(mode)
 
     def eval(mut self):
         """Switch to evaluation mode."""
@@ -137,6 +140,11 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
             elif layer.isa[Flatten[Self.dtype]]():
                 ref src = layer[Flatten[Self.dtype]]
                 var copied = Flatten[dst]()
+                copied.training = src.training
+                result.append(copied^)
+            elif layer.isa[GELU[Self.dtype]]():
+                ref src = layer[GELU[Self.dtype]]
+                var copied = GELU[dst](approximate=src.approximate)
                 copied.training = src.training
                 result.append(copied^)
         return result^
@@ -214,8 +222,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 h = layer[Tanh[Self.dtype]](tape, h)
             elif layer.isa[MaxPool2d[Self.dtype]]():
                 h = layer[MaxPool2d[Self.dtype]](tape, h)
-            else:
+            elif layer.isa[Flatten[Self.dtype]]():
                 h = layer[Flatten[Self.dtype]](tape, h)
+            else:
+                h = layer[GELU[Self.dtype]](tape, h)
         return h
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -245,8 +255,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 h = layer[Tanh[Self.dtype]].forward(h)
             elif layer.isa[MaxPool2d[Self.dtype]]():
                 h = layer[MaxPool2d[Self.dtype]].forward(h)
-            else:
+            elif layer.isa[Flatten[Self.dtype]]():
                 h = layer[Flatten[Self.dtype]].forward(h)
+            else:
+                h = layer[GELU[Self.dtype]].forward(h)
         return h^
 
     def parameters(self) -> List[ParamRef[Self.dtype]]:
@@ -282,6 +294,8 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
                 writer.write(layer[Tanh[Self.dtype]])
             elif layer.isa[MaxPool2d[Self.dtype]]():
                 writer.write(layer[MaxPool2d[Self.dtype]])
-            else:
+            elif layer.isa[Flatten[Self.dtype]]():
                 writer.write(layer[Flatten[Self.dtype]])
+            else:
+                writer.write(layer[GELU[Self.dtype]])
         writer.write("\n)")

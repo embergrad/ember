@@ -12,6 +12,7 @@ from ember.interop import from_numpy, numpy_view
 from ember.nn import (
     Conv2d,
     Flatten,
+    GELU,
     Linear,
     MaxPool2d,
     ParamRef,
@@ -560,6 +561,57 @@ def check_sequential(mut results: TensorTestResults) raises:
     )
 
 
+def check_gelu_module(mut results: TensorTestResults) raises:
+    """GELU keeps its form through calls, sequences, transfer and text."""
+    print("\nTest: GELU module against the functions")
+    from ember.ops import gelu
+    from ember.tensor import Device
+
+    var x = Tensor[F32]([4, 6])
+    for i in range(24):
+        x.store(i, Float32(i - 11) / 4)
+    for form in [String("none"), String("tanh")]:
+        var model = Sequential[F32]()
+        model.append(Flatten[F32]())
+        model.append(GELU[F32](approximate=form))
+        model.eval()
+        var moved = model.to(Device.cpu())
+        moved.train()
+        if (
+            model.layers[1][GELU[F32]].training
+            or not moved.layers[1][GELU[F32]].training
+            or len(moved.parameters()) != 0
+            or moved.layers[1][GELU[F32]].approximate != form
+            or String("GELU(approximate='", form, "')") not in String(moved)
+        ):
+            raise Error("GELU lost its form, mode or text in a Sequential")
+        var expected = gelu(x, approximate=form)
+        results.assert_close(
+            _max_diff(moved.forward(x), expected), 0, "GELU eager " + form
+        )
+        var tape = Tape[F32]()
+        var a = tape.leaf(x.copy())
+        var y = moved(tape, a)
+        results.assert_close(
+            _max_diff(tape[y], expected), 0, "GELU taped " + form
+        )
+        tape.backward(ag.sum(tape, y))
+        var other = Tape[F32]()
+        var b = other.leaf(x.copy())
+        var z = functional.gelu(other, b, approximate=form)
+        other.backward(ag.sum(other, z))
+        results.assert_close(
+            _max_diff(tape.grad(a), other.grad(b)), 0, "GELU gradient " + form
+        )
+    var rejected = False
+    try:
+        _ = GELU[F32](approximate="Tanh")
+    except:
+        rejected = True
+    if not rejected:
+        raise Error("GELU must reject an unknown form when it is built")
+
+
 def check_module_state() raises:
     from ember.nn import Buffers, ModuleState, Parameter, get_rng_state
     from ember.tensor import Device
@@ -639,6 +691,7 @@ def nn_test() raises:
     check_cross_entropy_errors(results)
     check_adam_against_torch(results)
     check_sequential(results)
+    check_gelu_module(results)
     results.print_summary()
     if results.failed > 0:
         raise Error(String(results.failed) + " nn checks failed")

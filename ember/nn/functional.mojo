@@ -9,6 +9,7 @@ from ember.autograd import (
     binary_cross_entropy_with_logits,
     conv2d,
     cross_entropy,
+    gelu,
     huber_loss,
     kl_div,
     l1_loss,

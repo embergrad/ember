@@ -20,6 +20,7 @@ from .binary_cross_entropy_with_logits import (
 from .gradcheck import gradcheck
 from .conv import conv2d, max_pool2d
 from .cross_entropy import cross_entropy
+from .gelu import gelu
 from .huber_loss import huber_loss
 from .kl_div import kl_div
 from .l1_loss import l1_loss

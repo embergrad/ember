@@ -48,6 +48,7 @@ def test_training_namespaces():
         "max_pool2d",
         "binary_cross_entropy_with_logits",
         "cross_entropy",
+        "gelu",
         "huber_loss",
         "kl_div",
         "l1_loss",

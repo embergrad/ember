@@ -98,6 +98,11 @@ status = "bound"
 python = "tanh"
 note = "Also records on a tape when given an `ember.autograd.Value`."
 
+["ember.ops.gelu"]
+status = "bound"
+python = "nn.functional.gelu"
+note = "Also records on a tape when given an `ember.autograd.Value`."
+
 ["ember.nn.Linear"]
 status = "bound"
 python = "nn.Linear"
@@ -378,6 +383,10 @@ note = "`x.sum()` on `ember.autograd.Value`."
 status = "bound"
 python = "nn.functional.tanh"
 
+["ember.autograd.gelu"]
+status = "bound"
+python = "nn.functional.gelu"
+
 ["ember.interop.from_numpy"]
 status = "skip"
 note = "Python has NumPy arrays already; the bindings take them directly."
@@ -494,6 +503,10 @@ python = "nn.Sigmoid"
 ["ember.nn.Tanh"]
 status = "bound"
 python = "nn.Tanh"
+
+["ember.nn.GELU"]
+status = "bound"
+python = "nn.GELU"
 
 ["ember.nn.MaxPool2d"]
 status = "bound"

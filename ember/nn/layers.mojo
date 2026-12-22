@@ -5,7 +5,15 @@ They let a model be a list of layers, as in `Sequential`. Each one has the
 without a tape.
 """
 
-from ember.autograd import max_pool2d, relu, relu_, reshape, sigmoid, tanh
+from ember.autograd import (
+    gelu,
+    max_pool2d,
+    relu,
+    relu_,
+    reshape,
+    sigmoid,
+    tanh,
+)
 from ember.autograd.tape import Tape, Value
 from ember.nn.module import Module
 from ember.nn.param import ParamRef
@@ -13,6 +21,8 @@ from ember.ops.activation import relu as relu_eager
 from ember.ops.activation import sigmoid as sigmoid_eager
 from ember.ops.activation import tanh as tanh_eager
 from ember.ops.conv import max_pool2d as max_pool2d_eager
+from ember.ops.gelu import _check_gelu
+from ember.ops.gelu import gelu as gelu_eager
 from ember.tensor import Tensor
 
 
@@ -251,6 +261,94 @@ struct Tanh[dtype_: DType](Copyable, Defaultable, Module, Writable):
             writer: The destination.
         """
         writer.write("Tanh()")
+
+
+struct GELU[dtype_: DType](Copyable, Module, Writable):
+    """The GELU activation, as `torch.nn.GELU`.
+
+    Parameters:
+        dtype_: The element type.
+    """
+
+    comptime dtype = Self.dtype_
+    """The element type."""
+
+    var approximate: String
+    """`"none"` for the exact form, `"tanh"` for the tanh approximation."""
+
+    var training: Bool
+    """Whether the module is in training mode."""
+
+    def train(mut self, mode: Bool = True):
+        """Set the training flag independently of gradient recording.
+
+        Args:
+            mode: False for evaluation.
+        """
+        self.training = mode
+
+    def eval(mut self):
+        """Switch to evaluation mode."""
+        self.train(False)
+
+    def __init__(out self, *, approximate: String = "none") raises:
+        """Create the layer.
+
+        Args:
+            approximate: `"none"` for the exact form, `"tanh"` for the tanh
+                approximation.
+
+        Raises:
+            An error for another `approximate`.
+        """
+        _check_gelu(approximate)
+        self.approximate = approximate
+        self.training = True
+
+    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+        """Apply the layer on a tape.
+
+        Args:
+            tape: The tape.
+            x: The input.
+
+        Returns:
+            The output.
+
+        Raises:
+            An error if `x` is not on the tape.
+        """
+        return gelu(tape, x, approximate=self.approximate)
+
+    def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
+        """Apply the layer without a tape.
+
+        Args:
+            input: The input.
+
+        Returns:
+            A new tensor.
+
+        Raises:
+            An error if a device operation fails.
+        """
+        return gelu_eager(input, approximate=self.approximate)
+
+    def parameters(self) -> List[ParamRef[Self.dtype]]:
+        """The layer has no parameters.
+
+        Returns:
+            An empty list.
+        """
+        return List[ParamRef[Self.dtype]]()
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Write the layer as text, e.g. `GELU(approximate='none')`.
+
+        Args:
+            writer: The destination.
+        """
+        writer.write("GELU(approximate='", self.approximate, "')")
 
 
 struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):

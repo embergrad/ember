@@ -37,6 +37,7 @@ relu_,yes,yes,f32,yes,Value,no,safety
 relu_backward,yes,yes,f32,no,no,no,safety
 sigmoid,yes,yes,f32,yes,Value,no,safety
 tanh,yes,yes,f32,yes,Value,no,safety
+gelu,yes,yes,f32,yes,Value,no,python/test_gelu
 detach,yes,yes,f32,yes,Value,no,python/test_autograd
 gradcheck,yes,no,f32,yes,autograd.gradcheck,no,autograd
 reshape,yes,yes,f32,yes,Tensor+Value,no,storage

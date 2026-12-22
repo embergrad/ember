@@ -3,6 +3,7 @@
 from .._api import (
     Conv2d,
     Flatten,
+    GELU,
     Linear,
     MaxPool2d,
     Module,
@@ -18,6 +19,7 @@ from . import functional, utils
 __all__ = [
     "Conv2d",
     "Flatten",
+    "GELU",
     "Linear",
     "MaxPool2d",
     "Module",

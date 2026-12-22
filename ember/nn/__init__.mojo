@@ -3,7 +3,7 @@
 
 from .conv import Conv2d
 from .init import get_rng_state, seed, set_rng_state
-from .layers import Flatten, MaxPool2d, ReLU, Sigmoid, Tanh
+from .layers import Flatten, GELU, MaxPool2d, ReLU, Sigmoid, Tanh
 from .linear import Linear
 from .module import Buffers, Module, ModuleState
 from .sequential import Layer, Sequential

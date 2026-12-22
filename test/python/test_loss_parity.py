@@ -18,7 +18,7 @@ def cases():
 
 @pytest.mark.parametrize("device", ["cpu", "gpu", "replay"])
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
-@pytest.mark.parametrize("fn,case,options,reduction", cases())
+@pytest.mark.parametrize("fn,case,options,reduction", list(cases()))
 def test_loss_parity(fn, case, options, reduction, dtype, device):
     replay = device == "replay"
     if replay:

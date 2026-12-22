@@ -245,6 +245,11 @@ note = "Custom backward functions are written in Mojo."
 status = "skip"
 note = "`a + b` on `ember.autograd.Value`."
 
+["ember.autograd.binary_cross_entropy_with_logits"]
+status = "bound"
+python = "nn.functional.binary_cross_entropy_with_logits"
+note = "On arrays it returns a float, or an array with `reduction=\"none\"`."
+
 ["ember.autograd.cross_entropy"]
 status = "skip"
 note = "`ember.nn.functional.cross_entropy` takes values too."

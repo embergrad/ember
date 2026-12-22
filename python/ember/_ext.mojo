@@ -314,6 +314,7 @@ def _register_tape[
         .def_method[PyTape[dtype].grad_mode]("grad_mode")
         .def_method[PyTape[dtype].cross_entropy]("cross_entropy")
         .def_method[PyTape[dtype].cross_entropy_tensor]("cross_entropy_tensor")
+        .def_method[PyTape[dtype].elementwise_loss]("elementwise_loss")
         .def_method[PyTape[dtype].nll_loss]("nll_loss")
         .def_method[PyTape[dtype].nll_loss_tensor]("nll_loss_tensor")
         .def_method[PyTape[dtype].backward]("backward")
@@ -2182,6 +2183,29 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
                 label_smoothing=Float64(py=options[3]),
             )
         )
+
+    @staticmethod
+    def elementwise_loss(
+        py_self: PythonObject,
+        op: PythonObject,
+        input: PythonObject,
+        target: PythonObject,
+        options: PythonObject,
+    ) raises -> PythonObject:
+        """Record a loss on two values of one shape. The options are a tuple
+        that starts with the reduction."""
+        ref t = py_self.downcast_value_ptr[Self]()[].tape
+        var name = String(op)
+        var x = t._handle(Int(py=input))
+        var y = t._handle(Int(py=target))
+        var reduction = String(options[0])
+        if name == "binary_cross_entropy_with_logits":
+            return _id(
+                ag.binary_cross_entropy_with_logits(
+                    t, x, y, reduction=reduction
+                )
+            )
+        raise Error("Tape.elementwise_loss: unknown loss ", name)
 
     @staticmethod
     def nll_loss(

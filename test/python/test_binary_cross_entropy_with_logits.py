@@ -160,7 +160,8 @@ def test_invalid_calls_leave_tape_usable(device):
     with pytest.raises(Exception, match="shape"):
         bce(x, raw[:, :1].copy())
     with pytest.raises(Exception, match="contiguous"):
-        bce(x.T, x.T)
+        strided = x.permute(1, 0)
+        bce(strided, strided)
     with pytest.raises(Exception, match="float32"):
         bce(x, ember.Tensor.zeros(raw.shape, dtype="int32", device=device))
     with pytest.raises(TypeError):

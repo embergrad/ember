@@ -1425,6 +1425,56 @@ def nll_loss(
     return _class_loss("nll_loss", input, target, (weight, ignore_index, reduction))
 
 
+def _elementwise_loss(name, input, target, *options):
+    """Run the native loss `name` on two operands of one shape. The first
+    option is the reduction."""
+    operands = (input, target)
+    values = [v for v in operands if isinstance(v, Value)]
+    if not values:
+        if any(isinstance(v, (Tensor, Parameter)) for v in operands):
+            raise TypeError(f"{name}: a Tensor or Parameter needs a Value on a tape")
+        t = Tape()
+        ids = [t.input(_f32(v))._id for v in operands]
+        loss = t._tape.elementwise_loss(name, *ids, options)
+        return t._tape.value(loss) if options[0] == "none" else t._tape.item(loss)
+    t = values[0]._tape
+    t._check(*values)
+
+    def record(v):
+        if isinstance(v, (Value, Parameter)):
+            return _as_value(t, v)
+        if not isinstance(v, Tensor) and values[0].device != "cpu":
+            v = Tensor(_f32(v), values[0].device)
+        return t.input(v)
+
+    ids = [record(v)._id for v in operands]
+    return Value(t, t._tape.elementwise_loss(name, *ids, options))
+
+
+def binary_cross_entropy_with_logits(input, target, *, reduction: str = "mean"):
+    """The binary cross-entropy of raw scores and target probabilities, as
+    `torch.nn.functional.binary_cross_entropy_with_logits` without its weights.
+
+    It works on the scores directly, so large scores do not overflow and small
+    losses do not round to zero. The shapes must match exactly.
+
+    If one operand is a tape value, the other can be a value on that tape, a
+    `Parameter`, a float32 `Tensor` or an array. Values and parameters can get
+    gradients, also as the target. On a GPU an array is copied there at each
+    call, which a captured step cannot do.
+
+    :param input: Raw scores of any shape.
+    :param target: Probabilities from 0 to 1, of the same shape. The range is
+        not checked.
+    :param reduction: ``"mean"`` over all elements, ``"sum"`` or ``"none"``.
+    :return: Tape value if an operand is one. For arrays, a float, or a float32
+        array with ``reduction="none"``.
+    """
+    return _elementwise_loss(
+        "binary_cross_entropy_with_logits", input, target, reduction
+    )
+
+
 def mse_loss(prediction, target):
     """The mean squared error.
 

@@ -2,6 +2,7 @@
 
 from ..._api import (
     one_hot,
+    binary_cross_entropy_with_logits,
     conv2d,
     cross_entropy,
     linear,
@@ -16,6 +17,7 @@ from ..._api import (
 
 __all__ = [
     "one_hot",
+    "binary_cross_entropy_with_logits",
     "conv2d",
     "cross_entropy",
     "linear",

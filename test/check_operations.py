@@ -25,6 +25,9 @@ GRADIENTS = {
     "test_autograd.py": {
         "test_views_against_torch": "slice unsqueeze permute squeeze contiguous view clone reshape T",
     },
+    "test_binary_cross_entropy_with_logits.py": {
+        "test_binary_cross_entropy_with_logits_gradients": "binary_cross_entropy_with_logits"
+    },
     "test_compile.py": {"test_tape_forward_and_gradient": "map"},
     "test_gradient_coverage.py": {
         "test_index_select_and_layout_gradients": "transpose select narrow index_select",

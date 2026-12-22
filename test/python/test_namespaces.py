@@ -46,6 +46,7 @@ def test_training_namespaces():
         "linear",
         "conv2d",
         "max_pool2d",
+        "binary_cross_entropy_with_logits",
         "cross_entropy",
         "mse",
         "mse_loss",

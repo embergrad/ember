@@ -62,6 +62,18 @@ def extreme_logits():
     # --8<-- [end:extreme]
 
 
+def binary():
+    # --8<-- [start:binary]
+    tape = ember.autograd.Tape()
+    x = tape.leaf([1000, -1000, 0])
+    targets = tape.input([0, 1, 0.25])
+    loss = F.binary_cross_entropy_with_logits(x, targets, reduction="none")
+    np.testing.assert_allclose(loss.numpy(), [1000, 1000, np.log(2)], rtol=1e-6)
+    loss.sum().backward()
+    np.testing.assert_allclose(x.grad, [1, -1, 0.25], rtol=1e-6)
+    # --8<-- [end:binary]
+
+
 # --8<-- [start:log_softmax]
 def log_softmax(x):
     """Log-probabilities of a tape value with scores [batch, classes]."""
@@ -152,7 +164,7 @@ def replayed():
 
 
 if __name__ == "__main__":
-    examples = [padding, weights, seeded_rows, extreme_logits, nll, nll_class]
+    examples = [padding, weights, seeded_rows, extreme_logits, binary, nll, nll_class]
     if ember.gpu_count():
         examples.append(replayed)
     for example in examples:

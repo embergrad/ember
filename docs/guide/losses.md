@@ -11,6 +11,7 @@ Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape fir
 | --- | --- | --- |
 | `F.cross_entropy` ([Mojo](../reference/autograd/cross_entropy.md), [Python](../reference/nn/cross_entropy.md#python)) | Raw scores `[batch, classes]` | One class index per row |
 | `F.nll_loss`, `nn.NLLLoss` | Log-probabilities `[batch, classes]` | One class index per row |
+| `F.binary_cross_entropy_with_logits` | Raw scores of any shape | Probabilities from 0 to 1 in the same shape |
 | `F.mse_loss` | Any shape | Same shape as the input |
 
 The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns the mean.
@@ -21,7 +22,7 @@ The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns 
 | --- | --- |
 | `"mean"` (default) | One number. Class weights change the divisor, as shown below. |
 | `"sum"` | One number, with no division. |
-| `"none"` | One loss per row for `cross_entropy` and `nll_loss`. |
+| `"none"` | One loss per row for `cross_entropy` and `nll_loss`, one per element for the other losses. |
 
 In Python, a loss on arrays returns a float, or a float32 array for `"none"`. A loss on a
 tape returns a `Value` on the device of its input. Reading a GPU loss with `item()` waits
@@ -109,6 +110,21 @@ it takes exponentials, so large scores do not overflow.
 The second row is almost certainly correct. Its loss is about 2.06e-9, and Ember keeps that
 small value. A float32 softmax rounds the probability to 1 and the loss to 0.
 
+For independent yes or no answers, use `binary_cross_entropy_with_logits`. Do not apply a
+sigmoid first. Do not clamp the probabilities either: a clamp limits the loss of a very
+wrong score and removes its gradient.
+
+```python
+--8<-- "examples/losses.py:binary"
+```
+
+A score of 1000 with the target 0 costs 1000 and keeps the full gradient of 1. Targets can
+be fractions. A target on the tape also gets a gradient, which is minus the score.
+
+Ember has no `weight` or `pos_weight` for this loss. Use `reduction="none"` and multiply each
+element by its factor. For targets of 0 and 1, the factor `1 + (pos_weight - 1) * target`
+gives the result of `pos_weight`.
+
 ## Start from log-probabilities
 
 `F.nll_loss` takes log-probabilities and does not normalize them. Ember 0.5.5 has no public
@@ -185,6 +201,10 @@ stay as they were at capture:
 - `label_smoothing` and `ignore_index`.
 - Whether the loss has weights.
 
+Losses that compare elements, such as `binary_cross_entropy_with_logits`, read their input
+and target again in the backward pass. Do not overwrite these tensors between the loss and
+`backward`.
+
 Labels in a list or a NumPy array raise an error during capture, because they need a copy
 from the host.
 
@@ -206,6 +226,8 @@ The results follow PyTorch 2.15.0, with these intentional differences:
 | Names | `cross_entropy(logits, labels)` | `cross_entropy(input, target)` |
 | Loss classes | `nn.NLLLoss` only | One for each loss |
 | Targets of `cross_entropy` | Class indices for `[batch, classes]` | Also class probabilities and spatial targets |
+| `binary_cross_entropy_with_logits` | No `weight` or `pos_weight` | Both |
+| Shapes of input and target | Must be equal | Some losses broadcast |
 | Label out of range on the GPU | Infinite loss | Device assertion |
 | Tiny losses of a correct class | Kept | Can round to 0 |
 | bfloat16 | Adds rows and divides in float32, then rounds | Can round earlier |

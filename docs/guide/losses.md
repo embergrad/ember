@@ -74,8 +74,11 @@ copy.
 
 !!! warning "Weights that sum to zero"
     If the target weights sum to zero, the mean divides by zero. The loss is then NaN or
-    infinite, as in PyTorch, and NaN gradients reach the model. Use `reduction="sum"` if a
-    batch can contain only classes with weight 0.
+    infinite, as in PyTorch, and NaN or infinite gradients reach the model. If all target
+    weights are 0, the gradients are NaN. Weights can also cancel, such as `[1, -1]` with one
+    row of each class. `nll_loss` then gives infinite gradients. `cross_entropy` gives both
+    NaN and infinite gradients, or only NaN with `label_smoothing`. Use `reduction="sum"` if
+    the target weights of a batch can sum to zero.
 
 ## Backward through unreduced losses
 
@@ -100,6 +103,24 @@ factors are -3 and 7.
 
 To get the mean over the rows that count, divide the sum by their number or by their
 summed weights. `rows.mean()` also counts the ignored rows.
+
+## Keep the operands unchanged until backward
+
+Losses that compare elements, such as `binary_cross_entropy_with_logits` and `mse_loss`,
+read their input and target again in the backward pass. Do not overwrite either one between
+the loss and `backward`. On a float32 tape on the CPU, the result depends on the operand:
+
+| Operand that you overwrite | Result |
+| --- | --- |
+| `Tensor` | `backward` raises an error before it writes a gradient. |
+| float32 C-contiguous NumPy array | **The gradient is wrong, without an error.** The tape uses the array without a copy. |
+| Any other array or a list | No effect. The tape has its own copy. |
+
+To reuse a NumPy buffer, pass `array.copy()` or wait until after `backward`. A bfloat16 tape
+converts each operand to a copy, so later changes have no effect.
+
+`cross_entropy` and `nll_loss` save their gradient in the forward pass. You can overwrite
+their labels and weights before `backward`.
 
 ## Use raw scores, also when they are large
 
@@ -237,10 +258,6 @@ stay as they were at capture:
 - The shapes and the reduction.
 - `label_smoothing`, `ignore_index`, `delta` and `log_target`.
 - Whether the loss has weights.
-
-Losses that compare elements, such as `binary_cross_entropy_with_logits`, read their input
-and target again in the backward pass. Do not overwrite these tensors between the loss and
-`backward`.
 
 Labels in a list or a NumPy array raise an error during capture, because they need a copy
 from the host.

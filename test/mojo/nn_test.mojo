@@ -644,6 +644,7 @@ def check_activation_modules(mut results: TensorTestResults) raises:
     """Activation layers keep their options in a transferred Sequential."""
     print("\nTest: activation modules against the functions")
     import ember.ops as ops
+    from ember.tensor import Device
 
     var x = Tensor[F32]([4, 6])
     for i in range(24):
@@ -670,6 +671,42 @@ def check_activation_modules(mut results: TensorTestResults) raises:
         ops.softplus(x, beta=2.0, threshold=2.0),
         "Softplus(beta=2.0, threshold=2.0)",
     )
+
+    var model = Sequential[F32]()
+    model.append(LeakyReLU[F32](negative_slope=0.2))
+    model.append(SiLU[F32]())
+    model.append(ELU[F32](alpha=2.0))
+    model.append(Softplus[F32](beta=2.0, threshold=2.0))
+    model.eval()
+    var moved = model.to(Device.cpu())
+    moved.train()
+    if (
+        model.layers[0][LeakyReLU[F32]].training
+        or model.layers[1][SiLU[F32]].training
+        or model.layers[2][ELU[F32]].training
+        or model.layers[3][Softplus[F32]].training
+        or not moved.layers[0][LeakyReLU[F32]].training
+        or not moved.layers[1][SiLU[F32]].training
+        or not moved.layers[2][ELU[F32]].training
+        or not moved.layers[3][Softplus[F32]].training
+    ):
+        raise Error("an activation layer lost its mode in a Sequential")
+    var tape = Tape[F32]()
+    var a = tape.leaf(x.copy())
+    var y = moved(tape, a)
+    tape.backward(ag.sum(tape, y))
+    var other = Tape[F32]()
+    var b = other.leaf(x.copy())
+    var h = functional.leaky_relu(other, b, negative_slope=0.2)
+    h = functional.elu(other, functional.silu(other, h), alpha=2.0)
+    h = functional.softplus(other, h, beta=2.0, threshold=2.0)
+    other.backward(ag.sum(other, h))
+    results.assert_close(
+        _max_diff(tape.grad(a), other.grad(b)),
+        0,
+        "gradient through the activation layers",
+    )
+
     var rejected = 0
     try:
         _ = LeakyReLU[F32](negative_slope=1e60)

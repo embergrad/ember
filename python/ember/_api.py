@@ -1240,6 +1240,10 @@ def _activation(name, input, *options):
 
 
 def _finite_option(name, option, value) -> float:
+    if not isinstance(value, Real):
+        raise TypeError(
+            f"{name}: {option} must be a number, not {type(value).__name__}"
+        )
     value = float(value)
     if not math.fabs(value) < _F32_LIMIT:
         raise ValueError(f"{name}: {option} must be finite in float32")

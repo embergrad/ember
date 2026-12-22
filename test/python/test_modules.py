@@ -64,9 +64,15 @@ def test_activation_modules(module, function, options, text):
         (nn.Softplus, F.softplus, {"beta": 0.0}),
         (nn.Softplus, F.softplus, {"beta": 1e-60}),
         (nn.Softplus, F.softplus, {"threshold": float("nan")}),
+        (nn.LeakyReLU, F.leaky_relu, {"negative_slope": None}),
+        (nn.ELU, F.elu, {"alpha": "2"}),
+        (nn.Softplus, F.softplus, {"beta": "1"}),
+        (nn.Softplus, F.softplus, {"threshold": "20"}),
     ],
 )
 def test_activation_options_are_checked(module, function, bad):
+    ((option, value),) = bad.items()
+    error = ValueError if isinstance(value, float) else TypeError
     x = np.ones(3, np.float32)
     leaf = ember.autograd.Tape().leaf(x)
     for call in (
@@ -74,10 +80,13 @@ def test_activation_options_are_checked(module, function, bad):
         lambda: function(x, **bad),
         lambda: function(leaf, **bad),
     ):
-        with pytest.raises(ValueError, match=next(iter(bad))):
+        with pytest.raises(error, match=f"{option} must be"):
             call()
     with pytest.raises(TypeError):
         function(x, *bad.values())
+    # NumPy and integer scalars are numbers too.
+    function(x, **{option: np.float32(2)})
+    function(x, **{option: 2})
     function(leaf).sum().backward()
     assert np.isfinite(leaf.grad).all()
 

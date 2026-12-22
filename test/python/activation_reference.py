@@ -97,6 +97,23 @@ def compare_probes(actual, name, x, seed, device, bf16, **options):
         # Distinguish rounding the option or slope early from one final cast.
         np.testing.assert_array_equal(actual[0][x == -7], y[x == -7])
         np.testing.assert_array_equal(actual[1][x == -7], dx[x == -7])
+    elif name == "elu":
+        # Torch's vector CPU path propagates NaN; its scalar tail and CUDA
+        # select slope 1. Require a single NaN-propagating derivative.
+        dx[np.isnan(x)] = np.nan
+        strict |= (x == -20) | ((x < 0) & (x > -1e-7))
+    elif name == "softplus":
+        strict |= x == -20
+        if options.get("threshold") == 100:
+            # Torch overflows exp(100) in the curved branch on CPU and CUDA.
+            mask = x == 100
+            y[mask] = np.logaddexp(0.0, 100.0)
+            dx[mask] = seed[mask] / (1 + math.exp(-100))
+            np.testing.assert_array_equal(actual[0][mask], y[mask])
+            np.testing.assert_array_equal(actual[1][mask], dx[mask])
+        if options.get("beta") == 1.001:
+            np.testing.assert_array_equal(actual[0][x == 1], y[x == 1])
+            np.testing.assert_array_equal(actual[1][x == 1], dx[x == 1])
     for index, (got, want) in enumerate(zip(actual, (y, dx), strict=True)):
         assert got.shape == want.shape
         for mask in (np.isnan, np.isposinf, np.isneginf):

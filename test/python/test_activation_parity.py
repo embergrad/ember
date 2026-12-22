@@ -9,7 +9,9 @@ from ember.nn import functional as F
 torch = pytest.importorskip("torch")
 from activation_reference import LAYOUTS, PROBES, cases, compare_probes, fixture, reference
 
-ACTIVATIONS = [(name, opts) for name, opts in cases() if name in ("gelu", "silu", "leaky_relu")]
+ACTIVATIONS = list(cases())
+# Probe the Softplus threshold separately, away from the finite differences.
+SMOOTH = [(name, opts) for name, opts in ACTIVATIONS if name != "softplus" or not opts]
 
 
 def _view(x, layout):
@@ -27,7 +29,7 @@ def _view(x, layout):
     return x.slice(1, 1, 2, 3).permute(1, 0)
 
 
-@pytest.mark.parametrize("name,options", [("tanh", {}), *ACTIVATIONS])
+@pytest.mark.parametrize("name,options", [("tanh", {}), *SMOOTH])
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_activation_view(name, options, layout, device):

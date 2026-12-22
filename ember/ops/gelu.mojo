@@ -1,6 +1,7 @@
 """Gaussian error linear units, exact and tanh-approximated."""
 
 import std.math as math
+
 from ember.kernels.cpu.activation import exponential
 from ember.ops._activation import _F, _activation, _check_activation_dtype
 from ember.tensor import Tensor
@@ -52,7 +53,8 @@ def gelu[
         approximate: `none` for exact GELU or `tanh` for the cubic approximation.
 
     Returns:
-        A new tensor with the shape, device and dtype of `x`.
+        A new tensor with the shape, device and dtype of `x`. Both modes
+        preserve positive infinity, even where PyTorch CPU returns NaN.
 
     Raises:
         An error for an invalid mode or dtype, or a failed device operation.

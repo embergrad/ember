@@ -60,9 +60,11 @@ def _product[
     comptime if options == 0:
         return map[_seeded[d, df, ...]](x, seed)
     elif options == 1:
-        return map[_seeded1[df, ...]](x, seed, attrs[0])
+        return _as[d](map[_seeded1[df, ...]](_as[_F](x), seed, attrs[0]))
     else:
-        return map[_seeded2[df, ...]](x, seed, attrs[0], attrs[1])
+        return _as[d](
+            map[_seeded2[df, ...]](_as[_F](x), seed, attrs[0], attrs[1])
+        )
 
 
 def _backward[
@@ -71,12 +73,11 @@ def _backward[
     var x = tape.nodes[i].inputs[0]
     var y = tape.nodes[i].output
     ref attrs = tape.nodes[i].attrs
-    comptime work = d if options == 0 else _F
-    var data = _as[work](tape[x])
     var uniform = tape.uniform_grad(y)
-    var dx: Tensor[work]
+    var dx: Tensor[d]
     if uniform:
-        dx = _product[options, df](data, uniform[], attrs)
+        dx = _product[options, df](tape[x], uniform[], attrs)
     else:
-        dx = _product[options, df](data, _as[work](tape.grad(y)), attrs)
-    tape.accumulate(x, _as[d](dx))
+        comptime work = d if options == 0 else _F
+        dx = _product[options, df](tape[x], _as[work](tape.grad(y)), attrs)
+    tape.accumulate(x, dx^)

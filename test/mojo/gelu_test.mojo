@@ -48,7 +48,7 @@ def _base_index(layout: String, j: Int) -> Int:
 
 
 def _view[d: DType](device: Device, mode: String, layout: String) raises:
-    var shape = [4, 6]
+    var shape: List[Int] = [4, 6]
     if layout == "rectangle":
         shape = [3, 2]
     elif layout == "slice":
@@ -218,7 +218,9 @@ def _validation(device: Device) raises:
 
 def _limits[d: DType](device: Device, mode: String) raises:
     var data = Tensor[d]([35])
-    var values = [Float32(-1e20), 1e20, -1000, 1000, -20, 20, -inf[F](), inf[F](), nan[F]()]
+    var values = [
+        Float32(-1e20), 1e20, -1000, 1000, -20, 20, -inf[F](), inf[F](), nan[F]()
+    ]
     for j in range(35):
         data.store(j, Scalar[d](values[j % 9]))
     var tape = Tape[d]()
@@ -231,6 +233,7 @@ def _limits[d: DType](device: Device, mode: String) raises:
     for j in range(35):
         if j % 9 >= 6:
             assert_true(isnan(grad.load(j)))
+            # PyTorch 2.15 exact GELU gave NaN here on x86 but +inf on CUDA.
             if j % 9 == 7:
                 assert_equal(result.load(j), inf[d]())
             else:

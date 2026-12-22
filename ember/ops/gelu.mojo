@@ -53,8 +53,9 @@ def gelu[
         approximate: `none` for exact GELU or `tanh` for the cubic approximation.
 
     Returns:
-        A new tensor with the shape, device and dtype of `x`. Both modes
-        preserve positive infinity, even where PyTorch CPU returns NaN.
+        A new tensor with the shape, device and dtype of `x`. Exact GELU
+        preserves positive infinity, where PyTorch 2.15 on x86 CPU can
+        return NaN. The tanh approximation preserves it in both libraries.
 
     Raises:
         An error for an invalid mode or dtype, or a failed device operation.

@@ -74,10 +74,12 @@ def _backward[
     var y = tape.nodes[i].output
     ref attrs = tape.nodes[i].attrs
     var uniform = tape.uniform_grad(y)
+    comptime work = d if options == 0 else _F
     var dx: Tensor[d]
     if uniform:
-        dx = _product[options, df](tape[x], uniform[], attrs)
+        # Match the seed that Tape._write_out would put in a dense tensor.
+        var seed = Scalar[d](uniform[]).cast[work]()
+        dx = _product[options, df](tape[x], seed, attrs)
     else:
-        comptime work = d if options == 0 else _F
         dx = _product[options, df](tape[x], _as[work](tape.grad(y)), attrs)
     tape.accumulate(x, dx^)

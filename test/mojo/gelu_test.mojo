@@ -5,7 +5,7 @@ from std.math import inf, isnan, nan
 from std.testing import assert_equal, assert_raises, assert_true
 
 from ember import Device, Tensor, gpu_count
-from ember.autograd import Tape, add, permute, slice, sum, transpose
+from ember.autograd import Tape, add, mean, permute, slice, sum, transpose
 from ember.autograd.gelu import gelu
 from ember.autograd.leaky_relu import leaky_relu
 from ember.nn import Parameter, ParamRef
@@ -173,12 +173,25 @@ def _rounding(device: Device) raises:
     assert_equal(dx.load(7), Scalar[BF](1.796875))
     assert_equal(dx.load(13), Scalar[BF](-1.796875))
     assert_equal(dx.load(6), Scalar[BF](0))
+
+    # A uniform 1/13 has to round just like a dense BF16 seed before
+    # multiplying it by the Float32 slope. A sum's seed of 1 hides this.
+    var negatives = Tensor[BF]([13], fill=-1).to(device)
     tape.reset()
-    var leaf = tape.leaf(data.view())
+    var leaf = tape.leaf(negatives.view())
     var uniform = leaky_relu(tape, leaf, negative_slope=0.2)
-    tape.backward(sum(tape, uniform))
-    assert_equal(tape.grad(leaf).cpu().load(0), Scalar[BF](0.2))
-    print("BF16 LeakyReLU -7 and signed seeds +/-9", device)
+    tape.backward(mean(tape, uniform))
+    var actual = tape.grad(leaf).cpu()
+    tape.reset()
+    leaf = tape.leaf(negatives.view())
+    var dense = leaky_relu(tape, leaf, negative_slope=0.2)
+    var weights = Tensor[BF]([13], fill=Scalar[BF](Float64(1) / 13))
+    tape.backward(dense, weights.to(device))
+    var expected = tape.grad(leaf).cpu()
+    for i in range(13):
+        assert_equal(expected.load(i), Scalar[BF](0.01544189453125))
+        assert_equal(actual.load(i), expected.load(i))
+    print("BF16 LeakyReLU -7, signed seeds +/-9 and mean over 13", device)
 
 
 def _validation(device: Device) raises:
@@ -234,6 +247,7 @@ def _validation(device: Device) raises:
 
 
 def _limits[d: DType](device: Device, mode: String) raises:
+    # The last +inf is at index 34, in the odd tail after full vectors.
     var data = Tensor[d]([35])
     var values = [
         Float32(-1e20), 1e20, -1000, 1000, -20, 20, -inf[F](), inf[F](), nan[F]()
@@ -242,6 +256,8 @@ def _limits[d: DType](device: Device, mode: String) raises:
         data.store(j, Scalar[d](values[j % 9]))
     var tape = Tape[d]()
     var x = tape.leaf(data.to(device))
+    var direct = eager(tape[x], approximate=mode).cpu()
+    assert_equal(direct.load(34), inf[d]())
     var y = gelu(tape, x, approximate=mode)
     tape.retain(y)
     tape.backward(sum(tape, y))

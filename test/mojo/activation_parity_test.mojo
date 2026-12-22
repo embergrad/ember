@@ -65,17 +65,24 @@ def _objective[f: Activation](
     return _dot(tape[y], weights)
 
 
-def _compare(mut results: TensorTestResults, actual: T, expected: T, label: String) raises:
+def _compare(
+    mut results: TensorTestResults, actual: T, expected: T, label: String
+) raises:
     assert_equal(actual.shape(), expected.shape())
     for i in range(actual.size):
         var a = actual.load(i)
         var b = expected.load(i)
         assert_equal(a == 0, b == 0)
-        results.assert_close(Float64(a), Float64(b), String(label, " ", i), atol=2e-6)
+        results.assert_close(
+            Float64(a), Float64(b), String(label, " ", i), atol=2e-6
+        )
 
 
 def check_activation[f: Activation](
-    mut results: TensorTestResults, name: String, device: Device, mode: String = "none"
+    mut results: TensorTestResults,
+    name: String,
+    device: Device,
+    mode: String = "none",
 ) raises:
     Python.add_to_path("python")
     Python.add_to_path("test/python")
@@ -84,14 +91,14 @@ def check_activation[f: Activation](
     for item in oracle.LAYOUTS:
         var layout = String(py=item)
         var label = String(name, " ", mode, " ", layout)
-        var case = (
+        var fixture = (
             oracle.fixture(name, layout, backend, approximate=mode)
             if name == "gelu"
             else oracle.fixture(name, layout, backend)
         )
-        var x = from_numpy[F](case[0])
-        var direction = from_numpy[F](case[1])
-        var weights = from_numpy[F](case[2])
+        var x = from_numpy[F](fixture[0])
+        var direction = from_numpy[F](fixture[1])
+        var weights = from_numpy[F](fixture[2])
         var numerical = Float64(0)
         if not device.is_gpu():
             var hi = _objective[f](x, direction, weights, layout, 1.0 / 128)
@@ -106,7 +113,9 @@ def check_activation[f: Activation](
             var leaf = tape.leaf(x.to(device))
             var v = _view(tape, leaf, layout)
             var y = f(tape, v)
-            _compare(results, tape[y].cpu(), from_numpy[F](case[3]), label + " output")
+            _compare(
+                results, tape[y].cpu(), from_numpy[F](fixture[3]), label + " output"
+            )
             var seed = weights.clone()
             if swap:
                 seed.store(0, weights.load(1))
@@ -118,9 +127,13 @@ def check_activation[f: Activation](
                 wrong = projection
                 assert_true(abs(wrong - numerical) > 0.001)
             else:
-                _compare(results, dx, from_numpy[F](case[4]), label + " base gradient")
+                _compare(
+                    results, dx, from_numpy[F](fixture[4]), label + " base gradient"
+                )
                 if not device.is_gpu():
-                    results.assert_close(projection, numerical, label + " direction", rtol=0, atol=0.001)
+                    results.assert_close(
+                        projection, numerical, label + " direction", rtol=0, atol=0.001
+                    )
                     if name == "leaky_relu":
                         assert_equal(projection - wrong, Float64(10))
     print(name, mode, "six taped layouts and original gradients", device)

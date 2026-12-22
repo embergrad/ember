@@ -36,7 +36,11 @@ Version 1.0 promises three things:
 | 0.8 | Recurrent layers and LSTM |
 | 0.9 | Transformer language model |
 | 0.10 | Hardware coverage and performance |
+| 0.11 | Diagnostics (suggestion) |
 | 1.0 | Public API freeze |
+
+**Suggestion** marks an idea that is not planned or approved work. Each one needs
+a decision before anyone starts on it.
 
 ### Development rules
 
@@ -335,6 +339,16 @@ prove that the check catches a wrong gradient. One direction can miss
 errors, so keep the exact checks for zeros outside the slice and the tests
 near branch boundaries.
 
+**Suggestion:** give Softplus and ELU stable formulas with their own
+derivatives. Compute Softplus as `max(x, 0) + log1p(exp(-abs(x)))` with a
+sigmoid derivative, so that small values survive at -20 and the slope at zero
+is 0.5. Use `expm1` for ELU and keep its input at zero or below, so that the
+unused branch cannot overflow.
+
+**Suggestion:** accept sliced and transposed tensors in GELU on the tape. Tape
+formulas require contiguous inputs today. Pack the input only when needed, and
+send the gradient back through the view to the original tensor.
+
 ### 0.5.7 — Training integration
 
 Save and restore scheduler state alongside model and optimizer state.
@@ -377,6 +391,10 @@ documentation, and verify the installed packages. Run the full minor-release
 benchmark suite and investigate regressions. Publish the release and its
 versioned results after verification.
 
+**Suggestion:** decide in the API review whether Python `backward` accepts a
+gradient for a vector output, as Mojo does. Only the decision belongs here. The
+implementation has no version yet.
+
 ### 0.7: layers for convolutional networks
 
 - `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` and `Dropout`, with `train()` and `eval()`.
@@ -384,6 +402,14 @@ versioned results after verification.
 - `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool1d`.
 - `Conv2d` with dilation and groups, and a fast path for strided convolutions.
 - `Conv1d`, `ConvTranspose2d`, `Upsample` (nearest and bilinear) and padding.
+- **Suggestion:** keep the random state of `Dropout` on the device and advance it on every
+  replay, so that a captured step does not repeat one mask. Capture alone and `eval()`
+  leave the state unchanged.
+  **Open decision for the maintainer:** saving this state needs a change to the
+  checkpoint format. Without it, only fresh runs are reproducible, not resumed ones.
+- **Suggestion, optional and after `BatchNorm2d`:** fold a trained `BatchNorm2d` into the
+  weights and bias of the convolution before it, in a separate copy for inference. Never
+  change the training weights.
 
 ### 0.8: recurrent layers
 
@@ -394,6 +420,9 @@ versioned results after verification.
   its gradients added up. The layer unrolls the cell over the time steps. The slice and
   the concatenation of 0.4.5 take one step out of the input and join the hidden states.
 - The LSTM cell update returns c and h in one multi-output `map` kernel.
+- **Suggestion:** keep the gradients of both c and h in that update. Formulas with several
+  results do not work on a tape today. Try one forward kernel with two tape records: first
+  c, then h as a function of c. Test losses that read only h, only c and both.
 - On the GPU, a captured step removes the launch cost of the unrolled steps when the
   sequence length is fixed.
 
@@ -401,6 +430,9 @@ versioned results after verification.
 
 - `softmax` and `log_softmax` along an axis, with an optional mask for causal attention,
   as one kernel for each pass.
+- **Suggestion:** keep NaN and infinity in masked positions out of the outputs and gradients.
+  Select these positions away before each sum, because NaN times zero is still NaN. A NaN
+  in a position that is not masked must stay visible.
 - `LayerNorm` as a kernel for each pass: the mean and the variance of each row.
 - `nn.MultiheadAttention`, `nn.TransformerEncoderLayer` and `nn.TransformerDecoderLayer`.
 
@@ -417,6 +449,10 @@ versioned results after verification.
   graphs, until its last owner releases it. Report memory owned by graphs separately
   from other live allocations. Neither number is the memory that the driver reserves.
   Do not change the allocator or wait for the GPU to count.
+- **Suggestion, after the memory accounting:** let the last backward formula that reads an
+  output gradient reuse its buffer. Keep a separate buffer for shared or retained
+  gradients. Accept the change only if the accounting shows less memory, with equal
+  gradients and no slower step.
 - A benchmark suite that fails when a kernel gets slower, and the matrix products that
   are still more than 5 % behind cuBLAS.
 
@@ -430,6 +466,25 @@ Nice to have, and no condition for 1.0:
   code and cannot be exported.
 - **Export of a recorded graph** with its weights in Ember's own format, to run a model
   without the code that built it.
+
+### 0.11: diagnostics (suggestion)
+
+This whole version is a suggestion. Each diagnostic is off by default and adds no work to a
+normal step.
+
+- **Formula compilation.** Explain why `ember.compile` traced or compiled a formula again.
+  Separate a new trace, a file found in the cache and a new Mojo build. Name what changed,
+  without printing argument values.
+- **First NaN or infinity.** Name the first operation whose output or gradient is not finite.
+  This check waits for the GPU, so it runs only on eager steps.
+- **Missing gradients.** List the parameters that got no gradient in a step. Say whether each
+  one is frozen, was not used or has no path to the loss.
+- **Captured steps.** Show what a `StepGraph` recorded: its kernels and copies, and the
+  shapes and scalars that stay fixed on replay.
+- **Hidden copies.** Report each operation that packs a strided input into a temporary
+  tensor, with the size of the copy.
+- **Kernel choice.** Report which matrix product or convolution kernel a call uses, and why it
+  did not qualify for a faster one. `autotune` reports its choice for three operations only.
 
 ### 1.0: the API is frozen
 

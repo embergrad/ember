@@ -112,6 +112,37 @@ def nll_class():
     np.testing.assert_allclose(loss.item(), expected, rtol=1e-5)
 
 
+def huber():
+    # --8<-- [start:huber]
+    tape = ember.autograd.Tape()
+    prediction = tape.leaf([0.5, 1.5, 3])
+    target = tape.input([0, 0, 0])
+    loss = F.huber_loss(prediction, target, reduction="none", delta=1.5)
+    np.testing.assert_allclose(loss.numpy(), [0.125, 1.125, 3.375], rtol=1e-6)
+    loss.sum().backward()
+    np.testing.assert_allclose(prediction.grad, [0.5, 1.5, 1.5], rtol=1e-6)
+    # --8<-- [end:huber]
+    np.testing.assert_allclose(F.l1_loss([0.5, 1.5, 3], [0, 0, 5]), 4 / 3, rtol=1e-6)
+
+
+def kl():
+    # --8<-- [start:kl]
+    target = np.array([[0, 0.5, 0.5], [0.125, 0.25, 0.625]], dtype=np.float32)
+    tape = ember.autograd.Tape()
+    x = tape.leaf(np.zeros((2, 3), dtype=np.float32))
+    log_q = log_softmax(x)
+    per_row = F.kl_div(log_q, tape.input(target), reduction="batchmean")
+    per_element = F.kl_div(log_q, tape.input(target))
+    np.testing.assert_allclose(per_row.item(), 3 * per_element.item(), rtol=1e-5)
+    per_row.backward()
+    np.testing.assert_allclose(x.grad, (1 / 3 - target) / 2, atol=1e-6)
+    # --8<-- [end:kl]
+    # The model gives each class 1/3, so each row costs ln(3) minus its entropy.
+    p = target[target > 0].astype(np.float64)
+    expected = (2 * np.log(3) + (p * np.log(p)).sum()) / 2
+    np.testing.assert_allclose(per_row.item(), expected, rtol=1e-5)
+
+
 def replayed():
     images = np.random.default_rng(0).random((4, 8), dtype=np.float32)
     batches = [[2, -100, 0, -100], [1, 2, -100, 0], [-100] * 4, [2, -100, 0, -100]]
@@ -164,7 +195,17 @@ def replayed():
 
 
 if __name__ == "__main__":
-    examples = [padding, weights, seeded_rows, extreme_logits, binary, nll, nll_class]
+    examples = [
+        padding,
+        weights,
+        seeded_rows,
+        extreme_logits,
+        binary,
+        nll,
+        nll_class,
+        huber,
+        kl,
+    ]
     if ember.gpu_count():
         examples.append(replayed)
     for example in examples:

@@ -12,6 +12,8 @@ Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape fir
 | `F.cross_entropy` ([Mojo](../reference/autograd/cross_entropy.md), [Python](../reference/nn/cross_entropy.md#python)) | Raw scores `[batch, classes]` | One class index per row |
 | `F.nll_loss`, `nn.NLLLoss` | Log-probabilities `[batch, classes]` | One class index per row |
 | `F.binary_cross_entropy_with_logits` | Raw scores of any shape | Probabilities from 0 to 1 in the same shape |
+| `F.l1_loss`, `F.huber_loss` | Any shape | Same shape as the input |
+| `F.kl_div` | Log-probabilities of any shape | Probabilities, or their logarithms with `log_target=True` |
 | `F.mse_loss` | Any shape | Same shape as the input |
 
 The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns the mean.
@@ -21,6 +23,7 @@ The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns 
 | `reduction` | Result |
 | --- | --- |
 | `"mean"` (default) | One number. Class weights change the divisor, as shown below. |
+| `"batchmean"` | The sum divided by the size of the first dimension. For `kl_div` only. |
 | `"sum"` | One number, with no division. |
 | `"none"` | One loss per row for `cross_entropy` and `nll_loss`, one per element for the other losses. |
 
@@ -177,6 +180,40 @@ module, and `criterion.to("gpu")` moves them.
 In Mojo, `weight.view()` shares the weights with the criterion. If you overwrite them, the
 next call uses the new values.
 
+## Limit the effect of outliers
+
+`l1_loss` is the absolute error. Its gradient is 1, -1, or 0 where the values are equal.
+`huber_loss` is quadratic up to `delta` and linear after it, so no element has a gradient
+larger than `delta`. The default `delta` is 1. It must be finite and positive as a float32
+number, so `1e-50` and `1e39` raise an error.
+
+```python
+--8<-- "examples/losses.py:huber"
+```
+
+## Compare distributions
+
+`kl_div(input, target)` is the divergence of `input` from `target`. The input is the
+**logarithm** of the model's probabilities. The target is a probability.
+
+**Use `reduction="batchmean"` for the mean divergence per row.** The default `"mean"` divides
+by the number of elements, so it is smaller by the number of classes.
+
+```python
+--8<-- "examples/losses.py:kl"
+```
+
+For targets that are already logarithms, pass `log_target=True`. Zero probabilities need
+care, as in PyTorch:
+
+| Target, with a finite input | Loss | Gradient of the input | Gradient of the target |
+| --- | --- | --- | --- |
+| Probability 0 | 0 | 0 | NaN |
+| Logarithm `-inf` | NaN | 0 | NaN |
+
+A target without a gradient can thus contain probabilities of 0. With `log_target=True`, keep
+all values finite. For a tensor without dimensions, `"batchmean"` gives the sum.
+
 ## Capture a loss
 
 In a [captured GPU step](training.md#capturing-the-step), keep the labels and weights in
@@ -198,7 +235,7 @@ Each replay reads the labels and weights again and calculates a new divisor. The
 stay as they were at capture:
 
 - The shapes and the reduction.
-- `label_smoothing` and `ignore_index`.
+- `label_smoothing`, `ignore_index`, `delta` and `log_target`.
 - Whether the loss has weights.
 
 Losses that compare elements, such as `binary_cross_entropy_with_logits`, read their input

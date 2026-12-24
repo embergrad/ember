@@ -23,7 +23,9 @@ class GroupedStepError(RuntimeError):
     def __init__(self, submitted, losses):
         self.submitted = submitted
         self.losses = losses
-        status = "drained" if losses is not None else "state unknown; restore checkpoint"
+        status = (
+            "drained" if losses is not None else "state unknown; restore checkpoint"
+        )
         super().__init__(f"group failed after {submitted} submissions ({status})")
 
 

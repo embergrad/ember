@@ -8,7 +8,6 @@ import numpy as np
 from .. import nn
 from ._common import MIN_OPSET, require_onnx
 
-
 _MAX_BYTES = 64 << 20
 _MAX_ELEMENTS = 1 << 26
 _UNARY = {"Relu": nn.ReLU, "Sigmoid": nn.Sigmoid, "Tanh": nn.Tanh}
@@ -504,7 +503,10 @@ class _Chain:
             try:
                 layers.append(self.layer(node, attrs))
             except ValueError as error:
-                raise ValueError(f"{_label(node)}: {error}") from error
+                prefix = f"{_label(node)}: "
+                if str(error).startswith(prefix):
+                    raise
+                raise ValueError(prefix + str(error)) from error
         if not layers or self.x != self.output:
             raise ValueError(
                 f"graph output {self.output!r} does not end the layer chain at {self.x!r}"

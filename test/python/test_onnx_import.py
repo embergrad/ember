@@ -186,7 +186,8 @@ def test_transposed_matmul_and_identity_bias(tmp_path):
     np.testing.assert_array_equal(model(x), x @ weight.T + bias)
 
 
-def test_opset18_pool_with_unused_indices_reshape_and_scaled_softplus(tmp_path):
+@pytest.mark.parametrize("opset, ir", [(18, 8), (19, 9), (21, 10)])
+def test_pool_with_unused_indices_reshape_and_scaled_softplus(tmp_path, opset, ir):
     nodes = [
         helper.make_node("MaxPool", ["x"], ["m", "indices"], kernel_shape=[2, 2]),
         helper.make_node("Reshape", ["m", "target"], ["f"]),
@@ -198,17 +199,17 @@ def test_opset18_pool_with_unused_indices_reshape_and_scaled_softplus(tmp_path):
     shape = (2, 1, 3, 4)
     target = helper.make_tensor("target", T.INT64, [2], [0, -1])
     model = graph(nodes, [target], shape=shape, output=(2, 6))
-    model.ir_version = 8
-    model.opset_import[0].version = 18
+    model.ir_version = ir
+    model.opset_import[0].version = opset
     x = np.arange(-12, 12, dtype=np.float32).reshape(shape)
     pooled = x[:, :, 1:, 1:].reshape(2, 6)
-    np.testing.assert_allclose(
-        load(tmp_path, model)(x), np.logaddexp(0, 2 * pooled) / 2, atol=1e-6
-    )
+    expected = np.logaddexp(0, 2 * pooled) / 2
+    np.testing.assert_allclose(load(tmp_path, model)(x), expected, atol=1e-6)
     model.graph.node[1].attribute.append(helper.make_attribute("allowzero", 1))
     with pytest.raises(ValueError, match="Reshape.*flatten"):
         load(tmp_path, model)
     model.graph.initializer[0].int64_data[:] = [2, 6]
+    np.testing.assert_allclose(load(tmp_path, model)(x), expected, atol=1e-6)
     model.graph.node[2].attribute[0].f = np.inf
     with pytest.raises(ValueError, match="scale.*nonfinite"):
         load(tmp_path, model)
@@ -263,8 +264,9 @@ def test_duplicate_definition(tmp_path):
 )
 def test_bad_operator(tmp_path, op, attrs, reason):
     node = helper.make_node(op, ["x"], ["y"], name="bad_layer", **attrs)
+    shape = (2, 3, 5, 5)
     with pytest.raises(ValueError, match=f"bad_layer.*{reason}"):
-        load(tmp_path, graph([node], shape=(2, 3, 5, 5)))
+        load(tmp_path, graph([node], shape=shape, output=shape))
 
 
 def test_unrecognized_attribute(tmp_path):

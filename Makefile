@@ -58,9 +58,12 @@ wheel:
 # Installs the newest built wheel into a temporary environment, so the tests
 # see the package exactly as pip users get it. test/python/conftest.py gates
 # skips: set EMBER_REQUIRE_GPU=1 and EMBER_REQUIRE_TORCH=1 to require them.
+PYTHON_TEST_DEPS := --with pytest --with torch==2.15.0 --with 'onnxruntime>=1.20' --with onnxscript
+
 test-python: wheel
-	@uv run --isolated --no-project --with "$$(ls -t dist/*.whl | head -1)" \
-		--with pytest --with torch==2.15.0 python -m pytest -q -rs test/python
+	@EMBER_REQUIRE_ONNX=1 uv run --isolated --no-project \
+		--with "ember-mojo[onnx] @ file://$$(realpath $$(ls -t dist/*.whl | head -1))" \
+		$(PYTHON_TEST_DEPS) python -m pytest -q -rs test/python
 
 # Runs the Python suite against the wheel's sources with the native module
 # built with -D EMBER_OPTIM_TEST=1, so the fault-injection tests run. Pair it
@@ -70,8 +73,8 @@ test-python-optim: wheel
 	uv run python -m zipfile -e "$$wheel" "$$stage"; \
 	uv run mojo build "$$stage/ember/_ext.mojo" --emit shared-lib -I "$$stage" \
 		-D EMBER_OPTIM_TEST=1 -o "$$stage/ember/_ext.so"; \
-	status=0; cd "$$stage"; EMBER_OPTIM_TEST=1 uv run --isolated --no-project --with "$$wheel" \
-		--with pytest --with torch==2.15.0 python -m pytest -q -rs "$(CURDIR)/test/python" \
+	status=0; cd "$$stage"; EMBER_OPTIM_TEST=1 EMBER_REQUIRE_ONNX=1 uv run --isolated --no-project \
+		--with "ember-mojo[onnx] @ file://$$wheel" $(PYTHON_TEST_DEPS) python -m pytest -q -rs "$(CURDIR)/test/python" \
 		|| status=$$?; rm -rf "$$stage"; exit $$status
 
 # Makes the commit and the tag v$(VERSION). It does not push. Without

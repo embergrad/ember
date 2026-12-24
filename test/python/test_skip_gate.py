@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 
 import ember
 
@@ -54,6 +55,21 @@ def test_missing_torch_fails_a_torch_required_run(tmp_path):
     )
     assert result.returncode == 1, result.stdout
     assert "EMBER_REQUIRE_TORCH=1 but torch is missing" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("package", ["onnx", "onnxruntime"])
+def test_onnx_skip_requires_opt_in_to_fail(tmp_path, package):
+    shim = tmp_path / f"{package}.py"
+    shim.write_text(f"raise ModuleNotFoundError(\"No module named '{package}'\")\n")
+    body = f"pytest.importorskip('{package}')"
+    optional = run_nested(tmp_path, body)
+    assert optional.returncode == 0 and "1 skipped" in optional.stdout, optional.stdout
+    result = run_nested(tmp_path, body, EMBER_REQUIRE_ONNX="1")
+    assert result.returncode == 1, result.stdout
+    assert (
+        f"EMBER_REQUIRE_ONNX=1 but {package} is missing"
+        in result.stdout + result.stderr
+    )
 
 
 def test_gpu_skip_is_expected_only_without_requirement(tmp_path):

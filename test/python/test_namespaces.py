@@ -34,7 +34,16 @@ def test_training_namespaces():
     for name in schedules.__all__:
         assert getattr(schedules, name).__name__ == name
         assert not hasattr(ember.optim, name)
-    for module in (ember, nn, F, ember.optim, ember.autograd, ember.gpu, ember.data):
+    for module in (
+        ember,
+        nn,
+        F,
+        ember.optim,
+        ember.autograd,
+        ember.gpu,
+        ember.data,
+        ember.onnx,
+    ):
         for name in module.__all__:
             assert hasattr(module, name)
     for name in (
@@ -43,6 +52,7 @@ def test_training_namespaces():
         *ember.autograd.__all__,
         *ember.data.__all__,
         *ember.gpu.__all__,
+        *ember.onnx.__all__,
         "linear",
         "conv2d",
         "max_pool2d",

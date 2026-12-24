@@ -55,7 +55,7 @@ with warnings.catch_warnings():
 
     if _library is not None and _Path(_ext.__file__) != _library:
         raise ImportError("Ember loaded an extension built for another SDK")
-from . import autograd, checkpoint, data, gpu, nn, optim
+from . import autograd, checkpoint, data, gpu, nn, onnx, optim
 from ._api import (
     ones,
     full,
@@ -140,6 +140,7 @@ __all__ = [
     "matmul_nt",
     "matmul_tn",
     "nn",
+    "onnx",
     "optim",
     "relu",
     "relu_",

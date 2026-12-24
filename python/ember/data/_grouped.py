@@ -103,7 +103,7 @@ class GroupedStep:
             if not isinstance(a, np.ndarray) or a.dtype != dtype:
                 raise TypeError(f"input {i}: expected a NumPy array of dtype {dtype}")
             if a.shape[1:] != shape:
-                raise ValueError(f"input {i}: expected shape (count, {shape})")
+                raise ValueError(f"input {i}: expected batches of shape {shape}")
             if count is None:
                 count = len(a)
             if len(a) != count or count > self._capacity:
@@ -142,7 +142,13 @@ class GroupedStep:
                     output.copy_from(self._loss)
                     saved += 1
                 return self._losses[:count].numpy()
-            except Exception as cause:
+            except BaseException as cause:
+                # An interrupt can land between a launch and its Python count.
+                # Drain, but don't promise a prefix or swallow the interrupt.
+                if not isinstance(cause, Exception):
+                    self._unknown = True
+                    self._stream.synchronize()
+                    raise
                 # A failed scalar save leaves the latest loss at its fixed
                 # address. Never replay to recover it or read stale slots.
                 losses = np.empty(0, np.float32)

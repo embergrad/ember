@@ -2387,7 +2387,7 @@ def _adam_capture(fail: Bool) raises -> List[Float32]:
     graph.replay()
     Stream(gpu).synchronize()
     var state = opt.state_dict()
-    var values = [p.value.cpu().item(), q.value.cpu().item()]
+    var values: List[Float32] = [p.value.cpu().item(), q.value.cpu().item()]
     for i in range(2):
         assert_equal(state.steps[i], 2)
         values.append(state.buffer("exp_avg", i).item())

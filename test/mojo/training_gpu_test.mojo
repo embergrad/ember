@@ -664,7 +664,7 @@ def _pair(a: Float32, b: Float32) raises -> Tensor[F32]:
 
 
 def _shared_branch[d: DType](
-    device: Device, replay: Bool, cut: Int, reverse: Bool
+    device: Device, replay: Bool, cut: Int, reverse: Bool, mut results: TensorTestResults
 ) raises:
     var p = Parameter(_pair(2, 1).to(device))
     var opt = SGD[F32]([ParamRef(p)], lr=0.125)
@@ -709,10 +709,12 @@ def _shared_branch[d: DType](
             graph.value().replay()
         else:
             step()
-        assert_equal(
-            loss.cpu().item(),
+        var want = (
             -3 * expected.load(0) * batch.load(0)
-            - 2 * expected.load(1) * batch.load(1),
+            - 2 * expected.load(1) * batch.load(1)
+        )
+        results.assert_close(
+            Float64(loss.cpu().item()), Float64(want), "shared loss", rtol=0, atol=0
         )
         for i in range(2):
             var grad = slope.load(i) * batch.load(i)
@@ -725,24 +727,23 @@ def training_gpu_test() raises:
     var results = TensorTestResults()
     for cut in [-1, 0, 1]:
         for reverse in [False, True]:
-            _shared_branch[F32](Device.cpu(), False, cut, reverse)
-            _shared_branch[BF16](Device.cpu(), False, cut, reverse)
+            _shared_branch[F32](Device.cpu(), False, cut, reverse, results)
+            _shared_branch[BF16](Device.cpu(), False, cut, reverse, results)
             if gpu_count():
                 for replay in [False, True]:
-                    _shared_branch[F32](Device.gpu(), replay, cut, reverse)
-                    _shared_branch[BF16](Device.gpu(), replay, cut, reverse)
+                    _shared_branch[F32](Device.gpu(), replay, cut, reverse, results)
+                    _shared_branch[BF16](Device.gpu(), replay, cut, reverse, results)
     if gpu_count() == 0:
         print("No GPU: skipping the GPU training tests")
-        results.print_summary()
-        return
-    check_helpers(results)
-    check_tape_ops(results)
-    check_training_steps(results)
-    check_graph_keeps_tensors(results)
-    check_bf16_steps(results)
-    check_float64_conv(results)
-    check_capture_errors(results)
-    check_captured_slices(results)
+    else:
+        check_helpers(results)
+        check_tape_ops(results)
+        check_training_steps(results)
+        check_graph_keeps_tensors(results)
+        check_bf16_steps(results)
+        check_float64_conv(results)
+        check_capture_errors(results)
+        check_captured_slices(results)
     results.print_summary()
     if results.failed > 0:
-        raise Error(String(results.failed) + " GPU training checks failed")
+        raise Error(String(results.failed) + " training checks failed")

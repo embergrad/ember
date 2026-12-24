@@ -220,8 +220,15 @@ where it stopped. Restore these parts yourself:
 Scheduler state v1 contains numeric arrays for configuration, base,
 current and last rates, progress and history, including the children of
 `SequentialLR`. Loading checks the step, optimizer kind, ordered group
-sizes, rates and schedule configuration. **If it fails, reload a matching
-pair before continuing.** The optimizer has already been restored.
+sizes, rates and schedule configuration. A mismatch raises a `ValueError`.
+A damaged schedule file raises a `ValueError` or `zipfile.BadZipFile`, and a
+missing one a `FileNotFoundError`.
+
+**If the schedule fails to load, load both files again or stop.** The
+checkpoint has already restored the optimizer and its rates, so `opt.step()`
+would keep training without the schedule. Do not catch the error and continue.
+Load the same pair again if the file was only unavailable, or go back to the
+previous pair.
 
 To **start a new schedule** instead, load the optimizer first and then
 construct the scheduler. Optimizer state v3 keeps the current rates but

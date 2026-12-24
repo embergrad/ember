@@ -174,7 +174,18 @@ def test_invalid_cnn_shapes(onnx, tmp_path):
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float64"])
 @pytest.mark.parametrize(
     "case",
-    ["cnn", "gelu", "tanh_gelu", "silu", "softplus", "elu", "leaky", "sigmoid", "tanh"],
+    [
+        "cnn",
+        "gelu",
+        "tanh_gelu",
+        "silu",
+        "softplus",
+        "scaled_softplus",
+        "elu",
+        "leaky",
+        "sigmoid",
+        "tanh",
+    ],
 )
 def test_explicit_file_dtype(onnx, tmp_path, dtype, case):
     from ml_dtypes import bfloat16
@@ -206,6 +217,7 @@ def test_explicit_file_dtype(onnx, tmp_path, dtype, case):
             "tanh_gelu": nn.GELU(approximate="tanh"),
             "silu": nn.SiLU(),
             "softplus": nn.Softplus(beta=1.5, threshold=2.25),
+            "scaled_softplus": nn.Softplus(beta=1.5, threshold=3.4028235e38),
             "elu": nn.ELU(alpha=0.75),
             "leaky": nn.LeakyReLU(negative_slope=0.2),
             "sigmoid": nn.Sigmoid(),

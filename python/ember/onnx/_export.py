@@ -186,20 +186,24 @@ def export(
             emit("Mul", [x, sigmoid], y)
         elif kind is nn.Softplus:
             beta, threshold = _softplus_options(layer.beta, layer.threshold)
-            # A plain imported Softplus uses the largest float32 as its
+            # An imported Softplus can use the largest float32 as its
             # no-cutoff sentinel. Neither narrow file type can store that value.
-            if beta == 1 and threshold == np.finfo(np.float32).max.item():
+            cutoff = np.float32(threshold) != np.finfo(np.float32).max
+            if not cutoff and np.float32(beta) == 1:
                 emit("Softplus", [x], y)
             else:
                 b = initializer(
                     np.array(beta, np.float32), name + ".beta", positive=True
                 )
-                t = initializer(np.array(threshold, np.float32), name + ".threshold")
                 z = emit("Mul", [x, b], name + ".scaled")
                 p = emit("Softplus", [z], name + ".softplus")
-                curve = emit("Div", [p, b], name + ".curve")
-                linear = emit("Greater", [z, t], name + ".linear")
-                emit("Where", [linear, x, curve], y)
+                curve = emit("Div", [p, b], name + ".curve" if cutoff else y)
+                if cutoff:
+                    t = initializer(
+                        np.array(threshold, np.float32), name + ".threshold"
+                    )
+                    linear = emit("Greater", [z, t], name + ".linear")
+                    emit("Where", [linear, x, curve], y)
         else:
             raise TypeError(f"{name}: unsupported ONNX layer {kind.__name__}")
         x = y

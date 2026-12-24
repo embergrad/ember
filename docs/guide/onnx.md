@@ -20,9 +20,11 @@ You need Ember 0.5.7 or later. The code comes from
 | Input shape | Fixed, including the batch size | Fixed, including the batch size |
 | File size | Up to the ONNX limit of 2 GB | Up to 64 MiB, with the weights inside the file |
 
-!!! note "Data types and ONNX versions are still being decided"
-    Both directions use float32 by default. This page will list the other data types, and the
-    ONNX versions that each one needs, once their tests have passed.
+Export writes float32 unless you [choose another data type](#choose-the-data-type-of-the-file).
+
+!!! note "Data types and ONNX versions for loading are still being tested"
+    `load` accepts float32 files by default. This page will list the other data types and the
+    ONNX versions it reads once their tests have passed.
 
 The eight activations are ReLU, GELU, SiLU, LeakyReLU, ELU, Softplus, Sigmoid and Tanh.
 
@@ -46,10 +48,36 @@ The file accepts only this batch size. Export one file per batch size that you n
 larger than 64 MiB still exports, but Ember cannot load it again.
 
 Export the model outside a captured GPU step. A model on the GPU works too: Ember copies its
-weights to the host. After [bfloat16 training](training.md#in-bfloat16) the file contains the
-float32 weights, so its results can differ slightly from a bfloat16 tape.
+weights to the host. After [bfloat16 training](training.md#in-bfloat16) the model still
+has float32 weights, and the file is made from them, so its results can differ slightly from a bfloat16 tape.
 
 If a weight is NaN or infinite, `export` raises a `ValueError` that names it and writes no file.
+
+### Choose the data type of the file
+
+Pass `dtype` to convert the float32 model during export. The input, the output and all weights
+of the file then have this type:
+
+```python
+ember.onnx.export(model, (8, 1, 28, 28), "digits-half.onnx", dtype="float16")
+```
+
+| `dtype` | ONNX version | Effect on the weights |
+| --- | --- | --- |
+| `"float32"`, the default | Opset 20, IR 9 | Unchanged |
+| `"float16"` | Opset 20, IR 9 | Rounded. Values beyond about 65,500 raise an error. |
+| `"bfloat16"` | Opset 22, IR 10 | Rounded to fewer digits than float16 |
+| `"float64"` | Opset 20, IR 9 | Same values, with no added precision |
+
+**Check that your runtime can run the type before you choose it.** ONNX Runtime 1.32 ran the
+float32 and float16 files on the CPU in our tests. It lacks some bfloat16 and float64
+operations there, so we checked those files with the reference evaluator of ONNX 1.24.
+
+The type changes only the file. Ember still computes in float32, or in bfloat16 on a
+[bfloat16 tape](training.md#in-bfloat16). A float16 or bfloat16 file also rounds inside each
+layer, so its outputs differ from Ember's. For example, Softplus compares the rounded input
+with its `threshold`. Near a small threshold, the file can return the input itself where
+Ember returns the curve, or the other way round.
 
 The input of the graph is named `input` and the output `output`. For example, run the file in
 ONNX Runtime, which you install separately:

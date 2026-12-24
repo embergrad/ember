@@ -50,6 +50,15 @@ has float32 weights, and the file is made from them, so its results can differ s
 
 If a weight is NaN or infinite, `export` raises a `ValueError` that names it and writes no file.
 
+The input of the graph is named `input` and the output `output`. For example, run the file in
+ONNX Runtime, which you install separately:
+
+```python
+--8<-- "examples/onnx_models.py:runtime"
+```
+
+Other runtimes use their own kernels. Compare the outputs within a tolerance, not bit for bit.
+
 ### Choose the data type of the file
 
 Pass `dtype` to convert the float32 model during export. The input, the output and all weights
@@ -75,15 +84,6 @@ The type changes only the file. Ember still computes in float32, or in bfloat16 
 layer, so its outputs differ from Ember's. For example, Softplus compares the rounded input
 with its `threshold`. Near a small threshold, the file can return the input itself where
 Ember returns the curve, or the other way round.
-
-The input of the graph is named `input` and the output `output`. For example, run the file in
-ONNX Runtime, which you install separately:
-
-```python
---8<-- "examples/onnx_models.py:runtime"
-```
-
-Other runtimes use their own kernels. Compare the outputs within a tolerance, not bit for bit.
 
 ## Load a model
 

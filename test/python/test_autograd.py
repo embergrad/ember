@@ -72,6 +72,40 @@ def test_overlapping_slices_and_empty(device):
     np.testing.assert_array_equal(p.grad, np.array([[1] * 3, [2] * 3, [1] * 3]))
 
 
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("rows,cols", [(257, 1), (33, 64), (3, 1025)])
+def test_slice_gradient_scatter(device, dtype, rows, cols):
+    base = np.ones((rows + 3, cols + 4), np.float32)
+    p = ember.nn.Parameter(base, device=device)
+    opt = ember.optim.SGD([p], lr=0.125)
+    tape = Tape(dtype)
+    weights = np.arange(rows * cols, dtype=np.float32).reshape(cols, rows) % 97 - 48
+    seed = ember.Tensor(weights, device=device)
+
+    def step():
+        tape.reset()
+        opt.zero_grad()
+        x = tape.param(p)
+        y = x.slice(2, 1, rows, cols).permute(1, 0)
+        other = x.slice(1, 2, rows, cols)
+        ((y * tape.input(seed)).sum() + other.sum()).backward()
+
+    def check(w):
+        seed.copy_from(w)
+        run()
+        expected = np.zeros_like(base)
+        expected[2 : rows + 2, 1 : cols + 1] = w.T
+        expected[1 : rows + 1, 2 : cols + 2] += 1
+        np.testing.assert_array_equal(p.grad.view(np.uint32), expected.view(np.uint32))
+
+    run = step
+    check(weights)
+    if device == "gpu":
+        run = ember.capture(step).replay
+        check(-weights + 1)
+        check(weights)
+
+
 def test_detach_and_no_grad(device):
     tape = Tape()
     p = ember.nn.Parameter(np.array([2.0, 3.0]), device=device)

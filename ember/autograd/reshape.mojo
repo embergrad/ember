@@ -284,7 +284,16 @@ def _slice_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
     ref dy = tape.grad(tape.nodes[i].output)
     var dx = Tensor[dtype].zeros(tape.shape(x), dy.device())
     var region = dx.slice(rect[0], rect[1], rect[2], rect[3])
-    region.copy_from(dy)
+    # Scatter into the fresh, disjoint rectangle in one GPU launch instead
+    # of copying each row. Contiguous (including empty) slices need no scatter.
+    if (
+        dy.device().is_gpu()
+        and not region.is_contiguous()
+        and region.layout.shape == dy.layout.shape
+    ):
+        region._copy_strided(dy)
+    else:
+        region.copy_from(dy)
     tape.accumulate(x, dx^)
 
 

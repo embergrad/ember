@@ -523,6 +523,9 @@ normal step.
 - The reference documentation is complete.
 - A statement of which Mojo versions a release supports. Ember is compiled on the user's
   machine, so a Mojo release can break it.
+- [ ] [Hugging Face Hub support](https://huggingface.co/docs/hub/en/models-adding-libraries).
+  Upload a trained model from Python with a model card, and load it again by its Hub name.
+  Register Ember with the Hub, so that model pages name the library and show how to load the model.
 
 Not in 1.0:
 

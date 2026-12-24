@@ -78,6 +78,8 @@ ember.onnx.export(model, (8, 1, 28, 28), "digits-half.onnx", dtype="float16")
 **Check that your runtime can run the type before you choose it.** ONNX Runtime 1.32 ran the
 float32 and float16 files on the CPU in our tests. It lacks some bfloat16 and float64
 operations there, so we checked those files with the reference evaluator of ONNX 1.24.
+On ARM Linux, ONNX Runtime 1.32 computes float16 GELU less precisely than on x86. In our tests
+its outputs were off by up to 0.0016.
 
 The type changes only the file. Ember still computes in float32, or in bfloat16 on a
 [bfloat16 tape](training.md#in-bfloat16). A float16 or bfloat16 file also rounds inside each

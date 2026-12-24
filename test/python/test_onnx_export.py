@@ -1,5 +1,6 @@
 """Exercise the serialized graph with an independent inference engine."""
 
+import platform
 import sys
 
 import numpy as np
@@ -242,18 +243,28 @@ def test_explicit_file_dtype(onnx, tmp_path, dtype, case):
             np.testing.assert_array_equal(
                 onnx.numpy_helper.to_array(tensor), state[key].astype(storage)
             )
-    # ORT's CPU provider lacks several BF16 and double kernels.
-    engine = _runtime(path) if dtype == "float16" else ReferenceEvaluator(proto)
-    (result,) = engine.run(None, {"input": x})
-    assert result.dtype == storage
+    # ORT's CPU provider lacks several BF16 and double kernels. ORT 1.32 on Linux ARM
+    # approximates GELU in half precision and tests that with rtol 0.02, atol 0.01,
+    # so the reference evaluator also checks both GELU files with the strict limits.
+    gelu = case in ("gelu", "tanh_gelu")
+    engines = []
+    if dtype == "float16":
+        arm = (sys.platform, platform.machine()) == ("linux", "aarch64")
+        limits = (0.02, 0.01) if gelu and arm else (rtol, atol)
+        engines.append((_runtime(path), *limits))
+    if dtype != "float16" or gelu:
+        engines.append((ReferenceEvaluator(proto), rtol, atol))
     if dtype == "bfloat16":
         tape = ember.autograd.Tape(dtype)
         expected = model(tape.input(x.astype(np.float32))).numpy()
     else:
         expected = model(x.astype(np.float32))
-    np.testing.assert_allclose(
-        result.astype(np.float64), expected, rtol=rtol, atol=atol
-    )
+    for engine, rtol, atol in engines:
+        (result,) = engine.run(None, {"input": x})
+        assert result.dtype == storage
+        np.testing.assert_allclose(
+            result.astype(np.float64), expected, rtol=rtol, atol=atol
+        )
 
 
 @pytest.mark.parametrize(

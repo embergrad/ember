@@ -19,6 +19,7 @@ import pytest
 import ember
 import ember.nn.functional as F
 import branch_reference as branch
+from branch_training import batches, build
 from ember.optim.lr_scheduler import StepLR
 
 RNG = np.random.default_rng(7)
@@ -914,60 +915,40 @@ def test_shared_branch_gradient(mode, dtype, reverse, cut, slope):
 
 
 def _branch_run(device, dtype, kind, detach, *, replay=False, resume=None, skip=False):
-    model = ember.nn.Sequential(
-        ember.nn.Linear(3, 4, device=device), ember.nn.SiLU(),
-        ember.nn.Linear(4, 3, device=device),
-    )
-    params = model.parameters()
-    for p, w in zip(params, branch.WEIGHTS, strict=True):
-        p.assign(w)
-    opt = getattr(ember.optim, kind)(
-        [{"params": params[:2]}, {"params": params[2:], "lr": 0.02}], lr=0.1,
-        **({"momentum": 0.9} if kind == "SGD" else {}),
-    )
+    model, opt, make_step = build(getattr(ember.optim, kind), device, dtype)
+    model.detach = detach
     schedule = StepLR(opt, 2, gamma=0.5)
     start = 0
     if resume is not None:
         start = ember.checkpoint.load(resume / "model.npz", model, opt)
-        assert start == 2
+        assert start == 3
         with np.load(resume / "lr.npz", allow_pickle=False) as state:
             schedule.load_state_dict(state, step=start)
 
-    tape = ember.autograd.Tape(dtype)
     x = ember.Tensor.zeros((2, 3), device=device)
     y = ember.Tensor.zeros((2,), dtype="int32", device=device)
-    left, right = (ember.Tensor(w, device=device) for w in (branch.LEFT, branch.RIGHT))
     scores = ember.Tensor.zeros((2, 3), device=device)
     out = ember.Tensor.zeros((), device=device)
-
-    def step():
-        opt.zero_grad()
-        h = model[1](model[0](tape.input(x)))
-        a = h.detach() if detach == "left" else h
-        b = h.detach() if detach == "right" else h
-        logits = model[2](a * tape.input(left) + b * tape.input(right))
-        scores.copy_from(logits)
-        loss = F.cross_entropy(logits, y)
-        out.copy_from(loss)
-        tape.backward(loss)
-        if not skip:
-            opt.step()
-        tape.reset()
-
+    step = make_step(x, y, out, scores=scores)
+    if skip:
+        opt.step = lambda: None
     run = ember.capture(step).replay if replay else step
-    for k, (xb, yb) in enumerate(branch.BATCHES[start:], start + 1):
+    xs, ys = batches(6)
+    for k, (xb, yb) in enumerate(zip(xs[start:], ys[start:]), start + 1):
         rates = np.array([g["lr"] for g in opt.param_groups])
+        np.testing.assert_array_equal(rates, [0.1, 0.02] if k <= 4 else [0.05, 0.01])
         x.copy_from(xb)
         y.copy_from(yb)
         run()
         row = {"loss": out.numpy(), "logits": scores.numpy(), "rates": rates}
-        for i, p in enumerate(params):
+        for i, p in enumerate(model.parameters()):
             row[f"grad.{i}"] = p.grad
             row[f"weight.{i}"] = p.numpy()
         for key, value in opt.state_dict().items():
             if key.startswith(("step.", "exp_avg.", "exp_avg_sq.", "momentum_buffer.")):
                 row[key] = value
-        schedule.step()
+        if k % 2 == 0:
+            schedule.step()
         yield row, model, opt, schedule
 
 
@@ -1004,11 +985,11 @@ def test_shared_branch_training(tmp_path, device, dtype, kind, detach):
         if replay:
             actual, model, opt, schedule = next(recorded)
             _check_branch(actual, row, dtype, exact=True)
-        if k == 2:
+        if k == 3:
             ember.checkpoint.save(tmp_path / "model.npz", model, opt, step=k)
             np.savez(tmp_path / "lr.npz", **schedule.state_dict(step=k))
             restarted = _branch_run(*args, replay=replay, resume=tmp_path)
-        if k > 2:
+        if k > 3:
             _check_branch(next(restarted)[0], row, dtype, exact=True)
 
 

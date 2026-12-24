@@ -176,7 +176,7 @@ def _bf16_update(
     var tape = ag.Tape[BF16]()
     opt.zero_grad()
     var h = model(tape, tape.input(x.cast[BF16]()))
-    tape.backward(ag.sum(tape, h))
+    tape.backward(ag.sum(tape, ag.silu(tape, h)))
     opt.step()
 
 

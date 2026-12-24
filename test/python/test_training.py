@@ -914,7 +914,7 @@ def test_shared_branch_gradient(mode, dtype, reverse, cut, slope):
         np.testing.assert_array_equal(ref.detach().numpy(), expected)
 
 
-def _branch_run(device, dtype, kind, detach, *, replay=False, resume=None, skip=False):
+def _branch_run(device, dtype, kind, detach, *, replay=False, resume=None):
     model, opt, make_step = build(getattr(ember.optim, kind), device, dtype)
     model.detach = detach
     schedule = StepLR(opt, 2, gamma=0.5)
@@ -930,13 +930,10 @@ def _branch_run(device, dtype, kind, detach, *, replay=False, resume=None, skip=
     scores = ember.Tensor.zeros((2, 3), device=device)
     out = ember.Tensor.zeros((), device=device)
     step = make_step(x, y, out, scores=scores)
-    if skip:
-        opt.step = lambda: None
     run = ember.capture(step).replay if replay else step
     xs, ys = batches(6)
     for k, (xb, yb) in enumerate(zip(xs[start:], ys[start:]), start + 1):
         rates = np.array([g["lr"] for g in opt.param_groups])
-        np.testing.assert_array_equal(rates, [0.1, 0.02] if k <= 4 else [0.05, 0.01])
         x.copy_from(xb)
         y.copy_from(yb)
         run()
@@ -952,7 +949,7 @@ def _branch_run(device, dtype, kind, detach, *, replay=False, resume=None, skip=
         yield row, model, opt, schedule
 
 
-def _check_branch(row, expected, dtype, *, exact=False):
+def _check_branch(row, expected, dtype, kind, *, exact=False):
     assert row.keys() == expected.keys()
     for key, got in row.items():
         want = expected[key]
@@ -962,11 +959,14 @@ def _check_branch(row, expected, dtype, *, exact=False):
         if exact or field in ("step", "rates"):
             assert got.tobytes() == want.tobytes(), key
             continue
-        tol = branch.FP32 if field in ("grad", "logits", "loss") else branch.UPDATE
-        if dtype == "bfloat16":
+        tol = branch.UPDATE
+        if field in ("grad", "logits", "loss"):
+            tol = branch.BF16[field] if dtype == "bfloat16" else branch.FP32
+        elif dtype == "bfloat16" and kind == "SGD":
             tol = branch.BF16[field]
         np.testing.assert_allclose(got, want, **tol, err_msg=key)
-    np.testing.assert_array_equal(row["logits"].argmax(1), expected["logits"].argmax(1))
+        if field == "logits":
+            np.testing.assert_array_equal(got.argmax(1), want.argmax(1))
 
 
 @pytest.mark.parametrize("device", ["cpu", GPU])
@@ -976,29 +976,44 @@ def _check_branch(row, expected, dtype, *, exact=False):
 def test_shared_branch_training(tmp_path, device, dtype, kind, detach):
     torch = pytest.importorskip("torch")
     args = device, dtype, kind, detach
-    reference = branch.trajectory(torch, kind, dtype, detach, "cuda" if device == "gpu" else "cpu")
+    reference = branch.make_reference(
+        torch, kind, dtype, detach, "cuda" if device == "gpu" else "cpu"
+    )
     eager = _branch_run(*args)
     replay = device == "gpu"
     recorded = _branch_run(*args, replay=True) if replay else None
-    for k, (want, (row, model, opt, schedule)) in enumerate(zip(reference, eager, strict=True), 1):
-        _check_branch(row, want, dtype)
+    for k in range(1, 7):
+        row, model, opt, schedule = next(eager)
+        np.testing.assert_array_equal(row["rates"], [0.1, 0.02] if k <= 4 else [0.05, 0.01])
+        _check_branch(row, reference(k, row), dtype, kind)
         if replay:
             actual, model, opt, schedule = next(recorded)
-            _check_branch(actual, row, dtype, exact=True)
+            _check_branch(actual, row, dtype, kind, exact=True)
         if k == 3:
             ember.checkpoint.save(tmp_path / "model.npz", model, opt, step=k)
             np.savez(tmp_path / "lr.npz", **schedule.state_dict(step=k))
             restarted = _branch_run(*args, replay=replay, resume=tmp_path)
         if k > 3:
-            _check_branch(next(restarted)[0], row, dtype, exact=True)
+            _check_branch(next(restarted)[0], row, dtype, kind, exact=True)
 
 
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 @pytest.mark.parametrize("kind", ["SGD", "Adam"])
-def test_shared_branch_detects_skipped_update(dtype, kind):
+@pytest.mark.parametrize("skip", ["update", "tick"])
+def test_shared_branch_detects_skipped_update(monkeypatch, dtype, kind, skip):
     torch = pytest.importorskip("torch")
-    want = next(branch.trajectory(torch, kind, dtype, None, "cpu"))
-    row = next(_branch_run("cpu", dtype, kind, None, skip=True))[0]
-    # It must fail on a weight, even before looking at the counters.
+    reference = branch.make_reference(torch, kind, dtype, None, "cpu")
+    eager = _branch_run("cpu", dtype, kind, None)
+    if skip == "update":
+        monkeypatch.setattr(getattr(ember.optim, kind), "step", lambda self: None)
+    else:
+        monkeypatch.setattr(StepLR, "step", lambda self: None)
+        for k in range(1, 5):
+            row = next(eager)[0]
+            _check_branch(row, reference(k, row), dtype, kind)
+    row = next(eager)[0]
+    want = reference(1 if skip == "update" else 5, row)
+    # Detect the wrong update from weights alone, without rates or counters.
+    actual = {"weight.0": row["weight.0"]}
     with pytest.raises(AssertionError, match=r"weight\.0"):
-        _check_branch(row, want, dtype)
+        _check_branch(actual, {"weight.0": want["weight.0"]}, dtype, kind)

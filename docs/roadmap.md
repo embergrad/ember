@@ -396,9 +396,9 @@ groups of 16 cut median training time from 6.84 s to 3.67 s for Ember and
 from 6.98 s to 4.32 s for PyTorch. Losses and predictions matched bit for
 bit within each framework.
 
-SD19 has been measured once, with other work on the GPU. That run showed no gain
-from grouping. It needs repeated runs on an idle GPU, planned with the 0.6.0
-performance work.
+On SD19, groups of 16 were slower than groups of 1 in both frameworks. We
+measured this in one run with other work on the GPU, so the size of the
+difference isn't settled. Repeated runs on an idle GPU are planned for 0.6.0.
 
 ### 0.6.0 — Review and release
 
@@ -406,6 +406,9 @@ Review the Python and Mojo APIs, update guides, examples and reference
 documentation, and verify the installed packages. Run the full minor-release
 benchmark suite and investigate regressions. Publish the release and its
 versioned results after verification.
+
+- [ ] Repeat the grouped MNIST and SD19 comparison on an idle GPU, with several
+  alternating runs per setup.
 
 **Suggestion:** decide in the API review whether Python `backward` accepts a
 gradient for a vector output, as Mojo does. Only the decision belongs here. The

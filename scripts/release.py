@@ -17,6 +17,9 @@ tag, the release commit, the changelog and GitHub, and the PEP 440 form 0.5.4a1
 for pyproject.toml, uv.lock, the wheel, the sdist and PyPI. Either spelling is
 accepted as input; tags always use the first.
 
+A post-release such as 0.5.7.post1 republishes a release with new metadata or
+docs and the same code. It is spelled the same way everywhere.
+
 A release:
 
 1. checks that the working tree is clean, that HEAD contains origin/master,
@@ -62,12 +65,15 @@ EXCLUDE = "scripts/release-exclude.txt"
 _NUM = r"(0|[1-9]\d*)"
 VERSION_RE = re.compile(
     rf"^{_NUM}\.{_NUM}\.{_NUM}"
-    rf"(?:-(?P<word>alpha|beta|rc)\.(?P<wnum>[1-9]\d*)|(?P<pep>a|b|rc)(?P<pnum>[1-9]\d*))?$"
+    rf"(?:-(?P<word>alpha|beta|rc)\.(?P<wnum>[1-9]\d*)|(?P<pep>a|b|rc)(?P<pnum>[1-9]\d*)"
+    r"|\.post(?P<post>[1-9]\d*))?$"
 )
 PRE_WORDS = {"a": "alpha", "b": "beta", "rc": "rc"}
 PRE_ORDER = {"a": 0, "b": 1, "rc": 2}
-# Subject of a release commit, e.g. "v0.3.0" or "v0.5.4-alpha.1".
-RELEASE_SUBJECT_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)?$")
+# Subject of a release commit, e.g. "v0.3.0", "v0.5.4-alpha.1" or "v0.5.7.post1".
+RELEASE_SUBJECT_RE = re.compile(
+    r"^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+|\.post\d+)?$"
+)
 
 
 class ReleaseError(Exception):
@@ -77,8 +83,11 @@ class ReleaseError(Exception):
 class Version:
     """A release version, with its git and its package spelling."""
 
-    def __init__(self, major: int, minor: int, patch: int, pre: str | None, num: int):
+    def __init__(
+        self, major: int, minor: int, patch: int, pre: str | None, num: int, post: int = 0
+    ):
         self.major, self.minor, self.patch, self.pre, self.num = major, minor, patch, pre, num
+        self.post = post
 
     @property
     def base(self) -> str:
@@ -87,11 +96,15 @@ class Version:
     @property
     def git(self) -> str:
         """0.5.4-alpha.1: tags, release commits, changelog, GitHub."""
+        if self.post:
+            return f"{self.base}.post{self.post}"
         return self.base + (f"-{PRE_WORDS[self.pre]}.{self.num}" if self.pre else "")
 
     @property
     def package(self) -> str:
         """0.5.4a1: pyproject.toml, uv.lock, wheel, sdist and PyPI."""
+        if self.post:
+            return f"{self.base}.post{self.post}"
         return self.base + (f"{self.pre}{self.num}" if self.pre else "")
 
     @property
@@ -104,8 +117,8 @@ class Version:
 
     @property
     def key(self) -> tuple:
-        # A final release sorts after its pre-releases.
-        pre = (3, 0) if self.pre is None else (PRE_ORDER[self.pre], self.num)
+        # A final release sorts after its pre-releases and before its post-releases.
+        pre = (3, self.post) if self.pre is None else (PRE_ORDER[self.pre], self.num)
         return (self.major, self.minor, self.patch, *pre)
 
     def __repr__(self) -> str:
@@ -118,7 +131,7 @@ def parse_version(text: str) -> Version:
     if not m:
         raise ReleaseError(
             f"'{text}' is not a valid version. Use X.Y.Z or X.Y.Z-alpha.N "
-            "(also -beta.N, -rc.N; the package spelling X.Y.ZaN is accepted too)."
+            "(also -beta.N, -rc.N; the package spelling X.Y.ZaN is accepted too) or X.Y.Z.postN."
         )
     major, minor, patch = (int(g) for g in m.group(1, 2, 3))
     if m.group("word"):
@@ -126,7 +139,7 @@ def parse_version(text: str) -> Version:
         return Version(major, minor, patch, pre, int(m.group("wnum")))
     if m.group("pep"):
         return Version(major, minor, patch, m.group("pep"), int(m.group("pnum")))
-    return Version(major, minor, patch, None, 0)
+    return Version(major, minor, patch, None, 0, int(m.group("post") or 0))
 
 
 def check_tag(tag: str, package_version: str) -> Version:

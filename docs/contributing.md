@@ -161,6 +161,9 @@ marks as a pre-release. The package uses the PEP 440 form `0.5.4a1` in `pyprojec
 or `--pre` selects it. `make release VERSION=0.5.4-alpha.1` accepts either spelling and
 always tags `v0.5.4-alpha.1`. A tag spelled `v0.5.4a1` is rejected.
 
+A post-release such as `0.5.7.post1` republishes a release with new metadata or docs and the
+same code. Tag, package and PyPI all use that spelling, and `pip install ember-mojo` selects it.
+
 The script:
 
 1. Checks that you are on `master`, that the working tree is clean, that `HEAD` contains

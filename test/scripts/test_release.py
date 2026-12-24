@@ -37,6 +37,7 @@ class MappingTest(unittest.TestCase):
             "1.0.0-beta.2": ("1.0.0-beta.2", "1.0.0b2", True),
             "1.0.0rc12": ("1.0.0-rc.12", "1.0.0rc12", True),
             "10.20.30": ("10.20.30", "10.20.30", False),
+            "v0.5.7.post12": ("0.5.7.post12", "0.5.7.post12", False),
         }
         for text, (git, package, pre) in cases.items():
             with self.subTest(text):
@@ -53,6 +54,9 @@ class MappingTest(unittest.TestCase):
             "0.5.4-beta.1",
             "0.5.4-rc.1",
             "0.5.4",
+            "0.5.4.post1",
+            "0.5.4.post2",
+            "0.5.4.post10",
             "0.5.5-alpha.1",
             "0.5.10",
             "0.6.0",
@@ -81,6 +85,10 @@ class MappingTest(unittest.TestCase):
             "0.5.4 ",
             "vv0.5.4",
             "0.5.4-alpha.1a1",
+            "0.5.4.post",
+            "0.5.4.post0",
+            "0.5.4-post.1",
+            "0.5.4-alpha.1.post1",
         ]:
             with self.subTest(text):
                 with self.assertRaises(ReleaseError):
@@ -89,6 +97,7 @@ class MappingTest(unittest.TestCase):
     def test_check_tag(self):
         self.assertEqual(check_tag("v0.5.4-alpha.1", "0.5.4a1").package, "0.5.4a1")
         self.assertEqual(check_tag("v0.5.3", "0.5.3").package, "0.5.3")
+        self.assertEqual(check_tag("v0.5.3.post1", "0.5.3.post1").package, "0.5.3.post1")
         for tag, package in [
             ("v0.5.4a1", "0.5.4a1"),  # PEP 440 spelling is not a tag spelling
             ("0.5.4-alpha.1", "0.5.4a1"),  # missing v
@@ -98,6 +107,8 @@ class MappingTest(unittest.TestCase):
             ("v0.5.4-alpha.2", "0.5.4a1"),
             ("v0.5.4-beta.1", "0.5.4a1"),
             ("v0.5.4-alpha", "0.5.4a1"),
+            ("v0.5.4.post1", "0.5.4"),
+            ("v0.5.4", "0.5.4.post1"),
         ]:
             with self.subTest(tag=tag, package=package):
                 with self.assertRaises(ReleaseError):
@@ -177,6 +188,16 @@ class RepositoryTest(unittest.TestCase):
         notes = release.release_notes("0.5.4")
         self.assertIn("Schedulers", notes)
         self.assertNotIn("Toolchain move", notes)
+
+    def test_post_release_follows_its_release(self):
+        self.assertEqual(release.check_version("0.5.3.post1").tag, "v0.5.3.post1")
+        self.commit("v0.5.3.post1")
+        self.git("tag", "-a", "v0.5.3.post1", "-m", "v0.5.3.post1")
+        self.assertEqual(release.release_tags()[:2], ["v0.5.3.post1", "v0.5.3"])
+        notes = release.release_notes("0.5.3.post1")
+        self.assertIn("Toolchain move", notes)
+        self.assertNotIn("post1", notes)
+        self.assertEqual(release.check_version("0.5.4").tag, "v0.5.4")
 
     def test_duplicate_aliases_fail(self):
         self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "x")

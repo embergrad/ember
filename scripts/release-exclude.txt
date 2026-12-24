@@ -156,3 +156,7 @@ ac44e39236268efeeb6d4f8e45ccae77850a9ce2  # Plan Hugging Face Hub support for 1.
 57c6fc2b81d021c523ced978a6a40c142b91ecb7  # Plan character GPT and KWT-1 before GPT-2 and Whisper Tiny imports
 424e94cc0f1cf1e69bc87f5257c6ed348f3ae065  # Mark the verified 0.5.7 roadmap items complete
 3c88c540d88bc09705a9d7f12983ec7b83795b49  # Plan publishing YOLOv1 on the Hugging Face Hub and update its SGD status
+
+# 0.5.7.post1: YOLOv1 plan
+1f1f8bd2a26df06a98822861ad4d8ee4c1e8f61e  # Decide on non-commercial terms for the published YOLOv1 weights
+5f7e28c3271a98fd3a91f8def6d32b4fd364e6ad  # Identify which original YOLOv1 weights match the paper

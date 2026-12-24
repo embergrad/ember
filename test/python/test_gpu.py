@@ -540,6 +540,70 @@ def test_capture_raises_what_step_raises():
     graph.replay()
 
 
+def test_failed_adam_capture_preserves_state():
+    torch = pytest.importorskip("torch")
+    from branch_reference import UPDATE
+
+    def train(fail):
+        p, q = (ember.nn.Parameter([v], device="gpu") for v in (2.0, -1.0))
+        opt = ember.optim.Adam([p, q], lr=0.1)
+        x = ember.Tensor.zeros((1,), device="gpu")
+
+        def snapshot():
+            ember.gpu.Stream().synchronize()
+            return {"p": p.numpy(), "q": q.numpy(), **opt.state_dict()}
+
+        def step():
+            tape = ember.autograd.Tape()
+            opt.zero_grad()
+            batch = tape.input(x)
+            (tape.param(p) * batch + tape.param(q) * (batch * batch)).sum().backward()
+            opt.step()
+
+        x.copy_from([3])
+        step()
+        if fail:
+            before = snapshot()
+            for i in range(2):
+                assert before[f"step.{i}"] == 1
+                assert before[f"exp_avg.{i}"].item() != 0
+                assert before[f"exp_avg_sq.{i}"].item() > 0
+
+            def abort():
+                step()
+                raise RuntimeError("after Adam step")
+
+            x.copy_from([5])
+            with pytest.raises(Exception, match="after Adam step"):
+                ember.capture(abort)
+            after = snapshot()
+            for key in before:
+                assert after[key].tobytes() == before[key].tobytes(), key
+            # Recording can mark a gradient present without computing it.
+            opt.zero_grad()
+            assert p.grad is None and q.grad is None
+
+        graph = ember.capture(step)
+        x.copy_from([-2])
+        graph.replay()
+        return snapshot()
+
+    actual, control = train(True), train(False)
+    for key in control:
+        assert actual[key].tobytes() == control[key].tobytes(), key
+    p, q = (torch.nn.Parameter(torch.tensor([v])) for v in (2.0, -1.0))
+    opt = torch.optim.Adam([p, q], lr=0.1)
+    for x in (3, -2):
+        opt.zero_grad()
+        (p * x + q * x**2).sum().backward()
+        opt.step()
+    for i, (name, param) in enumerate((("p", p), ("q", q))):
+        np.testing.assert_allclose(actual[name], param.detach().numpy(), **UPDATE)
+        assert actual[f"step.{i}"] == opt.state[param]["step"].item() == 2
+        for key in ("exp_avg", "exp_avg_sq"):
+            np.testing.assert_allclose(actual[f"{key}.{i}"], opt.state[param][key].numpy(), **UPDATE)
+
+
 def test_float32_matmul_precision():
     assert ember.get_float32_matmul_precision() == "highest"
     with pytest.raises(Exception, match="highest"):

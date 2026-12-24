@@ -18,9 +18,12 @@ import pytest
 
 import ember
 import ember.nn.functional as F
+import branch_reference as branch
+from ember.optim.lr_scheduler import StepLR
 
 RNG = np.random.default_rng(7)
 TOL = {"rtol": 1e-4, "atol": 1e-5}
+GPU = pytest.param("gpu", marks=pytest.mark.skipif(not ember.gpu_count(), reason="GPU"))
 
 
 def rand(*shape):
@@ -853,3 +856,168 @@ def test_cnn_matches_torch():
         opt.step()
         opt.zero_grad()
         ref_opt.step()
+
+
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "replay"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("cut, slope", [(None, [-3, -2]), (1, [2, -3]), (0, [-5, 1])])
+def test_shared_branch_gradient(mode, dtype, reverse, cut, slope):
+    if mode != "cpu" and not ember.gpu_count():
+        pytest.skip("requires GPU")
+    torch = pytest.importorskip("torch")
+    device = "cpu" if mode == "cpu" else "gpu"
+    p = ember.nn.Parameter([2, 1], device=device)
+    opt = ember.optim.SGD([p], lr=0.125)
+    x = ember.Tensor.zeros((2,), device=device)
+    weights = np.array([[2, -3], [-5, 1]], np.float32)
+    w = [ember.Tensor(row, device=device) for row in weights]
+    out = ember.Tensor.zeros((), device=device)
+    tape = ember.autograd.Tape(dtype)
+
+    def step():
+        opt.zero_grad()
+        h = tape.param(p) * tape.input(x)
+        terms = []
+        for i in ((1, 0) if reverse else (0, 1)):
+            edge = h.detach() if i == cut else h
+            assert edge.requires_grad == (i != cut)
+            terms.append(edge * tape.input(w[i]))
+        loss = (terms[0] + terms[1]).sum()
+        out.copy_from(loss)
+        tape.backward(loss)
+        opt.step()
+        tape.reset()
+
+    run = ember.capture(step).replay if mode == "replay" else step
+    expected = np.array([2, 1], np.float32)
+    ref = torch.nn.Parameter(torch.tensor(expected))
+    for batch in np.array([[3, 0], [-2, 4]], np.float32):
+        # The first coordinate isolates 2h - 5h = -18; the second replay
+        # changes both coordinates and uses the preceding update.
+        x.copy_from(batch)
+        run()
+        ref.grad = None
+        h = ref * torch.tensor(batch)
+        a, b = (h.detach() if i == cut else h for i in range(2))
+        loss = (a * torch.tensor(weights[0]) + b * torch.tensor(weights[1])).sum()
+        loss.backward()
+        assert out.item() == loss.item() == np.dot(expected * batch, [-3, -2])
+        grad = batch * np.array(slope, np.float32)
+        np.testing.assert_array_equal(p.grad, grad)
+        np.testing.assert_array_equal(ref.grad.numpy(), grad)
+        expected -= 0.125 * grad
+        with torch.no_grad():
+            ref -= 0.125 * ref.grad
+        np.testing.assert_array_equal(p.numpy(), expected)
+        np.testing.assert_array_equal(ref.detach().numpy(), expected)
+
+
+def _branch_run(device, dtype, kind, detach, *, replay=False, resume=None, skip=False):
+    model = ember.nn.Sequential(
+        ember.nn.Linear(3, 4, device=device), ember.nn.SiLU(),
+        ember.nn.Linear(4, 3, device=device),
+    )
+    params = model.parameters()
+    for p, w in zip(params, branch.WEIGHTS, strict=True):
+        p.assign(w)
+    opt = getattr(ember.optim, kind)(
+        [{"params": params[:2]}, {"params": params[2:], "lr": 0.02}], lr=0.1,
+        **({"momentum": 0.9} if kind == "SGD" else {}),
+    )
+    schedule = StepLR(opt, 2, gamma=0.5)
+    start = 0
+    if resume is not None:
+        start = ember.checkpoint.load(resume / "model.npz", model, opt)
+        assert start == 2
+        with np.load(resume / "lr.npz", allow_pickle=False) as state:
+            schedule.load_state_dict(state, step=start)
+
+    tape = ember.autograd.Tape(dtype)
+    x = ember.Tensor.zeros((2, 3), device=device)
+    y = ember.Tensor.zeros((2,), dtype="int32", device=device)
+    left, right = (ember.Tensor(w, device=device) for w in (branch.LEFT, branch.RIGHT))
+    scores = ember.Tensor.zeros((2, 3), device=device)
+    out = ember.Tensor.zeros((), device=device)
+
+    def step():
+        opt.zero_grad()
+        h = model[1](model[0](tape.input(x)))
+        a = h.detach() if detach == "left" else h
+        b = h.detach() if detach == "right" else h
+        logits = model[2](a * tape.input(left) + b * tape.input(right))
+        scores.copy_from(logits)
+        loss = F.cross_entropy(logits, y)
+        out.copy_from(loss)
+        tape.backward(loss)
+        if not skip:
+            opt.step()
+        tape.reset()
+
+    run = ember.capture(step).replay if replay else step
+    for k, (xb, yb) in enumerate(branch.BATCHES[start:], start + 1):
+        rates = np.array([g["lr"] for g in opt.param_groups])
+        x.copy_from(xb)
+        y.copy_from(yb)
+        run()
+        row = {"loss": out.numpy(), "logits": scores.numpy(), "rates": rates}
+        for i, p in enumerate(params):
+            row[f"grad.{i}"] = p.grad
+            row[f"weight.{i}"] = p.numpy()
+        for key, value in opt.state_dict().items():
+            if key.startswith(("step.", "exp_avg.", "exp_avg_sq.", "momentum_buffer.")):
+                row[key] = value
+        schedule.step()
+        yield row, model, opt, schedule
+
+
+def _check_branch(row, expected, dtype, *, exact=False):
+    assert row.keys() == expected.keys()
+    for key, got in row.items():
+        want = expected[key]
+        field = key.split(".")[0]
+        assert got.shape == want.shape and got.dtype == want.dtype, key
+        assert np.isfinite(got).all() and np.isfinite(want).all(), key
+        if exact or field in ("step", "rates"):
+            assert got.tobytes() == want.tobytes(), key
+            continue
+        tol = branch.FP32 if field in ("grad", "logits", "loss") else branch.UPDATE
+        if dtype == "bfloat16":
+            tol = branch.BF16[field]
+        np.testing.assert_allclose(got, want, **tol, err_msg=key)
+    np.testing.assert_array_equal(row["logits"].argmax(1), expected["logits"].argmax(1))
+
+
+@pytest.mark.parametrize("device", ["cpu", GPU])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("kind", ["SGD", "Adam"])
+@pytest.mark.parametrize("detach", [None, "left", "right"])
+def test_shared_branch_training(tmp_path, device, dtype, kind, detach):
+    torch = pytest.importorskip("torch")
+    args = device, dtype, kind, detach
+    reference = branch.trajectory(torch, kind, dtype, detach, "cuda" if device == "gpu" else "cpu")
+    eager = _branch_run(*args)
+    replay = device == "gpu"
+    recorded = _branch_run(*args, replay=True) if replay else None
+    for k, (want, (row, model, opt, schedule)) in enumerate(zip(reference, eager, strict=True), 1):
+        _check_branch(row, want, dtype)
+        if replay:
+            actual, model, opt, schedule = next(recorded)
+            _check_branch(actual, row, dtype, exact=True)
+        if k == 2:
+            ember.checkpoint.save(tmp_path / "model.npz", model, opt, step=k)
+            np.savez(tmp_path / "lr.npz", **schedule.state_dict(step=k))
+            restarted = _branch_run(*args, replay=replay, resume=tmp_path)
+        if k > 2:
+            _check_branch(next(restarted)[0], row, dtype, exact=True)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("kind", ["SGD", "Adam"])
+def test_shared_branch_detects_skipped_update(dtype, kind):
+    torch = pytest.importorskip("torch")
+    want = next(branch.trajectory(torch, kind, dtype, None, "cpu"))
+    row = next(_branch_run("cpu", dtype, kind, None, skip=True))[0]
+    # It must fail on a weight, even before looking at the counters.
+    with pytest.raises(AssertionError, match=r"weight\.0"):
+        _check_branch(row, want, dtype)

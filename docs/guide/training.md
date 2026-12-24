@@ -440,6 +440,51 @@ round to Float32 first. For Python's starting bits, call
 as in the first example. Use it also for edits too small to change a
 Float32 value.
 
+## Share a value between branches
+
+When two branches use the same value, their gradients add. Call `detach` to
+stop the gradient of one branch. The other branch still sends back its full
+gradient, and the loss does not change. The code comes from
+[`examples/branches.py`](https://github.com/nico-byte/ember/blob/master/examples/branches.py)
+and [`examples/branches.mojo`](https://github.com/nico-byte/ember/blob/master/examples/branches.mojo).
+
+=== "Python"
+
+    ```python
+    --8<-- "examples/branches.py:scalar"
+    ```
+
+=== "Mojo"
+
+    ```mojo
+    --8<-- "examples/branches.mojo:detach"
+    ```
+
+    The Mojo example continues with the same loss, `2 * first - 5 * second`.
+
+With `p = 2` and an input of 3, the shared value is 6 and the loss is -18:
+
+| Gradient flows through | Gradient of `p` |
+| --- | --- |
+| Both branches | 6 - 15 = -9 |
+| The first only | 6 |
+| The second only | -15 |
+
+As in PyTorch, the detached value shares its data with the original. Do not
+overwrite either one before `backward`.
+
+A common use is a second head that observes a network without changing how
+its shared layers learn. Here `probe` trains on the output of the encoder,
+but only the loss of `head` reaches the encoder:
+
+```python
+--8<-- "examples/branches.py:model"
+```
+
+Remove `.detach()` to train the encoder on the sum of both gradients. To stop
+a whole layer from learning instead, freeze its parameters with
+[`requires_grad_(False)`](../autograd/design.md#gradient-controls).
+
 ## On the GPU
 
 Create the layers on the GPU and move each batch there. Everything else stays the same:
@@ -527,6 +572,25 @@ var loss = F.cross_entropy(tape, logits, labels)
 tape.backward(loss)  # writes float32 gradients into layer.weight and layer.bias
 opt.step()  # an SGD[DType.float32] or Adam[DType.float32]
 ```
+
+In Python, pass the dtype to the tape. Layers then need no `param_cast`.
+This step trains the two heads from [Share a value between branches](#share-a-value-between-branches):
+
+```python
+--8<-- "examples/branches.py:train"
+```
+
+`detach` works the same way on a bfloat16 tape. In Mojo, copy the loss to a
+float32 output with a cast:
+
+```mojo
+--8<-- "examples/branches.mojo:mixed"
+```
+
+The branches compute in bfloat16, so their gradients round before they reach
+the float32 parameter. Losses and weights therefore differ slightly from a
+float32 run. Unlike `torch.autocast`, which picks a dtype for each operation,
+Ember casts values as they enter the tape.
 
 See [mixed-precision training](../performance/gpu-training.md#mixed-precision-training)
 for accumulation and rounding rules. The [benchmark reports](../performance/results.md)

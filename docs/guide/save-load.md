@@ -156,47 +156,71 @@ after the update and any scheduler call due at that point. Pass the same
 completed update count to both saves. For example, after two epochs of
 25 updates each, `step` is 50 even if `schedule.last_epoch` is only 2.
 
+The code below comes from
+[`examples/resume.py`](https://github.com/nico-byte/ember/blob/master/examples/resume.py).
+It calls the scheduler after each update. Updates 1 to 4 use the rates 0.1
+and 0.02, and updates 5 to 8 use 0.05 and 0.01. Build the model, the
+optimizer groups and the scheduler in one function, so that a new process
+repeats the same setup:
+
 ```python
-from ember.optim.lr_scheduler import StepLR
-
-model = build()
-opt = ember.optim.SGD(model.parameters(), lr=0.1)
-schedule = StepLR(opt, step_size=3, gamma=0.5)
-
-# ... two epochs, calling schedule.step() after each epoch ...
-completed = 50
-ember.checkpoint.save("run7-50.npz", model, opt, step=completed)
-np.savez("run7-50-lr.npz", **schedule.state_dict(step=completed))
+--8<-- "examples/resume.py:build"
 ```
 
-Use unique names for each run and step. If you keep a manifest pointing
-to the latest pair, publish it only after both writes succeed. A step
-check catches a mismatched step even when rates agree, but cannot tell
-two identical configurations from different runs apart.
+Save both files between updates:
 
-Rebuild the same groups and scheduler **before loading**. Constructors
+```python
+--8<-- "examples/resume.py:save"
+```
+
+Give each run its own directory and each save a new name. `latest` changes
+only when both files exist, so an interrupted save leaves the previous pair
+in use after a crash of the program. The files are not flushed to disk, so a
+power failure can still damage the newest pair. Keep the previous one. A step check catches a mismatched step even when rates agree, but
+cannot tell two identical configurations from different runs apart.
+
+In the new process, build all three objects **before loading**. Constructors
 such as `OneCycleLR` set rates and momentum. Loading the optimizer second
 replaces those initial settings with the ones used at the save point.
 
 ```python
-model = build()
-opt = ember.optim.SGD(model.parameters(), lr=0.1)
-schedule = StepLR(opt, step_size=3, gamma=0.5)
-completed = ember.checkpoint.load("run7-50.npz", model, opt)
-with np.load("run7-50-lr.npz", allow_pickle=False) as state:
-    schedule.load_state_dict(state, step=completed)
+--8<-- "examples/resume.py:load"
 ```
 
-Resume **without another scheduler call**. Here update 51 still uses 0.1.
-The call after epoch 3 halves the rate for update 76. Recapture graphs
-that recorded the optimizer step before replaying them.
+Resume **without another scheduler call**. The saved schedule already
+contains the last one:
+
+| Saved after | Rates of the next update | When the rates change |
+| --- | --- | --- |
+| Update 3 | 0.1 and 0.02 | After update 4, in the resumed run |
+| Update 4 and its scheduler call | 0.05 and 0.01 | Already done, and saved with the pair |
+
+Capture GPU graphs **after loading**. A graph that recorded the optimizer
+step before a restore raises an error on replay. An ordinary rate change
+needs no new capture.
+
+```python
+--8<-- "examples/resume.py:train"
+```
+
+The example resumes from both saves in a new process, on the CPU and with a
+captured GPU step. It compares the rates and losses of the remaining
+updates, the final weights, momentum buffers, scheduler state and random
+state with a run that never stopped. They must match bit for bit. Expect
+this only on the same device with the same versions and settings.
+
+The checkpoint restores Ember's random stream, so `ember.randn` continues
+where it stopped. Restore these parts yourself:
+
+- The position in your data. In the example, `completed` selects the batch.
+- The generators of NumPy, Python and other libraries.
+- `LambdaLR` functions and any state they use.
 
 Scheduler state v1 contains numeric arrays for configuration, base,
 current and last rates, progress and history, including the children of
-`SequentialLR`. Rebuild `LambdaLR` functions and restore their external
-state yourself. Loading checks the step, optimizer kind, ordered group
-sizes, rates and schedule configuration. If it fails, reload a matching
-pair before continuing. The optimizer has already been restored.
+`SequentialLR`. Loading checks the step, optimizer kind, ordered group
+sizes, rates and schedule configuration. **If it fails, reload a matching
+pair before continuing.** The optimizer has already been restored.
 
 To **start a new schedule** instead, load the optimizer first and then
 construct the scheduler. Optimizer state v3 keeps the current rates but
@@ -299,19 +323,24 @@ set_rng_state(rng)
 ```
 
 With a scheduler, take a `SchedulerState` alongside the optimizer snapshot.
-Keep the completed update count with the pair. As in the
-[Python example](#resume-a-schedule), construct the matching scheduler
-before restoring and pass the original optimizer to both scheduler calls:
+Keep the completed update count with the pair. Pass the original optimizer
+to both scheduler calls. This code comes from
+[`examples/resume.mojo`](https://github.com/nico-byte/ember/blob/master/examples/resume.mojo):
 
 ```mojo
-var completed = 50
-var optimizer_state = optimizer.state_dict()
-var schedule_state = schedule.state_dict(optimizer, step=completed)
-
-# After restoring the model, before the next update or capture:
-optimizer.load_state_dict(optimizer_state)
-schedule.load_state_dict(optimizer, schedule_state, step=completed)
+--8<-- "examples/resume.mojo:save"
 ```
+
+To go back to that point, restore all four before the next update:
+
+```mojo
+--8<-- "examples/resume.mojo:restore"
+```
+
+To restore into new objects instead, build the same model, optimizer groups
+and scheduler first, as in the [Python example](#resume-a-schedule). Mojo
+keeps these snapshots in memory. To continue in a new process, use the
+Python checkpoint.
 
 For native SGD and RMSprop, the optimizer snapshot alone can retain only
 the precision of its stored rates. The paired scheduler snapshot restores

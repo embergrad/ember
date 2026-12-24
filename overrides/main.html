@@ -4,7 +4,7 @@
   <nav class="md-header__inner md-grid" aria-label="Main">
     <label class="md-header__button md-icon" for="__drawer" aria-label="Navigation">{% include '.icons/material/menu.svg' %}</label>
     <a class="brand" href="{{ nav.homepage.url|url }}" aria-label="Ember home">
-      <svg width="25" height="25" viewBox="0 0 25 25" aria-hidden="true"><path fill="currentColor" d="M7 3H24L21 8H4ZM4 10H20L17 15H1ZM1 17H16L13 22H4Z"/></svg>Ember<small>{{ config.extra.version }}</small>
+      <svg width="25" height="25" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><use href="{{ config.theme.logo|url }}#mark"/></svg>Ember<small>{{ config.extra.version }}</small>
     </a>
     {% include 'partials/tabs.html' %}
     <div class="md-header__title" data-md-component="header-title"><div class="md-header__ellipsis"><div data-md-component="header-topic"></div></div></div>

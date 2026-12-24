@@ -16,6 +16,8 @@ plugins:
 theme:
   variant: classic
   custom_dir: overrides
+  logo: assets/ember.svg
+  favicon: assets/ember.svg
   font: false
   palette:
     - media: "(prefers-color-scheme: light)"

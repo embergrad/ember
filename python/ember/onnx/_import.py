@@ -227,6 +227,7 @@ class _Chain:
         self.x = graph.input[0].name
         tensor = graph.input[0].type.tensor_type
         self.source = tensor.elem_type
+        self.storage = onnx.helper.tensor_dtype_to_np_dtype(self.source)
         self.shape = tuple(d.dim_value for d in tensor.shape.dim)
         if not self.shape:
             raise ValueError(f"input {self.x!r}: expected a batch dimension")
@@ -237,6 +238,8 @@ class _Chain:
             out = node.output[0]
             if node.op_type == "Constant":
                 if attrs.keys() == {"value_float"} and self.source == self.types.FLOAT:
+                    if not math.isfinite(attrs["value_float"]):
+                        raise ValueError(f"{_label(node)}: nonfinite model data")
                     constants[out] = np.array(attrs["value_float"], np.float32)
                 elif attrs.keys() != {"value"}:
                     raise ValueError(f"{_label(node)}: expected one tensor constant")
@@ -390,7 +393,11 @@ class _Chain:
         value = self.constants.get(key)
         if value is None or value.dtype != np.float32 or value.shape != ():
             raise ValueError(f"{_label(node)}: expected FP32 scalar {key!r}")
-        if expected is not None and value.item() != np.float32(expected):
+        # Match a formula's literal at the file's precision, not with an
+        # epsilon that could turn a different function into an Ember layer.
+        if expected is not None and value.item() != np.float32(
+            self.storage.type(expected)
+        ):
             raise ValueError(f"{_label(node)}: expected scalar {expected}")
         self.take(op, self.x, key, boolean=op == "Greater")
         return value.item()

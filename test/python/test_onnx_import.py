@@ -186,6 +186,65 @@ def test_transposed_matmul_and_identity_bias(tmp_path):
     np.testing.assert_array_equal(model(x), x @ weight.T + bias)
 
 
+def test_opset18_pool_with_unused_indices_reshape_and_scaled_softplus(tmp_path):
+    nodes = [
+        helper.make_node("MaxPool", ["x"], ["m", "indices"], kernel_shape=[2, 2]),
+        helper.make_node("Reshape", ["m", "target"], ["f"]),
+        helper.make_node("Constant", [], ["beta"], name="scale", value_float=2.0),
+        helper.make_node("Mul", ["f", "beta"], ["z"]),
+        helper.make_node("Softplus", ["z"], ["s"]),
+        helper.make_node("Div", ["s", "beta"], ["y"]),
+    ]
+    shape = (2, 1, 3, 4)
+    target = helper.make_tensor("target", T.INT64, [2], [0, -1])
+    model = graph(nodes, [target], shape=shape, output=(2, 6))
+    model.ir_version = 8
+    model.opset_import[0].version = 18
+    x = np.arange(-12, 12, dtype=np.float32).reshape(shape)
+    pooled = x[:, :, 1:, 1:].reshape(2, 6)
+    np.testing.assert_allclose(
+        load(tmp_path, model)(x), np.logaddexp(0, 2 * pooled) / 2, atol=1e-6
+    )
+    model.graph.node[2].attribute[0].f = np.inf
+    with pytest.raises(ValueError, match="scale.*nonfinite"):
+        load(tmp_path, model)
+
+
+@pytest.mark.parametrize(
+    "op, key, value",
+    [
+        ("Gemm", "alpha", 2.0),
+        ("Gemm", "beta", 0.0),
+        ("Gemm", "transA", 1),
+        ("Conv", "group", 2),
+        ("Conv", "dilations", [2, 2]),
+        ("Conv", "auto_pad", "SAME_UPPER"),
+        ("Conv", "pads", [0, 0, 1, 1]),
+    ],
+)
+def test_unsupported_affine_attribute(tmp_path, op, key, value):
+    node = helper.make_node(op, ["x", "w"], ["y"], name="projection", **{key: value})
+    shape = (2, 3) if op == "Gemm" else (2, 3, 5, 5)
+    w = np.ones((3, 3) if op == "Gemm" else (3, 3, 1, 1), np.float32)
+    with pytest.raises(ValueError, match=f"projection.*{key}"):
+        load(
+            tmp_path,
+            graph(
+                [node],
+                [onnx.numpy_helper.from_array(w, "w")],
+                shape=shape,
+                output=shape,
+            ),
+        )
+
+
+def test_duplicate_definition(tmp_path):
+    node = helper.make_node("Relu", ["x"], ["y"], name="shadow")
+    weight = onnx.numpy_helper.from_array(np.ones((2, 3), np.float32), "y")
+    with pytest.raises(ValueError, match="'y'"):
+        load(tmp_path, graph([node], [weight]))
+
+
 @pytest.mark.parametrize(
     "op, attrs, reason",
     [

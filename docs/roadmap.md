@@ -69,6 +69,11 @@ momentum SGD, weight decay, scheduling and LeakyReLU as they become available.
 Feed gaps in convolution, pooling and dropout support into 0.7. Reproducing
 the paper's results is independent of the 0.6.0 release.
 
+The trained detector is planned as the first Ember model on the
+[Hugging Face Hub](#10-the-api-is-frozen) in 1.0. Publish it with its measured
+VOC 2007 test score and any differences from the paper. Before that, check that
+the terms of the training data and any imported weights allow it.
+
 ### OI-20 and Spark
 
 This experiment runs alongside the release milestones. It has no bearing on
@@ -526,6 +531,7 @@ normal step.
 - [ ] [Hugging Face Hub support](https://huggingface.co/docs/hub/en/models-adding-libraries).
   Upload a trained model from Python with a model card, and load it again by its Hub name.
   Register Ember with the Hub, so that model pages name the library and show how to load the model.
+  The first Ember model there is the [YOLOv1 reproduction](#parallel-work-yolov1-reproduction).
 
 Not in 1.0:
 

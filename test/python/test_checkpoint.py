@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 import numpy as np
 import pytest
+from fixtures.resume_056 import generate as old
 
 import ember
 from ember.optim import SGD, Adam, lr_scheduler
@@ -594,6 +595,67 @@ def test_sequence_with_another_child_never_resumes(tmp_path):
     assert [child.last_epoch for child in other.schedule._schedulers] == [0, -1]
     with pytest.raises(RuntimeError, match="restore the paired"):
         other.schedule.step()
+
+
+def load_056(case, save, device):
+    """A 0.5.6 checkpoint in objects built with other settings, the path of
+    its pair, and what 0.5.6 had after each of the next two updates."""
+    if device == "gpu" and not ember.gpu_count():
+        pytest.skip("GPU")
+    ember.seed(99)
+    run = old.build(case, rates=(0.7, 0.3), device=device)
+    stem = Path(old.__file__).parent / f"{case}-{save}"
+    with np.load(f"{stem}-expected.npz", allow_pickle=False) as archive:
+        after = dict(archive)
+    assert ember.checkpoint.load(f"{stem}.npz", *run[:2]) == save
+    assert ember.rand((5,)).numpy().tobytes() == after["rand"].tobytes()
+    return run, stem, after
+
+
+def after_056(after, k):
+    return {key[2:]: x for key, x in after.items() if key.startswith(f"{k}.")}
+
+
+SAVES_056 = pytest.mark.parametrize(
+    "case,save", [(case, k) for case, saves in old.SAVES.items() for k in saves]
+)
+
+
+@SAVES_056
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_resume_a_056_pair(case, save, device):
+    run, stem, after = load_056(case, save, device)
+    with np.load(f"{stem}-lr.npz", allow_pickle=False) as state:
+        run[2].load_state_dict(state, step=save)
+    for k, grad in zip((save + 1, save + 2), after["grads"]):
+        old.advance(case, *run, k, grad)
+        same_bits(old.state(*run, k), after_056(after, k))
+
+
+@SAVES_056
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_resume_a_056_checkpoint_without_its_schedule(case, save, device):
+    (model, opt, _), stem, after = load_056(case, save, device)
+    with np.load(f"{stem}.npz", allow_pickle=False) as archive:
+        rates = archive["optimizer.lr"].tolist()
+    # A new schedule starts at the restored rates.
+    fresh = lr_scheduler.StepLR(opt, 100)
+    assert fresh.state_dict(step=save)["bases"].tolist() == rates
+    old.advance(case, model, opt, fresh, save + 1, after["grads"][0])
+    assert opt._opt.rates() == rates
+
+    def trained(state):
+        # 0.5.6 went on to change the rates, so leave those out.
+        return {
+            key: x
+            for key, x in state.items()
+            if not key.startswith("schedule.") and key != "optimizer.lr"
+        }
+
+    same_bits(
+        trained(old.state(model, opt, fresh, save + 1)),
+        trained(after_056(after, save + 1)),
+    )
 
 
 if __name__ == "__main__":

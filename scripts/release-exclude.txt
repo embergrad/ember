@@ -145,3 +145,14 @@ a5b1ddf3649004066b61bd52a5afc42b44109003  # Name the activation option in the er
 6ca181351edb5c4cdcd2917ec0619f42d9e842bb  # Mark the 0.5.6 activation milestone complete
 87f89bcb0a4ca98de69b249dcd83a75d8f37964f  # Keep the activation names whole in the guide's first table
 9fc899ac736f60eb17cedb2fd3bf82397e013593  # Describe the finished Softplus, ELU and view support as shipped in 0.5.6
+
+# 0.5.7: roadmap plans and status
+bd54d2fdd1c66cc0a495108a3edb586921616486  # Leave the 0.5.6 roadmap and guide follow-up out of the next release notes
+900f1aae0a88ee2cc15f9804af8af446f4ff078c  # Plan ONNX export and import for 0.5.7 and list its open checks
+36dcf660224d6a6b57568a9a8ce9e60adbc4d599  # Keep ONNX export of recorded models and compiled formulas planned for 0.10
+ac44e39236268efeeb6d4f8e45ccae77850a9ce2  # Plan Hugging Face Hub support for 1.0
+7a4cf4a052c3dc04420154980f18f9016db72207  # Plan the YOLOv1 reproduction as the first Ember model on the Hugging Face Hub
+2a865a291ff51f0595003afbe45877a2484b7bee  # Map YOLOv1, GPT and speech training to the 0.7 through 0.10 milestones
+57c6fc2b81d021c523ced978a6a40c142b91ecb7  # Plan character GPT and KWT-1 before GPT-2 and Whisper Tiny imports
+424e94cc0f1cf1e69bc87f5257c6ed348f3ae065  # Mark the verified 0.5.7 roadmap items complete
+3c88c540d88bc09705a9d7f12983ec7b83795b49  # Plan publishing YOLOv1 on the Hugging Face Hub and update its SGD status

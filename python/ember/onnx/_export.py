@@ -44,8 +44,14 @@ def _spatial(shape, kernel, stride, padding, path):
     return output
 
 
-def export(model: nn.Sequential, input_shape, path: str | os.PathLike) -> None:
-    """Save a fixed-shape float32 inference model (ONNX opset 20, IR 9).
+def export(
+    model: nn.Sequential,
+    input_shape,
+    path: str | os.PathLike,
+    *,
+    dtype: str = "float32",
+) -> None:
+    """Save a fixed-shape inference model (ONNX opset 20, IR 9 by default).
 
     Install ``ember-mojo[onnx]``. Call outside GPU capture: parameters are
     copied to the host. Export uses the float32 masters even after BF16 training.
@@ -55,8 +61,23 @@ def export(model: nn.Sequential, input_shape, path: str | os.PathLike) -> None:
         Linear, Conv2d, MaxPool2d, Flatten and built-in activations are supported.
     :param input_shape: Positive integer dimensions including the batch dimension.
     :param path: Destination file. A successful export replaces it atomically.
+    :param dtype: File input, output and weight type. ``"float16"``, ``"bfloat16"``
+        (opset 22, IR 10) and ``"float64"`` explicitly convert the float32 model.
+        Conversion may round values. Check your runtime's operator support.
     """
     onnx = require_onnx()
+    types = {
+        "float32": onnx.TensorProto.FLOAT,
+        "float16": onnx.TensorProto.FLOAT16,
+        "float64": onnx.TensorProto.DOUBLE,
+        "bfloat16": onnx.TensorProto.BFLOAT16,
+    }
+    if not isinstance(dtype, str) or dtype not in types:
+        raise ValueError(f"export dtype must be one of {', '.join(types)}")
+    elem_type = types[dtype]
+    storage = onnx.helper.tensor_dtype_to_np_dtype(elem_type)
+    # Conv, MaxPool, Elu and Softplus first admit BF16 in opset 22.
+    opset, ir_version = (22, 10) if dtype == "bfloat16" else (OPSET, IR_VERSION)
     if type(model) is not nn.Sequential:
         raise TypeError("export expects an nn.Sequential without a custom forward")
     shape = tuple(_size(n, "input_shape dimension") for n in input_shape)
@@ -67,10 +88,18 @@ def export(model: nn.Sequential, input_shape, path: str | os.PathLike) -> None:
         raise ValueError("export requires a nonempty Sequential")
 
     helper = onnx.helper
-    source = helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, shape)
+    source = helper.make_tensor_value_info("input", elem_type, shape)
     nodes = []
     initializers = []
     names = {}
+
+    def initializer(data, name):
+        with np.errstate(over="ignore"):
+            array = data.astype(storage, copy=False)
+        if not np.isfinite(array).all():
+            raise ValueError(f"{name}: expected finite values in {dtype}")
+        initializers.append(onnx.numpy_helper.from_array(array, name))
+        return name
 
     def parameter(p, name, expected):
         if type(p) is not nn.Parameter:
@@ -78,8 +107,7 @@ def export(model: nn.Sequential, input_shape, path: str | os.PathLike) -> None:
         if p.shape != expected:
             raise ValueError(f"{name}: expected shape {expected}, got {p.shape}")
         if id(p) not in names:
-            names[id(p)] = name
-            initializers.append(onnx.numpy_helper.from_array(p.numpy(), name))
+            names[id(p)] = initializer(p.numpy(), name)
         return names[id(p)]
 
     def emit(op, inputs, output, **attrs):
@@ -155,13 +183,10 @@ def export(model: nn.Sequential, input_shape, path: str | os.PathLike) -> None:
             emit("Mul", [x, sigmoid], y)
         elif kind is nn.Softplus:
             beta, threshold = _softplus_options(layer.beta, layer.threshold)
-            b, t = name + ".beta", name + ".threshold"
-            initializers.append(
-                onnx.numpy_helper.from_array(np.array(beta, np.float32), b)
-            )
-            initializers.append(
-                onnx.numpy_helper.from_array(np.array(threshold, np.float32), t)
-            )
+            b = initializer(np.array(beta, np.float32), name + ".beta")
+            t = initializer(np.array(threshold, np.float32), name + ".threshold")
+            if np.array(beta, np.float32).astype(storage).item() == 0:
+                raise ValueError(f"{name}.beta: rounds to zero in {dtype}")
             z = emit("Mul", [x, b], name + ".scaled")
             p = emit("Softplus", [z], name + ".softplus")
             curve = emit("Div", [p, b], name + ".curve")
@@ -171,13 +196,13 @@ def export(model: nn.Sequential, input_shape, path: str | os.PathLike) -> None:
             raise TypeError(f"{name}: unsupported ONNX layer {kind.__name__}")
         x = y
 
-    target = helper.make_tensor_value_info("output", onnx.TensorProto.FLOAT, shape)
+    target = helper.make_tensor_value_info("output", elem_type, shape)
     graph = helper.make_graph(nodes, "Sequential", [source], [target], initializers)
     proto = helper.make_model(
         graph,
         producer_name="ember",
-        ir_version=IR_VERSION,
-        opset_imports=[helper.make_opsetid("", OPSET)],
+        ir_version=ir_version,
+        opset_imports=[helper.make_opsetid("", opset)],
     )
     onnx.checker.check_model(proto, full_check=True)
     with tempfile.NamedTemporaryFile(dir=Path(path).parent, delete=False) as f:

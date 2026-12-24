@@ -21,7 +21,6 @@ def onnx():
 
 
 def _session(onnx, path, model, shape):
-    ort = pytest.importorskip("onnxruntime")
     ember.onnx.export(model, shape, path)
     proto = onnx.load(path)
     onnx.checker.check_model(proto, full_check=True)
@@ -29,15 +28,18 @@ def _session(onnx, path, model, shape):
     assert [(o.domain, o.version) for o in proto.opset_import] == [("", 20)]
     assert all(not node.domain for node in proto.graph.node)
     assert all(t.data_type == onnx.TensorProto.FLOAT for t in proto.graph.initializer)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    session = ort.InferenceSession(
-        str(path), options, providers=["CPUExecutionProvider"]
-    )
+    session = _runtime(path)
     (source,) = session.get_inputs()
     assert source.name == "input" and tuple(source.shape) == shape
     assert source.type == "tensor(float)"
     return proto.graph, session
+
+
+def _runtime(path):
+    ort = pytest.importorskip("onnxruntime")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
 def _compare(session, x, expected):
@@ -167,3 +169,91 @@ def test_invalid_cnn_shapes(onnx, tmp_path):
         ember.onnx.export(model, (2, 1, 8, 8), tmp_path / "invalid.onnx")
     with pytest.raises(ValueError, match=r"model\.1.*kernel"):
         ember.onnx.export(model, (2, 2, 3, 8), tmp_path / "invalid.onnx")
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float64"])
+@pytest.mark.parametrize(
+    "case",
+    ["cnn", "gelu", "tanh_gelu", "silu", "softplus", "elu", "leaky", "sigmoid", "tanh"],
+)
+def test_explicit_file_dtype(onnx, tmp_path, dtype, case):
+    from ml_dtypes import bfloat16
+    from onnx.reference import ReferenceEvaluator
+
+    storage, code, rtol, atol = {
+        "float16": (np.float16, onnx.TensorProto.FLOAT16, 0.002, 0.0005),
+        "bfloat16": (bfloat16, onnx.TensorProto.BFLOAT16, 0.02, 0.005),
+        "float64": (np.float64, onnx.TensorProto.DOUBLE, 1e-5, 1e-6),
+    }[dtype]
+    if case == "cnn":
+        model = nn.Sequential(
+            nn.Conv2d(1, 2, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+            nn.Flatten(),
+            nn.Linear(12, 3),
+        )
+        rng = np.random.default_rng(45)
+        state = {
+            k: rng.uniform(-0.3, 0.3, v.shape).astype(np.float32)
+            for k, v in model.state_dict(named=True).items()
+        }
+        model.load_state_dict(state, named=True)
+        x = rng.uniform(-1, 1, (2, 1, 4, 6)).astype(storage)
+    else:
+        layer = {
+            "gelu": nn.GELU(),
+            "tanh_gelu": nn.GELU(approximate="tanh"),
+            "silu": nn.SiLU(),
+            "softplus": nn.Softplus(beta=1.5, threshold=2.25),
+            "elu": nn.ELU(alpha=0.75),
+            "leaky": nn.LeakyReLU(negative_slope=0.2),
+            "sigmoid": nn.Sigmoid(),
+            "tanh": nn.Tanh(),
+        }[case]
+        model = nn.Sequential(layer)
+        x = np.array([[-3, -1.25, -0.25, 0, 1, 1.5, 1.75, 4]], dtype=storage)
+    model.eval()
+    path = tmp_path / "converted.onnx"
+    ember.onnx.export(model, x.shape, path, dtype=dtype)
+    proto = onnx.load(path)
+    onnx.checker.check_model(proto, full_check=True)
+    assert (proto.opset_import[0].version, proto.ir_version) == (
+        (22, 10) if dtype == "bfloat16" else (20, 9)
+    )
+    assert proto.graph.input[0].type.tensor_type.elem_type == code
+    assert proto.graph.output[0].type.tensor_type.elem_type == code
+    for tensor in proto.graph.initializer:
+        assert tensor.data_type == code
+        if case == "cnn":
+            key = tensor.name.removeprefix("model.")
+            np.testing.assert_array_equal(
+                onnx.numpy_helper.to_array(tensor), state[key].astype(storage)
+            )
+    # ORT's CPU provider lacks several BF16 and double kernels.
+    engine = _runtime(path) if dtype == "float16" else ReferenceEvaluator(proto)
+    (result,) = engine.run(None, {"input": x})
+    assert result.dtype == storage
+    if dtype == "bfloat16":
+        tape = ember.autograd.Tape(dtype)
+        expected = model(tape.input(x.astype(np.float32))).numpy()
+    else:
+        expected = model(x.astype(np.float32))
+    np.testing.assert_allclose(
+        result.astype(np.float64), expected, rtol=rtol, atol=atol
+    )
+
+
+def test_no_silent_fallback_or_overflow(onnx, tmp_path):
+    path = tmp_path / "invalid.onnx"
+    model = nn.Sequential(nn.Linear(2, 1)).eval()
+    for dtype in ("int32", "int64", "bool", "fp8", None):
+        with pytest.raises(ValueError, match="dtype"):
+            ember.onnx.export(model, (1, 2), path, dtype=dtype)
+    model[0].weight = nn.Parameter([[0.0, 65536.0]])
+    with pytest.raises(ValueError, match="weight.*float16"):
+        ember.onnx.export(model, (1, 2), path, dtype="float16")
+    model = nn.Sequential(nn.Softplus(beta=1e-10)).eval()
+    with pytest.raises(ValueError, match="beta.*zero"):
+        ember.onnx.export(model, (1, 2), path, dtype="float16")
+    assert not path.exists()

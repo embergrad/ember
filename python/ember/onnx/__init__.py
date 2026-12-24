@@ -1,4 +1,4 @@
-"""Exchange fixed-shape float32 Sequential models with ONNX runtimes."""
+"""Exchange fixed-shape Sequential models with ONNX runtimes."""
 
 from ._export import export
 

@@ -3,8 +3,17 @@
 from std.sys import size_of
 from std.testing import assert_equal, assert_raises, assert_true
 
+import ember.autograd as ag
 from ember import gpu_count
-from ember.nn import Parameter, ParamRef
+from ember.nn import (
+    Linear,
+    ModuleState,
+    Parameter,
+    ParamRef,
+    get_rng_state,
+    seed,
+    set_rng_state,
+)
 from ember.optim import (
     Adagrad,
     Adam,
@@ -22,6 +31,7 @@ from ember.tensor import Device, StepGraph, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
 comptime F32 = DType.float32
+comptime BF16 = DType.bfloat16
 
 
 def _parameter(device: Device) raises -> Parameter[F32]:
@@ -158,6 +168,115 @@ def _resume(device: Device) raises:
             opt.state_dict().buffer("momentum_buffer", 0).load(0),
             fresh.state_dict().buffer("momentum_buffer", 0).load(0),
         )
+
+
+def _bf16_update(
+    model: Linear[BF16], mut opt: SGD[BF16], x: Tensor[F32]
+) raises:
+    var tape = ag.Tape[BF16]()
+    opt.zero_grad()
+    var h = model(tape, tape.input(x.cast[BF16]()))
+    tape.backward(ag.sum(tape, h))
+    opt.step()
+
+
+def _bf16_resume(device: Device, k: Int) raises:
+    """BF16 storage has an extra FP32 master, independent of the RNG and rates."""
+    seed(57)
+    var model = Linear[F32](1, 1).to[BF16](device)
+    var opt = SGD[BF16](model.parameters(), lr=0.1, momentum=0.9)
+    opt.set_groups([1, 1], [Float32(0.1), Float32(0.02)])
+    opt.set_group_lr_exact(0, 0.1)
+    opt.set_group_lr_exact(1, 0.02)
+    var schedule = StepLR(opt, 2, 0.5)
+    var x = Tensor[F32].zeros([1, 1], device)
+
+    def step() raises {imm model, mut opt, imm x}:
+        _bf16_update(model, opt, x)
+
+    var graph = Optional[StepGraph]()
+    if device.is_gpu():
+        graph = capture(device, step)
+    var batch = Tensor[F32](1, 1)
+    for n in range(1, k + 1):
+        batch.rand()
+        x.copy_from(batch)
+        if graph:
+            graph.value().replay()
+        else:
+            step()
+        if n % 2 == 0:
+            schedule.step(opt)
+
+    var weights = ModuleState[BF16](model.named_parameters(), [])
+    var saved = opt.state_dict()
+    var history = schedule.state_dict(opt, step=k)
+    var rng = get_rng_state()
+    var draws = List[Float32]()
+    for _ in range(2):
+        batch.rand()
+        draws.append(batch.item())
+    var after_draws = get_rng_state()
+    # At least one master must distinguish restoration from widening BF16.
+    assert_true(saved.master[1].load(0) != Float32(model.bias.value.cpu().item()))
+    var other = Linear[F32](1, 1).to[BF16](device)
+    var fresh = SGD[BF16](other.parameters(), lr=1)
+    fresh.set_groups([1, 1], [Float32(1), Float32(2)])
+    var resumed = StepLR(fresh, 2, 0.5)
+    weights.restore(other.named_parameters(), [])
+    fresh.load_state_dict(saved)
+    resumed.load_state_dict(fresh, history, step=k)
+    set_rng_state(rng)
+    assert_true(get_rng_state() == rng)
+    for i in range(2):
+        assert_equal(
+            model.parameters()[i].tensor().cpu().item(),
+            other.parameters()[i].tensor().cpu().item(),
+        )
+        assert_equal(saved.master[i].item(), fresh.state_dict().master[i].item())
+
+    def again() raises {imm other, mut fresh, imm x}:
+        _bf16_update(other, fresh, x)
+
+    var recaptured = Optional[StepGraph]()
+    if device.is_gpu():
+        recaptured = capture(device, again)
+    for n in range(k + 1, k + 3):
+        for i in range(2):
+            var rate = Float64(0.1) if i == 0 else Float64(0.02)
+            if n > 4:
+                rate *= 0.5
+            assert_equal(opt.group_lr_exact(i), rate)
+            assert_equal(fresh.group_lr_exact(i), rate)
+        batch.rand()
+        assert_equal(draws[n - k - 1], batch.item())
+        x.copy_from(batch)
+        if device.is_gpu():
+            graph.value().replay()
+            recaptured.value().replay()
+        else:
+            step()
+            again()
+        if n % 2 == 0:
+            schedule.step(opt)
+            resumed.step(fresh)
+        assert_equal(resumed.last_epoch, schedule.last_epoch)
+        assert_true(resumed.get_last_lr() == schedule.get_last_lr())
+        var a = opt.state_dict()
+        var b = fresh.state_dict()
+        for i in range(2):
+            assert_equal(a.steps[i], n)
+            assert_equal(b.steps[i], n)
+            assert_equal(a.master[i].item(), b.master[i].item())
+            assert_equal(
+                a.buffer("momentum_buffer", i).item(),
+                b.buffer("momentum_buffer", i).item(),
+            )
+            assert_equal(
+                model.parameters()[i].tensor().cpu().item(),
+                other.parameters()[i].tensor().cpu().item(),
+            )
+    assert_true(get_rng_state() == after_draws)
 
 
 def _validate(device: Device) raises:
@@ -408,6 +527,10 @@ def lr_scheduler_test() raises:
     print("scheduler GPU count:", gpu_count())
     var results = TensorTestResults()
     _children()
+    for k in [3, 4]:
+        _bf16_resume(Device.cpu(), k)
+        if gpu_count():
+            _bf16_resume(Device.gpu(), k)
     _chain(Device.cpu(), False, results)
     _resume(Device.cpu())
     _validate(Device.cpu())

@@ -49,7 +49,7 @@ from ember.kernels.cpu.optim import (
     _pow_slow,
 )
 import ember.kernels.gpu.train as gpu_train
-from ember.tensor import Device, Tensor, capture
+from ember.tensor import Device, Stream, Tensor, capture
 from test.utils.test_results import TensorTestResults
 
 comptime F32 = DType.float32
@@ -2336,9 +2336,70 @@ def _pending_lr[dtype: DType](beta1: Float64, large: Float64) raises:
     assert_equal(other.state_dict().steps[0], 1)
 
 
+def _adam_capture(fail: Bool) raises -> List[Float32]:
+    """Same signed gradients as test_failed_adam_capture_preserves_state."""
+    var gpu = Device.gpu()
+    var p = Parameter(Tensor[F32]([1], 2).to(gpu))
+    var q = Parameter(Tensor[F32]([1], -1).to(gpu))
+    var opt = Adam[F32]([ParamRef(p), ParamRef(q)], lr=0.1)
+    var x = Tensor[F32]([1], 3).to(gpu)
+    var abort = False
+
+    def step() raises {mut opt, imm p, imm q, imm x, imm abort}:
+        var tape = ag.Tape[F32]()
+        opt.zero_grad()
+        var batch = tape.input(x.view())
+        var a = ag.mul(tape, tape.param(ParamRef(p)), batch)
+        var square = ag.mul(tape, batch, batch)
+        var b = ag.mul(tape, tape.param(ParamRef(q)), square)
+        tape.backward(ag.sum(tape, ag.add(tape, a, b)))
+        opt.step()
+        if abort:
+            raise Error("after Adam step")
+
+    step()
+    if fail:
+        var before = opt.state_dict()
+        var w = p.value.cpu().item()
+        var bias = q.value.cpu().item()
+        x.fill(5)
+        abort = True
+        with assert_raises(contains="after Adam step"):
+            _ = capture(gpu, step)
+        abort = False
+        Stream(gpu).synchronize()
+        assert_equal(p.value.cpu().item(), w)
+        assert_equal(q.value.cpu().item(), bias)
+        var after = opt.state_dict()
+        for i in range(2):
+            assert_equal(before.steps[i], 1)
+            assert_equal(after.steps[i], 1)
+            for name in [String("exp_avg"), String("exp_avg_sq")]:
+                var old = before.buffer(name, i).item()
+                assert_true(old != 0)
+                assert_equal(after.buffer(name, i).item(), old)
+        opt.zero_grad()
+        assert_false(p.has_grad())
+        assert_false(q.has_grad())
+
+    var graph = capture(gpu, step)
+    x.fill(-2)
+    graph.replay()
+    Stream(gpu).synchronize()
+    var state = opt.state_dict()
+    var values = [p.value.cpu().item(), q.value.cpu().item()]
+    for i in range(2):
+        assert_equal(state.steps[i], 2)
+        values.append(state.buffer("exp_avg", i).item())
+        values.append(state.buffer("exp_avg_sq", i).item())
+    return values^
+
+
 def optimizer_state_test() raises:
     var results = TensorTestResults()
     if gpu_count():
+        var recovered = _adam_capture(True)
+        assert_true(recovered == _adam_capture(False))
         _large_sgd[F32]()
         _large_sgd[DType.bfloat16]()
         _large_sgd_decay[F32](0.5, 0)

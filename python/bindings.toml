@@ -938,3 +938,6 @@ note = "Python exposes the training state through optimizer.state_dict()."
 ["ember.nn.ModuleState"]
 status = "skip"
 note = "Python exposes the model state through nn.Module.state_dict()."
+
+[python_only."onnx.export"]
+note = "Write a fixed-shape float32 Sequential inference graph with the optional ONNX package."

@@ -17,14 +17,10 @@ You need Ember 0.5.7 or later. The code comes from
 | --- | --- | --- |
 | Model | An `nn.Sequential`, also with `Sequential`s inside | One chain of layers with one input and one output |
 | Layers | `Linear`, `Conv2d`, `MaxPool2d`, `Flatten` and all eight activations | The same |
+| Data type | float32, or [float16, bfloat16 or float64](#choose-the-data-type-of-the-file) | float32, or [the others converted to float32](#from-other-data-types) |
+| ONNX version | Opset 20, or 22 for bfloat16 | Opsets 18 to 22, IR 8 to 10 |
 | Input shape | Fixed, including the batch size | Fixed, including the batch size |
 | File size | Up to the ONNX limit of 2 GB | Up to 64 MiB, with the weights inside the file |
-
-Export writes float32 unless you [choose another data type](#choose-the-data-type-of-the-file).
-
-!!! note "Data types and ONNX versions for loading are still being tested"
-    `load` accepts float32 files by default. This page will list the other data types and the
-    ONNX versions it reads once their tests have passed.
 
 The eight activations are ReLU, GELU, SiLU, LeakyReLU, ELU, Softplus, Sigmoid and Tanh.
 
@@ -34,7 +30,8 @@ These models are **not supported** and raise an error:
 - Files with other operators, such as batch normalization, attention or recurrent layers.
 - Convolutions with groups, dilation, or a kernel, stride or padding that differs between
   height and width. Pooling with padding.
-- Files with a variable batch size, quantized weights or weights in a separate file.
+- Files with a variable batch size, quantized weights, mixed data types or weights in a separate
+  file.
 
 ## Export a model
 
@@ -110,6 +107,22 @@ model.eval()
 example = torch.zeros(8, 1, 28, 28)
 torch.onnx.export(model, (example,), "digits.onnx", external_data=False)
 ```
+
+We tested this with float32 models from PyTorch 2.15.0. Export a bfloat16 model from PyTorch as
+float32 instead: its bfloat16 files can be invalid or mix data types.
+
+### From other data types
+
+By default, `load` accepts only float32 files and raises an error for the others. If the whole
+file uses float16, bfloat16 or float64, ask for the conversion:
+
+```python
+model = ember.onnx.load("digits-half.onnx", dtype="float32")
+```
+
+`"float32"` is the only type you can pass. The model then computes in float32, so **its outputs
+can differ from those of the original**. float64 weights are rounded. A weight that is too large
+for float32, NaN or infinite raises an error.
 
 ## Continue training
 

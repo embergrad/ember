@@ -354,36 +354,36 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.7 — Training integration
 
-- [ ] Save and restore scheduler state alongside model and optimizer state.
+- [x] Save and restore scheduler state alongside model and optimizer state.
   Reload from disk on either side of a learning-rate change and recapture
   GPU graphs. Compare the next update, group rates, optimizer buffers and
   random number stream with uninterrupted training.
-- [ ] Test two branches that share an intermediate value. Detach one branch and
+- [x] Test two branches that share an intermediate value. Detach one branch and
   check that the other still contributes its full gradient to the shared
   parameter. With both branches connected, check that their gradients add.
-- [ ] Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
+- [x] Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
   training on CPU and GPU, including CUDA graph replay.
-- [ ] Add an optional grouped-transfer mode. Prepare and upload several mini-batches
+- [x] Add an optional grouped-transfer mode. Prepare and upload several mini-batches
   together, replay the graph once per mini-batch without changing any optimizer
   update, then read the losses back together. Keep per-step loss reporting as
   the default because grouping delays feedback and requires extra buffers.
-- [ ] Count replays, optimizer updates, grouped loss reads and recaptures in the
+- [x] Count replays, optimizer updates, grouped loss reads and recaptures in the
   training-step tests. For example, five mini-batches in groups of two need
   five replays, five updates, three loss reads and no recapture after
   preparation. Compare every loss and the final optimizer state with per-step
   reporting, which stays the default. Confirm the actual transfers in a
   separate trace.
-- [ ] Measure MNIST and SD19 separately with the same grouping for Ember and PyTorch.
-- [ ] Test that the optimizer still updates correctly after a GPU
+- [x] Measure MNIST and SD19 separately with the same grouping for Ember and PyTorch.
+- [x] Test that the optimizer still updates correctly after a GPU
   capture fails partway. Start with nonzero Adam moments, record `step()`, then
   raise an error before the capture ends. Check that weights, moments and step
   counts did not change. Then capture again and compare the next update with a
   run that had no failure. This closes a test gap. It is not a known bug.
-- [ ] Export a model to ONNX from Python. An exporter writes each layer of a
+- [x] Export a model to ONNX from Python. An exporter writes each layer of a
   `Sequential` as ONNX nodes, with the parameters as initializers. It covers
   models with a fixed input shape, built from Ember's own layers. Compare the
   outputs with ONNX Runtime.
-- [ ] Import an ONNX model as a `Sequential` that Ember can run and train. Accept the
+- [x] Import an ONNX model as a `Sequential` that Ember can run and train. Accept the
   same layers, including the forms that PyTorch exports, and reject every other
   graph with an error that names the unsupported part.
 
@@ -395,7 +395,10 @@ In four pairs of 30-epoch MNIST runs per framework on an RTX 5060 Ti,
 groups of 16 cut median training time from 6.84 s to 3.67 s for Ember and
 from 6.98 s to 4.32 s for PyTorch. Losses and predictions matched bit for
 bit within each framework.
-Measure SD19 separately. We have no grouped-transfer results for it yet.
+
+SD19 has been measured once, with other work on the GPU. That run showed no gain
+from grouping. It needs repeated runs on an idle GPU, planned with the 0.6.0
+performance work.
 
 ### 0.6.0 — Review and release
 

@@ -1,6 +1,7 @@
 """Read Python signatures and reST fields without importing the native extension."""
 
 import ast
+import builtins
 import copy
 import re
 from pathlib import Path
@@ -117,7 +118,9 @@ def methods(cls, defs):
             continue
         yield node
     for base in cls.bases:
-        yield from methods(defs[ast.unparse(base)], defs)
+        name = ast.unparse(base)
+        if not hasattr(builtins, name):
+            yield from methods(defs[name], defs)
 
 
 class Source:
@@ -163,9 +166,9 @@ class Source:
         )
         obj["attributes"] = list(attrs)
         for base in node.bases:
-            parent = self.defs[ast.unparse(base)]
-            if not parent.name.startswith("_"):
-                obj["base"] = parent.name
+            parent = ast.unparse(base)
+            if not parent.startswith("_"):
+                obj["base"] = parent
         # Prefer the nearest documented override, including inherited mixin methods.
         members = {}
         for f in methods(node, self.defs):

@@ -17,9 +17,9 @@ You need Ember 0.5.7 or later. The code comes from
 | --- | --- | --- |
 | Model | An `nn.Sequential`, also with `Sequential`s inside | One chain of layers with one input and one output |
 | Layers | `Linear`, `Conv2d`, `MaxPool2d`, `Flatten` and all eight activations | The same |
-| Data type | float32 | float32 |
+| Data type | float32 | float32. Converts float16, bfloat16 or float64 on request |
 | Input shape | Fixed, including the batch size | Fixed, including the batch size |
-| ONNX version | Writes opset 20, IR 9 | Reads opsets 18 to 20, IR 8 to 10 |
+| ONNX version | Writes opset 20, IR 9 | Reads opsets 18 to 22, IR 8 to 10 |
 | File size | Up to the ONNX limit of 2 GB | Up to 64 MiB, with the weights inside the file |
 
 The eight activations are ReLU, GELU, SiLU, LeakyReLU, ELU, Softplus, Sigmoid and Tanh.
@@ -30,7 +30,8 @@ These models are **not supported** and raise an error:
 - Files with other operators, such as batch normalization, attention or recurrent layers.
 - Convolutions with groups, dilation, or a kernel, stride or padding that differs between
   height and width. Pooling with padding.
-- Files with a variable batch size, quantized weights or weights in a separate file.
+- Files with a variable batch size, quantized weights, mixed data types or weights in
+  a separate file.
 
 ## Export a model
 
@@ -40,7 +41,8 @@ Switch to evaluation mode and pass the full input shape, with the batch size fir
 --8<-- "examples/onnx_models.py:export"
 ```
 
-The file accepts only this batch size. Export one file per batch size that you need.
+The file accepts only this batch size. Export one file per batch size that you need. A model
+larger than 64 MiB still exports, but Ember cannot load it again.
 
 Export the model outside a captured GPU step. A model on the GPU works too: Ember copies its
 weights to the host. After [bfloat16 training](training.md#in-bfloat16) the file contains the
@@ -67,13 +69,34 @@ mode:
 If the file has something Ember does not support, `load` raises a `ValueError` that names the
 part of the file and the reason. It never skips an operator or replaces it with a similar one.
 
-Files from other tools must use the same few layers. From PyTorch, export in evaluation mode
-with a fixed input shape, one of the opsets above and the weights in the same file.
+### From PyTorch
+
+The PyTorch model must consist of the same layers. Export it in evaluation mode with a fixed
+example input, and keep the weights inside the file with `external_data=False`:
+
+```python
+model.eval()
+example = torch.zeros(8, 1, 28, 28)
+torch.onnx.export(model, (example,), "digits.onnx", external_data=False)
+```
+
+### From other data types
+
+By default, `load` accepts only float32 and never converts silently. If the whole file uses
+float16, bfloat16 or float64, ask for the conversion:
+
+```python
+model = ember.onnx.load("half.onnx", dtype="float32")
+```
+
+**The outputs can then differ from the original model.** float64 weights are rounded, and all
+calculations run in float32. A value too large for float32 raises an error. To train a loaded
+model in bfloat16, use a [bfloat16 tape](training.md#in-bfloat16) with these float32 weights.
 
 ## Continue training
 
 The loaded weights are ordinary Ember parameters. Move the model to the GPU before you create
-the optimizer:
+the optimizer, and switch to training mode:
 
 ```python
 --8<-- "examples/onnx_models.py:tune"

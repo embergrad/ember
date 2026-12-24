@@ -20,22 +20,68 @@ def item(name="Example", sms=36, rows=32):
 
 
 class ProfileTests(unittest.TestCase):
-    def test_cnn_scope(self):
+    def test_measured_profiles_require_exact_devices(self):
         items = p.profiles()
-        card = {"name": "NVIDIA GeForce RTX 5060 Ti", "sm": 120, "sms": 36}
+        fallback = {
+            "pointwise_forward": 0,
+            "pointwise_wgrad": 0,
+            "stride2_forward": 0,
+            "stride2_wgrad": 0,
+            "fp32_ordered_min_k": 2048,
+            "tf32_wave_eighths": 7,
+            "tf32_projection_splits": 8,
+            "bf16_fill_percent": 150,
+            "conv3_wide_blocks": 8,
+            "conv5_rows": 32,
+            "wgrad_blocks_per_sm": 2,
+            "wgrad_min_tiles": 8,
+            "rgb3_forward": 0,
+            "rgb3_wgrad": 0,
+            "pool2_relu_backward": 0,
+        }
+        a100 = dict(
+            fallback,
+            pointwise_forward=1,
+            pointwise_wgrad=1,
+            stride2_forward=1,
+            stride2_wgrad=1,
+        )
+        rtx_5060_ti = dict(a100, rgb3_forward=2, rgb3_wgrad=2, pool2_relu_backward=2)
+        rtx_5090 = dict(rtx_5060_ti, wgrad_min_tiles=4)
+        self.assertEqual(p.DEFAULTS, fallback)
+        for name, sm, sms, expected in (
+            ("NVIDIA A100-SXM4-80GB", 80, 108, a100),
+            ("NVIDIA GeForce RTX 5060 Ti", 120, 36, rtx_5060_ti),
+            ("NVIDIA GeForce RTX 5090", 120, 170, rtx_5090),
+        ):
+            card = {"name": name, "sm": sm, "sms": sms}
+            with self.subTest(device=card):
+                self.assertEqual(p.resolve(items, card), expected)
+
+    def test_near_misses_use_fallback(self):
+        items = p.profiles()
+        for name, sm, sms in (
+            ("NVIDIA A100-SXM4-80GB", 80, 14),
+            ("NVIDIA A100-PCIE-40GB", 80, 108),
+            ("NVIDIA GeForce RTX 5060", 120, 36),
+            ("NVIDIA GeForce RTX 5060 Ti", 121, 36),
+            ("NVIDIA GeForce RTX 5060 Ti", 120, 35),
+            ("NVIDIA GeForce RTX 5060 Ti", 120, 170),
+            ("NVIDIA GeForce RTX 5090 D", 120, 170),
+            ("NVIDIA GeForce RTX 5090", 121, 170),
+            ("NVIDIA GeForce RTX 5090", 120, 36),
+            ("NVIDIA GeForce RTX 5090", 120, 169),
+            ("NVIDIA GeForce RTX 5090", 120, 171),
+        ):
+            card = {"name": name, "sm": sm, "sms": sms}
+            with self.subTest(device=card):
+                self.assertIs(p.resolve(items, card), p.DEFAULTS)
+
+    def test_cnn_settings(self):
         for key in p.OPTIONAL_SETTINGS:
-            self.assertEqual(p.resolve(items, card)[key], 2)
             for invalid in [True, 1.0, -1, 3, "1"]:
                 with self.assertRaises(ValueError):
                     p.validate(dict(item(), settings={**p.DEFAULTS, key: invalid}))
-        for other in (
-            dict(card, name="NVIDIA GeForce RTX 5060"),
-            dict(card, sm=121),
-            dict(card, sms=35),
-            {"name": "NVIDIA A100-SXM4-80GB", "sm": 80, "sms": 108},
-        ):
-            for key in p.OPTIONAL_SETTINGS:
-                self.assertEqual(p.resolve(items, other)[key], 0)
 
     def test_rgb3_passes(self):
         for key, op in (("rgb3_forward", 0), ("rgb3_wgrad", 2)):
@@ -89,15 +135,6 @@ class ProfileTests(unittest.TestCase):
         del legacy["settings"]["stride2_forward"]
         with self.assertRaises(ValueError):
             p.validate(legacy)
-
-    def test_a100_scope(self):
-        items = p.profiles()
-        device = {"name": "NVIDIA A100-SXM4-80GB", "sm": 80, "sms": 108}
-        selected = p.resolve(items, device)
-        self.assertEqual(selected["stride2_forward"], 1)
-        self.assertEqual(selected["pointwise_wgrad"], 1)
-        for other in (dict(device, sms=14), dict(device, name="NVIDIA A100-PCIE-40GB")):
-            self.assertIs(p.resolve(items, other), p.DEFAULTS)
 
     def test_precedence_and_fallback(self):
         exact = item()

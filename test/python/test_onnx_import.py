@@ -103,7 +103,8 @@ def test_torch_activations(tmp_path, opset):
         )
 
 
-def test_ember_round_trip(tmp_path):
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16", "float64"])
+def test_ember_round_trip(tmp_path, dtype):
     tied = nn.Linear(5, 5)
     model = nn.Sequential(
         nn.Conv2d(2, 3, 3, stride=2, padding=1),
@@ -123,9 +124,20 @@ def test_ember_round_trip(tmp_path):
     ).eval()
     x = np.random.default_rng(73).standard_normal((3, 2, 8, 12), dtype=np.float32)
     path = tmp_path / "ember.onnx"
-    ember.onnx.export(model, x.shape, path)
+    ember.onnx.export(model, x.shape, path, dtype=dtype)
     state = ember.get_rng_state()
-    result = ember.onnx.load(str(path))
+    if dtype == "float32":
+        result = ember.onnx.load(str(path))
+    else:
+        with pytest.raises(ValueError, match="dtype='float32'"):
+            ember.onnx.load(path)
+        result = ember.onnx.load(path, dtype="float32")
+        # Apply the file's rounding once; the loaded model computes in FP32.
+        import ml_dtypes
+
+        storage = ml_dtypes.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
+        for p in model.parameters():
+            p.assign(p.numpy().astype(storage).astype(np.float32))
     np.testing.assert_array_equal(ember.get_rng_state(), state)
     assert [type(layer) for layer in model] == [type(layer) for layer in result]
     assert result[-1].weight is result[-4].weight
@@ -218,6 +230,8 @@ def test_branch_and_forged_silu(tmp_path):
         ("short", "byte length"),
         ("huge", "shape"),
         ("typed", "element count"),
+        ("ambiguous", "conflicting"),
+        ("nan", "nonfinite"),
         ("dtype", "mixed dtype"),
         ("shape", "weight"),
     ],
@@ -234,6 +248,10 @@ def test_bad_weight(tmp_path, damage, reason):
     elif damage == "typed":
         w.ClearField("raw_data")
         w.float_data.append(1)
+    elif damage == "ambiguous":
+        w.float_data.extend([0.0] * 9)
+    elif damage == "nan":
+        w.raw_data = np.full((3, 3), np.nan, dtype=np.float32).tobytes()
     elif damage == "dtype":
         w.data_type = T.INT32
     else:
@@ -241,6 +259,19 @@ def test_bad_weight(tmp_path, damage, reason):
     node = helper.make_node("Gemm", ["x", "w"], ["y"], name="projection")
     with pytest.raises(ValueError, match=f"projection.*{reason}"):
         load(tmp_path, graph([node], [w]))
+
+
+def test_external_constant_never_opens_sidecar(tmp_path):
+    weight = onnx.numpy_helper.from_array(np.eye(3, dtype=np.float32))
+    (tmp_path / "weights.bin").write_bytes(weight.raw_data)
+    onnx.external_data_helper.set_external_data(weight, "weights.bin")
+    weight.ClearField("raw_data")
+    nodes = [
+        helper.make_node("Constant", [], ["w"], value=weight, name="sidecar"),
+        helper.make_node("MatMul", ["x", "w"], ["y"]),
+    ]
+    with pytest.raises(ValueError, match="sidecar.*external"):
+        load(tmp_path, graph(nodes))
 
 
 def test_bad_file_and_metadata(tmp_path):

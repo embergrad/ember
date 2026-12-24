@@ -72,6 +72,11 @@ def _tensor(onnx, tensor, source, where):
             f"{where}: mixed dtype, expected {types.DataType.Name(source)}"
         )
     count = math.prod(shape)
+    if any(
+        f.name.endswith("_data") and f.name not in {field, "raw_data"}
+        for f, _ in tensor.ListFields()
+    ) or (tensor.HasField("raw_data") and getattr(tensor, field)):
+        raise ValueError(f"{where}: conflicting tensor data fields")
     if tensor.HasField("raw_data"):
         raw = tensor.raw_data
         if len(raw) != count * np.dtype(dtype).itemsize:
@@ -84,16 +89,16 @@ def _tensor(onnx, tensor, source, where):
         if field == "int32_data" and any(not 0 <= v <= 65535 for v in values):
             raise ValueError(f"{where}: invalid 16-bit encoding")
         data = np.asarray(values, dtype=dtype)
-    if tensor.data_type == types.FLOAT16:
-        data = data.view("<f2")
-    elif tensor.data_type == types.BFLOAT16:
-        data = (data.astype(np.uint32) << 16).view(np.float32)
+    if tensor.data_type in (types.FLOAT16, types.BFLOAT16):
+        data = data.view(onnx.helper.tensor_dtype_to_np_dtype(source))
     if tensor.data_type != types.INT64:
         try:
             with np.errstate(over="raise"):
                 data = data.astype(np.float32, copy=False)
         except FloatingPointError as error:
             raise ValueError(f"{where}: float32 overflow") from error
+        if not np.isfinite(data).all():
+            raise ValueError(f"{where}: nonfinite model data")
     return data.reshape(shape)
 
 
@@ -130,6 +135,9 @@ def _read(onnx, path, dtype):
         raise ValueError(
             f"input {graph.input[0].name!r}: use dtype='float32' to convert {source_name}"
         )
+    for node in graph.node:
+        if len(node.input) > 3 or len(node.output) > 2 or len(node.attribute) > 8:
+            raise ValueError(f"{_label(node)}: too many inputs, outputs or attributes")
     constants = {}
     users = {name: node for node in graph.node for name in node.input}
     for t in graph.initializer:
@@ -147,6 +155,8 @@ def _read(onnx, path, dtype):
         if not node.output or not node.output[0]:
             raise ValueError(f"{_label(node)}: missing output")
         for attr in node.attribute:
+            if len(attr.ints) > 4:
+                raise ValueError(f"{_label(node)}: unsupported attribute {attr.name!r}")
             # Exclude subgraphs, lists of tensors and hidden tensor fields
             # before even the schema checker gets to inspect the model.
             for field, value in attr.ListFields():
@@ -180,7 +190,7 @@ def _read(onnx, path, dtype):
     # Check SSA, topological order, arities and attribute names/types. Do not
     # run shape inference or constant folding on an untrusted graph.
     try:
-        onnx.checker.check_model(data)
+        onnx.checker.check_model(model)
     except onnx.checker.ValidationError as error:
         raise ValueError(f"invalid ONNX graph: {error}") from error
     # The checker validates the schema, but without inference it doesn't
@@ -218,6 +228,8 @@ class _Chain:
         tensor = graph.input[0].type.tensor_type
         self.source = tensor.elem_type
         self.shape = tuple(d.dim_value for d in tensor.shape.dim)
+        if not self.shape:
+            raise ValueError(f"input {self.x!r}: expected a batch dimension")
         _check_shape(self.shape, f"input {self.x!r}")
 
         for node in graph.node:
@@ -502,7 +514,7 @@ def load(path, *, dtype=None) -> nn.Sequential:
     :raises ValueError: If the graph is invalid or outside the supported subset.
     """
     onnx = require_onnx()
-    if dtype is not None and dtype != "float32":
+    if dtype is not None and (not isinstance(dtype, str) or dtype != "float32"):
         raise ValueError("load supports only dtype='float32' for conversion")
     graph, constants = _read(onnx, path, dtype)
     return _Chain(onnx, graph, constants).build()

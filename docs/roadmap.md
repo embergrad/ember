@@ -375,16 +375,12 @@ to update parameters and optimizer state in one pass.
   counts did not change. Then capture again and compare the next update with a
   run that had no failure. This closes a test gap. It is not a known bug.
 - [ ] Export a model to ONNX from Python. An exporter writes each layer of a
-  `Sequential` as ONNX nodes, with the parameters as initializers. The first
-  version covers float32 models with a fixed input shape, built from Ember's
-  own layers. Compare the outputs with ONNX Runtime.
+  `Sequential` as ONNX nodes, with the parameters as initializers. It covers
+  models with a fixed input shape, built from Ember's own layers. Compare the
+  outputs with ONNX Runtime.
 - [ ] Import an ONNX model as a `Sequential` that Ember can run and train. Accept the
   same layers, including the forms that PyTorch exports, and reject every other
   graph with an error that names the unsupported part.
-
-ONNX export of custom models and `ember.compile` formulas has no version yet. A
-formula is an expression tree and could export as elementwise nodes. A Mojo `map`
-formula is compiled code and cannot be exported.
 
 Use the same grouping for Ember and PyTorch in benchmarks. A separate script
 ran both frameworks in one process to measure the effect of grouping within
@@ -484,6 +480,13 @@ implementation has no version yet.
 
 Nice to have, and no condition for 1.0:
 
+- **ONNX export of any recorded model**, beyond the `Sequential` models of 0.5.7. One
+  forward pass on the tape is the graph: an exporter writes each
+  recorded operation as an ONNX node, with the parameters as initializers. A node of the
+  tape already holds the name of its operation, its inputs and its attributes. Thus the
+  exporter is a table from those names to ONNX operators. A formula of `ember.compile` is
+  an expression tree and exports as elementwise nodes. A Mojo `map` formula is compiled
+  code and cannot be exported.
 - **Export of a recorded graph** with its weights in Ember's own format, to run a model
   without the code that built it.
 

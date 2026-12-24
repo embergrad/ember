@@ -17,6 +17,8 @@ Run these commands from the repository root after `uv sync`.
 | [Going back to an earlier update in memory](resume.mojo) | `uv run mojo run -I . examples/resume.mojo` |
 | [Shared and detached branches in mixed precision](branches.py) | `python examples/branches.py` with the `ember-mojo` package |
 | [The same gradients from Mojo](branches.mojo) | `uv run mojo run -I . examples/branches.mojo` |
+| [Grouped GPU transfers](grouped_step.py) | `python examples/grouped_step.py` with the `ember-mojo` package and a GPU |
+| [The same pattern in Mojo](grouped_step.mojo) | `uv run mojo run -I . examples/grouped_step.mojo` |
 | [Running a compiled training loop](built.mojo) | `uv run mojo run -I . examples/built.mojo` |
 | [Inspecting an SD19 training graph](visualize.mojo) | `make visualize` |
 

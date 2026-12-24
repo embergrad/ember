@@ -24,6 +24,6 @@ Run these commands from the repository root after `uv sync`.
 | [Inspecting an SD19 training graph](visualize.mojo) | `make visualize` |
 
 Open `build/examples/tape.json` in the
-[tape viewer](https://nico-byte.github.io/ember/guide/visualize/).
+[tape viewer](https://embergrad.github.io/ember/guide/visualize/).
 The [experiments](../experiments/README.md) train on real datasets.
 Use the [benchmark suite](../benchmarks/README.md) for performance measurements.

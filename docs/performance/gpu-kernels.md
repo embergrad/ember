@@ -24,15 +24,15 @@ The source files:
 
 | File | Contents |
 | ---- | -------- |
-| [`ember/tensor/device.mojo`](https://github.com/nico-byte/ember/blob/master/ember/tensor/device.mojo) | `Device`: `cpu` or `gpu:i`, and `gpu_count()`. |
-| [`ember/tensor/_gpu.mojo`](https://github.com/nico-byte/ember/blob/master/ember/tensor/_gpu.mojo) | One shared `DeviceContext` per GPU. |
-| [`ember/kernels/gpu/elementwise.mojo`](https://github.com/nico-byte/ember/blob/master/ember/kernels/gpu/elementwise.mojo) | Unary, binary and tensor-scalar kernels. |
-| [`ember/kernels/gpu/reduce.mojo`](https://github.com/nico-byte/ember/blob/master/ember/kernels/gpu/reduce.mojo) | `sum_all` and `sum_rows`. |
-| [`ember/kernels/gpu/pool.mojo`](https://github.com/nico-byte/ember/blob/master/ember/kernels/gpu/pool.mojo) | Max pooling, forward and backward. |
-| [`ember/kernels/gpu/gemm.mojo`](https://github.com/nico-byte/ember/blob/master/ember/kernels/gpu/gemm.mojo) | The tiled matrix product, its operand types and its tile sizes. |
-| [`ember/kernels/gpu/conv.mojo`](https://github.com/nico-byte/ember/blob/master/ember/kernels/gpu/conv.mojo) | Convolutions as matrix products, and direct kernels for few channels. |
-| [`ember/kernels/gpu/train.mojo`](https://github.com/nico-byte/ember/blob/master/ember/kernels/gpu/train.mojo) | The small kernels of a training step: bias rows, scaling by a GPU value, SGD, Adam, cross-entropy. |
-| [`ember/tensor/capture.mojo`](https://github.com/nico-byte/ember/blob/master/ember/tensor/capture.mojo) | `capture`: record a step once and replay it. |
+| [`ember/tensor/device.mojo`](https://github.com/embergrad/ember/blob/master/ember/tensor/device.mojo) | `Device`: `cpu` or `gpu:i`, and `gpu_count()`. |
+| [`ember/tensor/_gpu.mojo`](https://github.com/embergrad/ember/blob/master/ember/tensor/_gpu.mojo) | One shared `DeviceContext` per GPU. |
+| [`ember/kernels/gpu/elementwise.mojo`](https://github.com/embergrad/ember/blob/master/ember/kernels/gpu/elementwise.mojo) | Unary, binary and tensor-scalar kernels. |
+| [`ember/kernels/gpu/reduce.mojo`](https://github.com/embergrad/ember/blob/master/ember/kernels/gpu/reduce.mojo) | `sum_all` and `sum_rows`. |
+| [`ember/kernels/gpu/pool.mojo`](https://github.com/embergrad/ember/blob/master/ember/kernels/gpu/pool.mojo) | Max pooling, forward and backward. |
+| [`ember/kernels/gpu/gemm.mojo`](https://github.com/embergrad/ember/blob/master/ember/kernels/gpu/gemm.mojo) | The tiled matrix product, its operand types and its tile sizes. |
+| [`ember/kernels/gpu/conv.mojo`](https://github.com/embergrad/ember/blob/master/ember/kernels/gpu/conv.mojo) | Convolutions as matrix products, and direct kernels for few channels. |
+| [`ember/kernels/gpu/train.mojo`](https://github.com/embergrad/ember/blob/master/ember/kernels/gpu/train.mojo) | The small kernels of a training step: bias rows, scaling by a GPU value, SGD, Adam, cross-entropy. |
+| [`ember/tensor/capture.mojo`](https://github.com/embergrad/ember/blob/master/ember/tensor/capture.mojo) | `capture`: record a step once and replay it. |
 
 ## From an operation to a kernel
 

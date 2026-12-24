@@ -10,7 +10,7 @@ from pathlib import Path
 from gen_bindings import INTERNAL_PACKAGES, ROOT
 from gen_python_api import Source
 
-SOURCE = "https://github.com/nico-byte/ember/blob/master/"
+SOURCE = "https://github.com/embergrad/ember/blob/master/"
 COMMON_TRAITS = {
     "AnyType",
     "Copyable",

@@ -304,4 +304,4 @@ Python package uses it to run the matmul
 on NumPy arrays without copies.
 
 To get data out, the tests copy the memory into a NumPy array. See `_to_numpy` in
-[`test/mojo/nn_test.mojo`](https://github.com/nico-byte/ember/blob/master/test/mojo/nn_test.mojo).
+[`test/mojo/nn_test.mojo`](https://github.com/embergrad/ember/blob/master/test/mojo/nn_test.mojo).

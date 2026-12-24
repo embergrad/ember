@@ -10,7 +10,7 @@ rechecks, see the [local toolchain investigation](#local-toolchain-investigation
 
 The [activation notes](performance/gpu-elementwise.md#tanh) describe the
 historical accuracy tests. ULP measures error in units of the spacing between
-neighboring representable numbers. The [logarithm change](https://github.com/nico-byte/ember/commit/bf27062)
+neighboring representable numbers. The [logarithm change](https://github.com/embergrad/ember/commit/bf27062)
 documents the earlier investigation. The 0.4.5 general operators bypassed
 some of the more accurate formulas used elsewhere.
 
@@ -41,7 +41,7 @@ vectors and tails. A small absolute tolerance alone can hide this error.
 
 ## GPU compilation
 
-See the [original optimization log](https://github.com/nico-byte/ember/blob/v0.3.9/docs/performance/gpu-dead-ends.md)
+See the [original optimization log](https://github.com/embergrad/ember/blob/v0.3.9/docs/performance/gpu-dead-ends.md)
 and [memory access notes](performance/gpu-dead-ends.md). Check generated PTX
 and assembler diagnostics separately from the performance of a tile.
 
@@ -100,7 +100,7 @@ if the algorithm or state representation changes.
 | 36 | The prototype could not pass a capturing closure as a runtime function pointer. | Investigate explicit task payloads and the existing scheduler first. |
 
 See [compiled programs](getting-started/install.md#a-program-made-with-mojo-build)
-and [the Python handoff change](https://github.com/nico-byte/ember/commit/8999ecc).
+and [the Python handoff change](https://github.com/embergrad/ember/commit/8999ecc).
 
 ## Language and type system
 
@@ -148,7 +148,7 @@ MAX 26.7.0. No custom compiler or library is required. The experiments
 below used the 1.2.0 toolchain.
 
 **Stable-source experiments.** The [public 1.2.0 tag](https://github.com/modular/modular/tree/527d069ee11a41ac5320af1f9402db0a66b2b868)
-yielded a CPU-only compiler in our build. The [six patches on the fork](https://github.com/nico-byte/modular/tree/0d89f5ee9ba97db9f101825f61e8910805f71a15)
+yielded a CPU-only compiler in our build. The [six patches on the fork](https://github.com/embergrad/modular/tree/0d89f5ee9ba97db9f101825f61e8910805f71a15)
 cover the boolean bitcast diagnostic, GPU fills, graph resets, optional
 math, random state and PTX loads. They do not include an NVIDIA backend.
 To test library changes alone, load the rebuilt standard library and MAX
@@ -219,7 +219,7 @@ when the first argument inferred `Ts` from `Tuple[Int, Int]`. For 40,
 failed at the separator. Use the `Movable` bound required by `Tuple` to
 isolate that diagnostic.
 
-The experimental [`1.2.0+ember.4` compiler](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.4)
+The experimental [`1.2.0+ember.4` compiler](https://github.com/embergrad/modular/releases/tag/mojo/v1.2.0%2Bember.4)
 folded the known pack length
 and accepted `//` immediately after the named pack. It also accepted a
 pack passed by keyword and rejected extra positional parameters. These
@@ -335,7 +335,7 @@ Ember retains its overloads for official Mojo.
 
 ### Select a map implementation
 
-The [1.3.0+ember.1 SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.3.0%2Bember.1)
+The [1.3.0+ember.1 SDK](https://github.com/embergrad/modular/releases/tag/mojo/v1.3.0%2Bember.1)
 includes both callback fixes for Mojo 1.3.0. The default `ember-build` and
 Python paths use generated overloads on official Mojo 1.3.0. Activating the
 SDK for a command selects the generic implementation. Installing the SDK
@@ -350,7 +350,7 @@ Install the SDK into a dedicated Python 3.12 environment from the
 release's hash-pinned requirements file:
 
 ```bash
-B=https://github.com/nico-byte/modular/releases/download/mojo/v1.3.0%2Bember.1
+B=https://github.com/embergrad/modular/releases/download/mojo/v1.3.0%2Bember.1
 curl -fsSLO "$B/requirements-linux-x86_64-py312.txt"
 uv venv --python 3.12 sdk
 uv pip install --python sdk/bin/python --link-mode copy --no-build \

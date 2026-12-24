@@ -2,7 +2,7 @@
 
 A tape records each operation of the forward pass. Three functions show what it recorded:
 a summary table, a Graphviz file and a JSON file for the viewer on this page. The code comes
-from [`examples/visualize.mojo`](https://github.com/nico-byte/ember/blob/master/examples/visualize.mojo).
+from [`examples/visualize.mojo`](https://github.com/embergrad/ember/blob/master/examples/visualize.mojo).
 It records one training step of the [SD19](../experiments/sd19.md) network.
 
 Run `make visualize` from the repository root to write `tape.dot` and

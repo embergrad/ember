@@ -1,9 +1,9 @@
 site_name: Ember
 site_description: A tensor and neural network library in Mojo with NumPy support, automatic differentiation and custom CPU and NVIDIA GPU kernels.
-site_url: https://nico-byte.github.io/ember/
-repo_url: https://github.com/nico-byte/ember
+site_url: https://embergrad.github.io/ember/
+repo_url: https://github.com/embergrad/ember
 copyright: Copyright 2026 nico-byte. Licensed under the Apache License 2.0.
-repo_name: nico-byte/ember
+repo_name: embergrad/ember
 edit_uri: edit/master/docs/
 
 extra:

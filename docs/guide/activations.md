@@ -2,8 +2,8 @@
 
 Use this page to choose an activation, set its options and apply it to a part of a tensor.
 The code comes from
-[`examples/activations.py`](https://github.com/nico-byte/ember/blob/master/examples/activations.py)
-and [`examples/activations.mojo`](https://github.com/nico-byte/ember/blob/master/examples/activations.mojo).
+[`examples/activations.py`](https://github.com/embergrad/ember/blob/master/examples/activations.py)
+and [`examples/activations.mojo`](https://github.com/embergrad/ember/blob/master/examples/activations.mojo).
 
 Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape first.
 

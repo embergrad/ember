@@ -1,6 +1,6 @@
 # MNIST
 
-[`experiments/mnist/train.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train.mojo)
+[`experiments/mnist/train.mojo`](https://github.com/embergrad/ember/blob/master/experiments/mnist/train.mojo)
 trains a 784-128-10 multilayer perceptron (Linear, ReLU, Linear) on MNIST with SGD.
 
 | Setting       | Value                          |

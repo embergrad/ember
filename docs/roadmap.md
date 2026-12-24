@@ -62,7 +62,7 @@ a decision before anyone starts on it.
 
 ### Parallel work — YOLOv1 reproduction
 
-Follow the [YOLOv1 reproduction plan](https://github.com/nico-byte/ember/blob/master/experiments/yolo/YOLOV1_PLAN.md)
+Follow the [YOLOv1 reproduction plan](https://github.com/embergrad/ember/blob/master/experiments/yolo/YOLOV1_PLAN.md)
 alongside the training milestones. Keep the PASCAL VOC protocol and results
 separate from the Open Images detector. Use the experiment to exercise
 momentum SGD, weight decay, scheduling and LeakyReLU as they become available.
@@ -100,8 +100,8 @@ for the runtime estimate. Keep the test split out of calibration.
 | 9 | Compare with PyTorch eager and compiled runs using the same model, splits, inputs, precision, optimizer, partial-batch learning rate and timing boundaries. |
 
 **Phases 1–9 complete on the RTX 5060 Ti.** The full 25-epoch runs include
-held-out evaluation and [matched PyTorch comparisons](https://github.com/nico-byte/ember/blob/master/experiments/openimages/TORCH_PIPELINE.md).
-The [core transfer checks](https://github.com/nico-byte/ember/blob/master/experiments/openimages/CORE_TRANSFERS.md)
+held-out evaluation and [matched PyTorch comparisons](https://github.com/embergrad/ember/blob/master/experiments/openimages/TORCH_PIPELINE.md).
+The [core transfer checks](https://github.com/embergrad/ember/blob/master/experiments/openimages/CORE_TRANSFERS.md)
 cover synchronous and double-buffered training, Spark traces and checkpoint
 resume across upload modes.
 
@@ -110,7 +110,7 @@ resume across upload modes.
 **Steps 1–5 complete on the RTX 5060 Ti.** The [device profiles](performance/gpu-tuning.md)
 separate eligibility from the measured defaults. Suite 1.2 covers larger
 shape families and [runtime tuning](performance/runtime-autotune.md) is
-optional. The [training checks](https://github.com/nico-byte/ember/blob/master/experiments/openimages/FAMILY_CONTROLS.md)
+optional. The [training checks](https://github.com/embergrad/ember/blob/master/experiments/openimages/FAMILY_CONTROLS.md)
 cover the default settings. Other devices still need their own measurements.
 
 1. Separate correctness requirements from performance choices for fused
@@ -171,13 +171,13 @@ when adding an operation.
 
 ### 0.4.1 — Mixed-precision gradients and GPU benchmarks
 
-The [release](https://github.com/nico-byte/ember/releases/tag/v0.4.1) converts
+The [release](https://github.com/embergrad/ember/releases/tag/v0.4.1) converts
 the first mixed-precision gradient directly into the parameter gradient buffer.
 It also adds paired benchmark ratios and captured convolution weight-gradient timings.
 
 ### 0.4.2 — Storage, strides and views
 
-The [0.4.2 release](https://github.com/nico-byte/ember/releases/tag/v0.4.2)
+The [0.4.2 release](https://github.com/embergrad/ember/releases/tag/v0.4.2)
 established the storage rules used by the autograd work below.
 
 1. Define storage offsets, ownership, aliasing and overlapping writes. Test

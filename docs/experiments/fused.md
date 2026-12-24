@@ -1,19 +1,19 @@
 # Fused formulas
 
-[`benchmarks/fused/fused.mojo`](https://github.com/nico-byte/ember/blob/master/benchmarks/fused/fused.mojo)
+[`benchmarks/fused/fused.mojo`](https://github.com/embergrad/ember/blob/master/benchmarks/fused/fused.mojo)
 times formulas that a model or a training loop computes for every element: activations, loss
 terms, a normalization and an optimizer step. Each is written twice. As tensor operators it
 runs one loop, and writes one temporary tensor, for each operator. As a
 [`map`](../guide/tensors.md#a-formula-in-one-pass) call it runs one loop, or one GPU kernel.
 
-[`fused_torch.py`](https://github.com/nico-byte/ember/blob/master/benchmarks/fused/fused_torch.py)
+[`fused_torch.py`](https://github.com/embergrad/ember/blob/master/benchmarks/fused/fused_torch.py)
 times the same formulas in PyTorch in three forms:
 
 - as operators,
 - as the built-in function, where PyTorch has one,
 - as the operators through `torch.compile`, which fuses them when the program runs.
 
-[`fused_compile.py`](https://github.com/nico-byte/ember/blob/master/benchmarks/fused/fused_compile.py)
+[`fused_compile.py`](https://github.com/embergrad/ember/blob/master/benchmarks/fused/fused_compile.py)
 times four of them from Python: as NumPy operations and through
 [`ember.compile`](../getting-started/python.md#your-own-formulas), which turns the Python
 function into a `map` formula.

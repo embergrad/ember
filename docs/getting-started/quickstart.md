@@ -1,7 +1,7 @@
 # Quickstart
 
 This page shows the three main parts of Ember: tensors, matrix products and layers. The code
-comes from [`examples/quickstart.mojo`](https://github.com/nico-byte/ember/blob/master/examples/quickstart.mojo).
+comes from [`examples/quickstart.mojo`](https://github.com/embergrad/ember/blob/master/examples/quickstart.mojo).
 The documentation build compiles and runs that file, so the examples stay correct.
 
 Run the full file:

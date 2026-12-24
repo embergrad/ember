@@ -72,7 +72,7 @@ matched the initialization supplied to PyTorch.
   callable. Device inputs and convolution weights used channels-last
   storage. Input conversion was inside the measured path.
 
-All pipelines used the [same two-slot loop](https://github.com/nico-byte/ember/blob/0708f0c62c6a64348e3ce2be6a0224cb936b06f1/experiments/openimages/pipeline.py), including
+All pipelines used the [same two-slot loop](https://github.com/embergrad/ember/blob/0708f0c62c6a64348e3ce2be6a0224cb936b06f1/experiments/openimages/pipeline.py), including
 per-batch synchronized loss and prediction reads. Each prepared the
 next batch in pinned memory while the current update ran. The PyTorch
 implementation used an additional CUDA stream and asynchronous transfers

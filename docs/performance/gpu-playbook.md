@@ -16,7 +16,7 @@ make benchmark-list
 make benchmark-list SECTION=kernels
 ```
 
-The [GPU registry](https://github.com/nico-byte/ember/blob/master/benchmarks/benchmark_suite.py)
+The [GPU registry](https://github.com/embergrad/ember/blob/master/benchmarks/benchmark_suite.py)
 defines suite **1.2**. Its version is independent of Ember and PyTorch.
 Version 1.1 added RGB forward, weight gradient and fused pooling with
 ReLU backward tuning groups. Version 1.2 screens additional batch sizes,
@@ -73,7 +73,7 @@ the patch and any new files alongside the results.
 
 ```bash
 set -euo pipefail
-git clone https://github.com/nico-byte/ember.git ember-gpu
+git clone https://github.com/embergrad/ember.git ember-gpu
 cd ember-gpu
 git switch --detach "$(git rev-parse HEAD)"
 test -f benchmarks/train_gpu.py
@@ -136,7 +136,7 @@ install_ember_wheel() {
     use_wheel "$wheel_dir"/*.whl
 }
 mkdir -p build/release
-curl -fL "https://github.com/nico-byte/ember/releases/download/v$EMBER_BENCH_BASE/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl" \
+curl -fL "https://github.com/embergrad/ember/releases/download/v$EMBER_BENCH_BASE/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl" \
     -o "build/release/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl"
 use_wheel "build/release/ember_mojo-$EMBER_BENCH_BASE-py3-none-any.whl"
 PRECISIONS=bf16 MODES="eager graph" bash benchmarks/run_gpu_training.sh build/results/smoke --smoke

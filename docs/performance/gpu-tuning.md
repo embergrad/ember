@@ -45,7 +45,7 @@ training workload, build the same revision twice, once with
 `-D EMBER_DISABLE_RGB3_FORWARD=1` or `-D EMBER_DISABLE_RGB3_WGRAD=1`
 and once without that flag. Check
 the eligible batches, rectangular inputs and an adjacent fallback before
-enabling this setting on another GPU. See the [RGB family probes](https://github.com/nico-byte/ember/blob/master/benchmarks/tuning/RGB.md).
+enabling this setting on another GPU. See the [RGB family probes](https://github.com/embergrad/ember/blob/master/benchmarks/tuning/RGB.md).
 
 The original fused backward path targets stride 2 without padding, batches of
 128 or 80 and input C × H × W of 16 × 128 × 128, 32 × 64 × 64 or
@@ -59,7 +59,7 @@ families. It reserves the last shape in each group for validation.
 Quick mode cannot enable family policy `2` on an unmeasured GPU.
 
 The source of truth for legal choices is
-[profiles.py](https://github.com/nico-byte/ember/blob/master/benchmarks/tuning/profiles.py).
+[profiles.py](https://github.com/embergrad/ember/blob/master/benchmarks/tuning/profiles.py).
 A profile chooses among compiled implementations. Exploiting an instruction or
 memory layout that Ember does not implement requires kernel work and new tests.
 

@@ -66,7 +66,7 @@ unambiguously inside individual synchronized step windows. No records
 were dropped. Device copy timing excludes host staging. The uncovered
 intervals alone cannot identify CPU work or GPU idleness.
 
-See the [Spark transfer protocol](https://github.com/nico-byte/spark/blob/main/native/MEMCPY.md)
+See the [Spark transfer protocol](https://github.com/embergrad/spark/blob/main/native/MEMCPY.md)
 for collection and validation. Spark links require access to that repository.
 
 ## 4. CUDA graph boundaries
@@ -82,7 +82,7 @@ Consolidation showed no clear end-to-end benefit.
 
 ## 5. What the RGB kernels execute
 
-The [Spark Nsight Compute probe](https://github.com/nico-byte/spark/blob/main/counters/OI20.md)
+The [Spark Nsight Compute probe](https://github.com/embergrad/spark/blob/main/counters/OI20.md)
 used stock Ember 0.4.6 in eager mode without Spark hooks. It selected
 five exact kernel symbols from the training traces and profiled their
 third invocation in each of two runs. The counts below are per launch.
@@ -111,7 +111,7 @@ convolution has 16 output channels, 2,097,152 output positions and 27
 taps. The dense reference count including zero padding at the borders
 is **905,969,664 multiply-adds** for either forward or weight gradient.
 
-The [baseline convolution dispatch](https://github.com/nico-byte/ember/blob/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f/ember/kernels/gpu/conv.mojo) bypasses
+The [baseline convolution dispatch](https://github.com/embergrad/ember/blob/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f/ember/kernels/gpu/conv.mojo) bypasses
 the specialized 16-bit forward for this small channel count.
 `_forward` presents the image as implicit `Im2col` columns, avoiding
 a materialized matrix. This non-affine operand rules out the

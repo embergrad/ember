@@ -1,9 +1,9 @@
 # Training a network
 
 This page builds a 784-128-10 multilayer perceptron and trains it with SGD. The code comes
-from [`examples/training.mojo`](https://github.com/nico-byte/ember/blob/master/examples/training.mojo).
+from [`examples/training.mojo`](https://github.com/embergrad/ember/blob/master/examples/training.mojo).
 The version that trains on real data is
-[`experiments/mnist/train.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train.mojo).
+[`experiments/mnist/train.mojo`](https://github.com/embergrad/ember/blob/master/experiments/mnist/train.mojo).
 
 ## The model
 
@@ -445,8 +445,8 @@ Float32 value.
 When two branches use the same value, their gradients add. Call `detach` to
 stop the gradient of one branch. The other branch still sends back its full
 gradient, and the loss does not change. The code comes from
-[`examples/branches.py`](https://github.com/nico-byte/ember/blob/master/examples/branches.py)
-and [`examples/branches.mojo`](https://github.com/nico-byte/ember/blob/master/examples/branches.mojo).
+[`examples/branches.py`](https://github.com/embergrad/ember/blob/master/examples/branches.py)
+and [`examples/branches.mojo`](https://github.com/embergrad/ember/blob/master/examples/branches.mojo).
 
 === "Python"
 
@@ -488,7 +488,7 @@ a whole layer from learning instead, freeze its parameters with
 ## On the GPU
 
 Create the layers on the GPU and move each batch there. Everything else stays the same:
-[`examples/training_gpu.mojo`](https://github.com/nico-byte/ember/blob/master/examples/training_gpu.mojo)
+[`examples/training_gpu.mojo`](https://github.com/embergrad/ember/blob/master/examples/training_gpu.mojo)
 trains the MLP above on the GPU.
 
 ```mojo

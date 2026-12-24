@@ -9,7 +9,7 @@ pip install "ember-mojo[onnx]"
 ```
 
 You need Ember 0.5.7 or later. The code comes from
-[`examples/onnx_models.py`](https://github.com/nico-byte/ember/blob/master/examples/onnx_models.py).
+[`examples/onnx_models.py`](https://github.com/embergrad/ember/blob/master/examples/onnx_models.py).
 
 ## Check that your model is supported
 

@@ -23,7 +23,7 @@ instead.
 ## Train in groups
 
 The code comes from
-[`examples/grouped_step.py`](https://github.com/nico-byte/ember/blob/master/examples/grouped_step.py).
+[`examples/grouped_step.py`](https://github.com/embergrad/ember/blob/master/examples/grouped_step.py).
 Write a function that receives the input tensors and the loss tensor of one mini-batch, and
 returns the update. The update must copy its loss into `loss_out`:
 
@@ -99,7 +99,7 @@ dtypes or counts raise a `ValueError` or `TypeError` before anything is uploaded
 
 Mojo has no `GroupedStep`. Write the same pattern with `copy_from` and a
 [captured step](training.md#capturing-the-step). The code comes from
-[`examples/grouped_step.mojo`](https://github.com/nico-byte/ember/blob/master/examples/grouped_step.mojo).
+[`examples/grouped_step.mojo`](https://github.com/embergrad/ember/blob/master/examples/grouped_step.mojo).
 First create the tensors of the captured step and the group:
 
 ```mojo

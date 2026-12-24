@@ -5,7 +5,7 @@ rules, two ways to write a model, and a training step. [Training a network](trai
 explains the tape and the optimizer.
 
 The complete code of this page is in
-[`examples/cnn.mojo`](https://github.com/nico-byte/ember/blob/master/examples/cnn.mojo).
+[`examples/cnn.mojo`](https://github.com/embergrad/ember/blob/master/examples/cnn.mojo).
 
 ## Images and shapes
 
@@ -127,7 +127,7 @@ After `set_float32_matmul_precision("high")`, the forward pass of a convolution 
 
 ## The complete example
 
-[`experiments/mnist/train_cnn.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/mnist/train_cnn.mojo)
+[`experiments/mnist/train_cnn.mojo`](https://github.com/embergrad/ember/blob/master/experiments/mnist/train_cnn.mojo)
 trains this model on MNIST.
 
 ```sh
@@ -136,7 +136,7 @@ uv run mojo run -I . experiments/mnist/train_cnn.mojo
 ```
 
 `-D PROFILE=1` prints the memory of one step.
-[`experiments/sd19/train_cnn.mojo`](https://github.com/nico-byte/ember/blob/master/experiments/sd19/train_cnn.mojo)
+[`experiments/sd19/train_cnn.mojo`](https://github.com/embergrad/ember/blob/master/experiments/sd19/train_cnn.mojo)
 trains a CNN with three convolutions on 128 x 128 images. The
 [benchmark results](../performance/results.md) compare throughput and memory with PyTorch.
 

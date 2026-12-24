@@ -4,9 +4,9 @@ The 2D kernel follows the BLIS design [^blis] [^goto]. It started from
 [YichengDWu/matmul.mojo](https://github.com/YichengDWu/matmul.mojo). Batched and 1D products
 call the same 2D kernel for each matrix.
 
-The code is in two layers. [`ember/ops/matmul.mojo`](https://github.com/nico-byte/ember/blob/master/ember/ops/matmul.mojo) has the
+The code is in two layers. [`ember/ops/matmul.mojo`](https://github.com/embergrad/ember/blob/master/ember/ops/matmul.mojo) has the
 shape rules of `matmul`, `matmul_nt` and `matmul_tn` and checks the operands. The kernel is in
-[`ember/kernels/cpu/`](https://github.com/nico-byte/ember/blob/master/ember/kernels/cpu), which is internal:
+[`ember/kernels/cpu/`](https://github.com/embergrad/ember/blob/master/ember/kernels/cpu), which is internal:
 
 | File            | Contents                                                          |
 | --------------- | ----------------------------------------------------------------- |

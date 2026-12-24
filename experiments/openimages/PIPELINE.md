@@ -92,7 +92,7 @@ epoch-six checkpoints. A separate 336-image smoke run covered a tail of
 ### Transfer evidence
 
 In a separate diagnostic, enable `SPARK_MEMCPY=1` and set `SPARK_TRACE`
-to a fresh file for [Spark](https://github.com/nico-byte/spark/blob/main/native/MEMCPY.md)
+to a fresh file for [Spark](https://github.com/embergrad/spark/blob/main/native/MEMCPY.md)
 with memcpy support. Run `--pipeline --size 128 --epochs 2 --limit 4096`.
 Bracket the second training split alone with `spark_start` and
 `spark_stop`, using one external step scope for the entire split. This

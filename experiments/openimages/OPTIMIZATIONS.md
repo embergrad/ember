@@ -3,7 +3,7 @@
 The [baseline investigation](BOTTLENECKS.md) found substantial unused
 arithmetic in the first convolution. We tested two independent changes
 on the RTX 5060 Ti under WSL2 with stock Mojo 1.2.0. These measurements
-use a development build based on [396ef66](https://github.com/nico-byte/ember/commit/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f).
+use a development build based on [396ef66](https://github.com/embergrad/ember/commit/396ef6630ca3a9af6cb339f0f1c7ea8049e9240f).
 The [original training comparison](COMPARISON.md) used the earlier paths.
 See the [full training comparison](OPTIMIZATION_RESULTS.md) for whole-run
 measurements, including the later pooling change.

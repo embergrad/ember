@@ -33,7 +33,7 @@ each cell. See [data, labels and metrics](DATA.md) for limitations.
 
 Use an NVIDIA GPU and a Python environment with this checkout's Ember
 wheel, NumPy and Pillow. For the matched comparison install CUDA PyTorch
-2.15 and provide a local [Spark](https://github.com/nico-byte/spark)
+2.15 and provide a local [Spark](https://github.com/embergrad/spark)
 checkout. Keep the GPU free of competing jobs. From `experiments/yolo`,
 prepare the local OI-20 image and annotation cache following [DATA.md](DATA.md).
 

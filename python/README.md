@@ -1,7 +1,7 @@
 # ember-mojo
 
 Fast matrix products and neural network training for NumPy arrays, on the CPU and on a
-GPU, with an API like PyTorch's. It is [Ember](https://github.com/nico-byte/ember), a tensor, autograd and
+GPU, with an API like PyTorch's. It is [Ember](https://github.com/embergrad/ember), a tensor, autograd and
 neural network library written in [Mojo](https://mojolang.org).
 
 ```sh
@@ -25,7 +25,7 @@ y = ember.matmul_nt(a, w)  # a @ w.T, with no copy of w.T
 
 On NVIDIA GPUs, Ember chooses kernels automatically. The RTX 5060 Ti and
 A100-SXM4-80GB have profiles for BF16 convolutions. Other GPUs use the
-general heuristics. See [GPU profiles and benchmarks](https://github.com/nico-byte/ember/blob/master/docs/performance/gpu-tuning.md)
+general heuristics. See [GPU profiles and benchmarks](https://github.com/embergrad/ember/blob/master/docs/performance/gpu-tuning.md)
 to measure a device from a source checkout.
 
 ## Training
@@ -60,7 +60,7 @@ Optimizers: `SGD`, `Adam`. The gradients come from a tape: `tape.input(array)` a
 `tape.backward(loss)` calculates the gradients, `tape.reset()` starts the next step. The
 backward pass frees each intermediate value as soon as it is not needed.
 
-See the [Python guide](https://nico-byte.github.io/ember/getting-started/python/) for the full API.
+See the [Python guide](https://embergrad.github.io/ember/getting-started/python/) for the full API.
 
 ## Parameter groups and gradient clipping in 0.5.2
 
@@ -99,7 +99,7 @@ call `completed = ember.checkpoint.load("run.npz", model, opt)`. The numeric
 archive contains weights, persistent buffers, training and freeze flags,
 SGD or Adam state and Ember's host RNG. Keep external random generators
 and data order separately. Use a fresh tape and recapture any GPU graphs.
-See the [checkpoint guide](https://nico-byte.github.io/ember/guide/save-load/).
+See the [checkpoint guide](https://embergrad.github.io/ember/guide/save-load/).
 
 ## Training on a GPU
 
@@ -207,7 +207,7 @@ either the generated Mojo functions or one generic implementation that infers
 the number of inputs and outputs. The default installation uses
 `mojo==1.3.0` and `max==26.8.0` with the generated functions, and needs no SDK.
 
-The optional [`1.3.0+ember.1` SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.3.0%2Bember.1)
+The optional [`1.3.0+ember.1` SDK](https://github.com/embergrad/modular/releases/tag/mojo/v1.3.0%2Bember.1)
 supplies the generic implementation. Install it into its own Python 3.12
 virtual environment with the hash-pinned requirements file from that
 release, then run commands through `ember-sdk exec`. Installing the SDK alone
@@ -247,13 +247,13 @@ array for a large result.
 
 Float32 tensors support broadcast arithmetic and reductions over one or
 more axes. On the tape, addition, multiplication and expanded views sum
-gradients back to each input shape. See the [reduction rules](https://nico-byte.github.io/ember/guide/tensors/#reductions).
+gradients back to each input shape. See the [reduction rules](https://embergrad.github.io/ember/guide/tensors/#reductions).
 
 ## Performance
 
-See the [versioned benchmark results](https://nico-byte.github.io/ember/performance/results/) for training speed and accuracy by model,
+See the [versioned benchmark results](https://embergrad.github.io/ember/performance/results/) for training speed and accuracy by model,
 GPU, precision and execution mode.
 
 ## License
 
-Apache License 2.0. See [LICENSE](https://github.com/nico-byte/ember/blob/master/LICENSE).
+Apache License 2.0. See [LICENSE](https://github.com/embergrad/ember/blob/master/LICENSE).

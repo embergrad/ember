@@ -20,7 +20,7 @@ default](OPTIMIZATIONS.md) with RGB forward, weight gradient and fused
 pooling with ReLU backward, and the same optimizations with the
 [experimental pinned upload pipeline](PIPELINE.md). The optimized
 extensions were built before the source was committed as
-[`7fc2778`](https://github.com/nico-byte/ember/commit/7fc2778).
+[`7fc2778`](https://github.com/embergrad/ember/commit/7fc2778).
 We checked the same per-build binary hashes across all three seeds.
 The pipeline changes
 training uploads only. Each row represents a fresh 25-epoch graph run

@@ -158,7 +158,7 @@ completed update count to both saves. For example, after two epochs of
 25 updates each, `step` is 50 even if `schedule.last_epoch` is only 2.
 
 The code below comes from
-[`examples/resume.py`](https://github.com/nico-byte/ember/blob/master/examples/resume.py).
+[`examples/resume.py`](https://github.com/embergrad/ember/blob/master/examples/resume.py).
 It calls the scheduler after each update. Updates 1 to 4 use the rates 0.1
 and 0.02, and updates 5 to 8 use 0.05 and 0.01. Build the model, the
 optimizer groups and the scheduler in one function, so that a new process
@@ -333,7 +333,7 @@ set_rng_state(rng)
 With a scheduler, take a `SchedulerState` alongside the optimizer snapshot.
 Keep the completed update count with the pair. Pass the original optimizer
 to both scheduler calls. This code comes from
-[`examples/resume.mojo`](https://github.com/nico-byte/ember/blob/master/examples/resume.mojo):
+[`examples/resume.mojo`](https://github.com/embergrad/ember/blob/master/examples/resume.mojo):
 
 ```mojo
 --8<-- "examples/resume.mojo:save"

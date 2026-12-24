@@ -5,7 +5,7 @@ one device: the CPU or one GPU. An operation runs on the device of its tensors, 
 is on the same device. There is no global setting for the device.
 
 The complete code of this page is in
-[`examples/gpu.mojo`](https://github.com/nico-byte/ember/blob/master/examples/gpu.mojo).
+[`examples/gpu.mojo`](https://github.com/embergrad/ember/blob/master/examples/gpu.mojo).
 The [install page](../getting-started/install.md) gives the requirements.
 
 ## Devices

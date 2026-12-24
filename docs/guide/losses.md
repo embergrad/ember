@@ -2,8 +2,8 @@
 
 Use this page to choose a loss, leave padding out of it and weight its classes.
 The code comes from
-[`examples/losses.py`](https://github.com/nico-byte/ember/blob/master/examples/losses.py)
-and [`examples/losses.mojo`](https://github.com/nico-byte/ember/blob/master/examples/losses.mojo).
+[`examples/losses.py`](https://github.com/embergrad/ember/blob/master/examples/losses.py)
+and [`examples/losses.mojo`](https://github.com/embergrad/ember/blob/master/examples/losses.mojo).
 
 Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape first.
 

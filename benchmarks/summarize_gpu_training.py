@@ -174,7 +174,7 @@ def publish(folder, root, meta, summary, comparisons, epochs, build, failures):
         "",
         *(
             [
-                f"Community submission for [PR #{meta['pull_request']}](https://github.com/nico-byte/ember/pull/{meta['pull_request']}).",
+                f"Community submission for [PR #{meta['pull_request']}](https://github.com/embergrad/ember/pull/{meta['pull_request']}).",
                 "",
             ]
             if kind == "community"

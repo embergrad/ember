@@ -9,9 +9,9 @@ Ember aims to make training in Mojo familiar to PyTorch users. Our
 [performance goal](docs/roadmap.md) is to train five reference models on
 CPU and GPU within 5% of PyTorch’s time while using less memory.
 
-[Documentation](https://nico-byte.github.io/ember/) ·
-[Training guide](https://nico-byte.github.io/ember/guide/training/) ·
-[API reference](https://nico-byte.github.io/ember/reference/) ·
+[Documentation](https://embergrad.github.io/ember/) ·
+[Training guide](https://embergrad.github.io/ember/guide/training/) ·
+[API reference](https://embergrad.github.io/ember/reference/) ·
 [Examples](examples/)
 
 ## Install
@@ -108,7 +108,7 @@ uv run --frozen --with "$wheel" python benchmarks/readme.py sd19 ember
 Repeat each pair, alternating which framework runs first, then compare
 medians rather than relying on a single run.
 
-The [GPU benchmark reports](https://nico-byte.github.io/ember/performance/results/)
+The [GPU benchmark reports](https://embergrad.github.io/ember/performance/results/)
 cover earlier releases and other execution modes.
 
 </details>

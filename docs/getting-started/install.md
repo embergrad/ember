@@ -24,7 +24,7 @@ sufficient. See [Use Ember from Python](python.md).
 ## Steps
 
 ```sh
-git clone https://github.com/nico-byte/ember.git
+git clone https://github.com/embergrad/ember.git
 cd ember
 uv sync          # Mojo, NumPy, PyTorch and the dev tools
 make test        # compare Ember with PyTorch

@@ -55,7 +55,7 @@ for pending changes.
 
 ## Tagged release evidence
 
-The [0.5.0 release](https://github.com/nico-byte/ember/releases/tag/v0.5.0)
+The [0.5.0 release](https://github.com/embergrad/ember/releases/tag/v0.5.0)
 points to `a0359c25e845762cb239a6fc89aa2e77c9735ef5`. The wheel and source
 distribution each matched byte for byte between GitHub and PyPI. The check
 covered all 100 shared source files and a fresh installation. The

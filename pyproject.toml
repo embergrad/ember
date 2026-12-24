@@ -31,8 +31,8 @@ onnx = ["onnx>=1.23,<2"]
 ember-build = "ember_build:main"
 
 [project.urls]
-Documentation = "https://nico-byte.github.io/ember/"
-Source = "https://github.com/nico-byte/ember"
+Documentation = "https://embergrad.github.io/ember/"
+Source = "https://github.com/embergrad/ember"
 
 [build-system]
 requires = ["hatchling>=1.26"]

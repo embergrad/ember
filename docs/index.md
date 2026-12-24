@@ -7,7 +7,7 @@ Ember is a tensor and neural network library written in Mojo. Build a model in M
 === "Mojo"
 
     ```sh
-    git clone https://github.com/nico-byte/ember.git
+    git clone https://github.com/embergrad/ember.git
     cd ember
     uv run mojo run -I . examples/quickstart.mojo
     ```

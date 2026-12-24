@@ -2,7 +2,7 @@
 
 `benchmarks/optim/pairs.py` compares GPU SGD and Adam steps between two
 Ember revisions on one local NVIDIA GPU, such as a release and a candidate.
-It writes [Spark](https://github.com/nico-byte/spark) runs in run schema v2.
+It writes [Spark](https://github.com/embergrad/spark) runs in run schema v2.
 The comparison follows the [GPU playbook](gpu-playbook.md): warm-up,
 synchronized timing, rotating order, repeated trials, a same-build repeat
 and exact numerical checks. Wall time and device time come from separate

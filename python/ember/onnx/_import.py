@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import nn
-from ._common import MIN_OPSET, OPSET, require_onnx
+from ._common import MIN_OPSET, require_onnx
 
 
 _MAX_BYTES = 64 << 20
@@ -49,20 +49,28 @@ def _check_shape(shape, where):
         raise ValueError(f"{where}: expected a bounded, positive static shape")
 
 
-def _tensor(onnx, tensor, where):
+def _tensor(onnx, tensor, source, where):
     # Do not pass a path to the ONNX loader, checker or NumPy converter. Even
     # a Constant can have an external data reference or a forged element count.
     if tensor.external_data or tensor.data_location or tensor.HasField("segment"):
         raise ValueError(f"{where}: external or segmented data is unsupported")
     shape = tuple(tensor.dims)
     _check_shape(shape, where)
-    if tensor.data_type == onnx.TensorProto.FLOAT:
-        field, dtype = "float_data", "<f4"
-    elif tensor.data_type == onnx.TensorProto.INT64 and shape == (2,):
+    types = onnx.TensorProto
+    if tensor.data_type == types.INT64 and shape == (2,):
         # PyTorch sometimes represents Flatten as Reshape(x, [batch, -1]).
         field, dtype = "int64_data", "<i8"
+    elif tensor.data_type == source:
+        field, dtype = {
+            types.FLOAT: ("float_data", "<f4"),
+            types.DOUBLE: ("double_data", "<f8"),
+            types.FLOAT16: ("int32_data", "<u2"),
+            types.BFLOAT16: ("int32_data", "<u2"),
+        }[source]
     else:
-        raise ValueError(f"{where}: expected FP32 data")
+        raise ValueError(
+            f"{where}: mixed dtype, expected {types.DataType.Name(source)}"
+        )
     count = math.prod(shape)
     if tensor.HasField("raw_data"):
         raw = tensor.raw_data
@@ -73,11 +81,23 @@ def _tensor(onnx, tensor, where):
         values = getattr(tensor, field)
         if len(values) != count:
             raise ValueError(f"{where}: element count does not match shape {shape}")
+        if field == "int32_data" and any(not 0 <= v <= 65535 for v in values):
+            raise ValueError(f"{where}: invalid 16-bit encoding")
         data = np.asarray(values, dtype=dtype)
+    if tensor.data_type == types.FLOAT16:
+        data = data.view("<f2")
+    elif tensor.data_type == types.BFLOAT16:
+        data = (data.astype(np.uint32) << 16).view(np.float32)
+    if tensor.data_type != types.INT64:
+        try:
+            with np.errstate(over="raise"):
+                data = data.astype(np.float32, copy=False)
+        except FloatingPointError as error:
+            raise ValueError(f"{where}: float32 overflow") from error
     return data.reshape(shape)
 
 
-def _read(onnx, path):
+def _read(onnx, path, dtype):
     from google.protobuf.message import DecodeError
 
     with Path(path).open("rb") as f:
@@ -101,6 +121,15 @@ def _read(onnx, path):
         raise ValueError("sparse and quantized graphs are unsupported")
     if not 1 <= len(graph.node) <= 4096 or len(graph.initializer) > 8192:
         raise ValueError("expected 1–4096 nodes and at most 8192 initializers")
+    types = onnx.TensorProto
+    source = graph.input[0].type.tensor_type.elem_type
+    if source not in (types.FLOAT, types.DOUBLE, types.FLOAT16, types.BFLOAT16):
+        raise ValueError(f"input {graph.input[0].name!r}: unsupported dtype {source}")
+    source_name = types.DataType.Name(source)
+    if source != types.FLOAT and dtype is None:
+        raise ValueError(
+            f"input {graph.input[0].name!r}: use dtype='float32' to convert {source_name}"
+        )
     constants = {}
     users = {name: node for node in graph.node for name in node.input}
     for t in graph.initializer:
@@ -109,7 +138,7 @@ def _read(onnx, path):
         where = f"initializer {t.name!r}"
         if t.name in users:
             where = f"{_label(users[t.name])}: {where}"
-        constants[t.name] = _tensor(onnx, t, where)
+        constants[t.name] = _tensor(onnx, t, source, where)
     for node in graph.node:
         if node.domain or node.overload or node.op_type not in _OPS:
             raise ValueError(
@@ -126,7 +155,9 @@ def _read(onnx, path):
                     and node.op_type == "Constant"
                     and attr.name == "value"
                 ):
-                    constants[node.output[0]] = _tensor(onnx, value, _label(node))
+                    constants[node.output[0]] = _tensor(
+                        onnx, value, source, _label(node)
+                    )
                 elif field.name not in {
                     "name",
                     "type",
@@ -142,16 +173,26 @@ def _read(onnx, path):
     if len(model.opset_import) != 1 or model.opset_import[0].domain:
         raise ValueError("expected only the standard ONNX opset")
     version = model.opset_import[0].version
-    if not MIN_OPSET <= version <= OPSET:
-        raise ValueError(
-            f"unsupported ONNX opset {version}, expected {MIN_OPSET}–{OPSET}"
-        )
+    if not MIN_OPSET <= version <= 22:
+        raise ValueError(f"unsupported ONNX opset {version}, expected {MIN_OPSET}–22")
+    if model.ir_version < onnx.helper.find_min_ir_version_for(model.opset_import):
+        raise ValueError(f"ONNX IR {model.ir_version} is too old for opset {version}")
     # Check SSA, topological order, arities and attribute names/types. Do not
     # run shape inference or constant folding on an untrusted graph.
     try:
         onnx.checker.check_model(data)
     except onnx.checker.ValidationError as error:
         raise ValueError(f"invalid ONNX graph: {error}") from error
+    # The checker validates the schema, but without inference it doesn't
+    # enforce input types. Check the data operand (Where starts with a mask).
+    for node in graph.node:
+        if node.op_type != "Constant":
+            schema = onnx.defs.get_schema(node.op_type, version)
+            operand = schema.inputs[1 if node.op_type == "Where" else 0]
+            if f"tensor({source_name.lower()})" not in operand.types:
+                raise ValueError(
+                    f"{_label(node)}: {source_name} unsupported in opset {version}"
+                )
     return graph, constants
 
 
@@ -175,8 +216,7 @@ class _Chain:
         self.index = 0
         self.x = graph.input[0].name
         tensor = graph.input[0].type.tensor_type
-        if tensor.elem_type != self.types.FLOAT:
-            raise ValueError(f"input {self.x!r}: expected FP32")
+        self.source = tensor.elem_type
         self.shape = tuple(d.dim_value for d in tensor.shape.dim)
         _check_shape(self.shape, f"input {self.x!r}")
 
@@ -184,7 +224,7 @@ class _Chain:
             attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
             out = node.output[0]
             if node.op_type == "Constant":
-                if attrs.keys() == {"value_float"}:
+                if attrs.keys() == {"value_float"} and self.source == self.types.FLOAT:
                     constants[out] = np.array(attrs["value_float"], np.float32)
                 elif attrs.keys() != {"value"}:
                     raise ValueError(f"{_label(node)}: expected one tensor constant")
@@ -202,7 +242,7 @@ class _Chain:
             else:
                 self.nodes.append((node, attrs))
         for name, array in constants.items():
-            dtype = self.types.FLOAT if array.dtype == np.float32 else self.types.INT64
+            dtype = self.source if array.dtype == np.float32 else self.types.INT64
             shape = array.T.shape if name in self.transposed else array.shape
             self.check(name, shape, dtype, f"constant {name!r}")
 
@@ -253,7 +293,7 @@ class _Chain:
         self.index += 1
         if shape is not None:
             self.shape = shape
-        dtype = self.types.BOOL if boolean else self.types.FLOAT
+        dtype = self.types.BOOL if boolean else self.source
         self.check(node.output[0], self.shape, dtype, _label(node))
         self.x = node.output[0]
         return self.x
@@ -446,18 +486,23 @@ class _Chain:
         return nn.Sequential(*layers).eval()
 
 
-def load(path) -> nn.Sequential:
-    """Load a fixed-shape FP32 ONNX chain as trainable Ember layers.
+def load(path, *, dtype=None) -> nn.Sequential:
+    """Load a fixed-shape ONNX chain as trainable FP32 Ember layers.
 
-    Accept one input and one output, opsets 18–20, IR 8–10 and inline weights.
+    Accept one input and one output, opsets 18–22, IR 8–10 and inline weights.
     The file limit is 64 MiB. No external data or model code is loaded.
     Move the result to its target device before creating an optimizer.
 
     :param path: Path to a binary ONNX model.
+    :param dtype: By default accept only FP32. Pass ``"float32"`` to convert
+        a uniform FP16, BF16 or FP64 model to FP32. This can change rounding
+        and results. The original precision is not used for computation.
     :return: A CPU Sequential in evaluation mode with shared parameters preserved.
     :raises ImportError: If the optional ONNX dependency is missing.
     :raises ValueError: If the graph is invalid or outside the supported subset.
     """
     onnx = require_onnx()
-    graph, constants = _read(onnx, path)
+    if dtype is not None and dtype != "float32":
+        raise ValueError("load supports only dtype='float32' for conversion")
+    graph, constants = _read(onnx, path, dtype)
     return _Chain(onnx, graph, constants).build()

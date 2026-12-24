@@ -218,7 +218,7 @@ def test_branch_and_forged_silu(tmp_path):
         ("short", "byte length"),
         ("huge", "shape"),
         ("typed", "element count"),
-        ("dtype", "FP32"),
+        ("dtype", "mixed dtype"),
         ("shape", "weight"),
     ],
 )
@@ -257,3 +257,66 @@ def test_bad_file_and_metadata(tmp_path):
     model.opset_import[0].version = 17
     with pytest.raises(ValueError, match="opset"):
         load(tmp_path, model)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float64"])
+def test_explicit_conversion_from_torch(tmp_path, dtype):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("onnxscript")
+    torch.manual_seed(71)
+    model = torch.nn.Sequential(torch.nn.Linear(3, 5), torch.nn.ReLU()).eval()
+    source = getattr(torch, dtype)
+    path = tmp_path / "convert.onnx"
+    torch.onnx.export(
+        model.to(source),
+        torch.randn(2, 3, dtype=source),
+        path,
+        opset_version=22,
+        external_data=False,
+    )
+    with pytest.raises(ValueError, match="dtype='float32'"):
+        ember.onnx.load(path)
+    imported = ember.onnx.load(path, dtype="float32")
+    ref = model.float()
+    for p, original in zip(imported.parameters(), ref.parameters(), strict=True):
+        assert p.dtype == "float32" and p.requires_grad
+        np.testing.assert_array_equal(
+            p.numpy().reshape(original.shape), original.detach().numpy()
+        )
+    x = torch.randn(2, 3)
+    np.testing.assert_allclose(
+        imported(x.numpy()), ref(x).detach().numpy(), rtol=1e-4, atol=1e-5
+    )
+
+
+@pytest.mark.parametrize("dtype", [T.FLOAT16, T.BFLOAT16, T.DOUBLE])
+def test_typed_weight_conversion(tmp_path, dtype):
+    node = helper.make_node("Gemm", ["x", "w"], ["y"], name="fc")
+    expected = np.array([[1, -2], [0.5, 1.25], [-8, 0.125]], dtype=np.float32)
+    weight = helper.make_tensor("w", dtype, [3, 2], expected.flatten().tolist())
+    model = graph([node], [weight], dtype=dtype, output=(2, 2))
+    imported = load(tmp_path, model, dtype="float32")
+    np.testing.assert_array_equal(imported[0].weight.numpy(), expected.T)
+
+
+def test_incompatible_dtype_and_version(tmp_path):
+    node = helper.make_node("MaxPool", ["x"], ["y"], name="pool", kernel_shape=[2, 2])
+    model = graph([node], shape=(2, 1, 4, 4), output=(2, 1, 3, 3), dtype=T.BFLOAT16)
+    with pytest.raises(ValueError, match="pool.*BFLOAT16"):
+        load(tmp_path, model, dtype="float32")
+    model.opset_import[0].version = 22
+    with pytest.raises(ValueError, match="IR.*opset"):
+        load(tmp_path, model, dtype="float32")
+    model.ir_version = 10
+    assert load(tmp_path, model, dtype="float32")[0].stride == 1
+    with pytest.raises(ValueError, match="float32"):
+        load(tmp_path, model, dtype="float16")
+
+    node = helper.make_node("Gemm", ["x", "w"], ["y"], name="fc")
+    weight = onnx.numpy_helper.from_array(np.eye(3) * 1e100, "w")
+    model = graph([node], [weight], dtype=T.DOUBLE)
+    with pytest.raises(ValueError, match="fc.*overflow"):
+        load(tmp_path, model, dtype="float32")
+    model.graph.input[0].type.tensor_type.elem_type = T.FLOAT16
+    with pytest.raises(ValueError, match="fc.*mixed dtype"):
+        load(tmp_path, model, dtype="float32")

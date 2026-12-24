@@ -44,12 +44,29 @@ measurements on different hardware.
 ## 1. Verify inference and scoring
 
 Build independent FP32 Ember and PyTorch implementations. Establish the
-provenance, architecture, preprocessing and hash of any original detector
-weights before conversion. The [Darknet file named yolov1.cfg](https://github.com/pjreddie/darknet/blob/master/cfg/yolov1.cfg)
-uses batch normalization and a locally connected layer. Its filename
-alone cannot establish a match to Figure 3. If authentic weights cannot
-be verified, use shared synthetic parameters for implementation checks
-and leave the pretrained accuracy result unresolved.
+architecture, preprocessing and hash of any original detector weights
+before conversion.
+
+**Start with the archived `yolo.weights` from 9 November 2015.** It is the only
+file we found that matches Figure 3 and leaves out VOC 2007 test. Redmon
+published the weights as plain downloads on his site, without a separate
+licence. He later [wrote](http://web.archive.org/web/20160407204106/http://pjreddie.com/darknet/yolo/)
+that he had accidentally deleted the original weights behind the paper's numbers,
+so no file can be expected to give exactly 63.4%.
+
+| File | Bytes | Network, judged by its size | Use here |
+|---|---|---|---|
+| [`yolo.weights`, archived](http://web.archive.org/web/20160311231454/http://pjreddie.com/media/files/yolo.weights) | 1,086,814,216 | Figure 3 with 7×7×30 outputs, as in the [config of the same day](https://github.com/pjreddie/darknet/blob/6103ecc4012ae8a93b96e808bc05f26cdef470d9/cfg/yolo.cfg) | Trained on the 2007 and 2012 `trainval` lists. First choice for the pretrained result. |
+| [`yolo-all.weights`](https://data.pjreddie.com/files/yolov1/yolo-all.weights) | 1,086,814,216 | The same | Trained on all 2007 and 2012 data. Never score it on VOC 2007 test. Use it to check layer outputs only. |
+| [`yolo.rescore.weights`](https://data.pjreddie.com/files/yolov1/yolo.rescore.weights) | 1,050,680,372 | The June 2015 version with 7×7×25 outputs, so one box per cell | Redmon recommended it for approximating his results, but it is not the final paper's network. |
+| [`yolov1.weights`](https://data.pjreddie.com/files/yolov1/yolov1.weights) | 789,312,988 | Batch normalization, a locally connected layer and three boxes per cell, as in [yolov1.cfg](https://github.com/pjreddie/darknet/blob/master/cfg/yolov1.cfg) | Not Figure 3. |
+| [LibreYOLO1b](https://huggingface.co/LibreYOLO/LibreYOLO1b) on Hugging Face, converted from a 2016 `yolov1.weights` | 777,018,888 before conversion | The same kind of network with two boxes per cell | Not Figure 3. Its card quotes the paper's 63.4%, not a score for these weights. |
+
+The sizes include Darknet's 16-byte header. We compared sizes and configs on
+24 December 2026 but did not download or run the files. Record the hash and
+confirm that every byte loads into the expected layer. If that fails, use
+shared synthetic parameters for implementation checks and leave the
+pretrained accuracy result unresolved.
 
 Compare activations layer by layer on fixed inputs, including flattening
 order, final linear outputs, box decoding, per-class score products and

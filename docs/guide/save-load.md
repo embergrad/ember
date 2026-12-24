@@ -175,9 +175,9 @@ Save both files between updates:
 ```
 
 Give each run its own directory and each save a new name. `latest` changes
-only when both files exist, so an interrupted save leaves the previous pair
-in use after a crash of the program. The files are not flushed to disk, so a
-power failure can still damage the newest pair. Keep the previous one. A step check catches a mismatched step even when rates agree, but
+only when both files exist, so a crash during a save leaves the previous
+pair in use. Keep that pair too: a power failure can still damage the newest
+files. A step check catches a mismatched step even when rates agree, but
 cannot tell two identical configurations from different runs apart.
 
 In the new process, build all three objects **before loading**. Constructors

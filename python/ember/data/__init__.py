@@ -8,8 +8,9 @@ import numpy as np
 
 from .._api import Tensor, _device, _dtype
 from ..gpu import PinnedBuffer, Stream, _shape
+from ._grouped import GroupedStep, GroupedStepError
 
-__all__ = ["BatchPipeline"]
+__all__ = ["BatchPipeline", "GroupedStep", "GroupedStepError"]
 
 
 class _Slot:

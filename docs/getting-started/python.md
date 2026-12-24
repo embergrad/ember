@@ -155,6 +155,8 @@ bias correction, as in PyTorch. See
 | `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
 | `data.BatchPipeline`, `gpu.PinnedBuffer`, `gpu.Stream`, `gpu.Event` | [Overlap training uploads](../guide/pipeline.md) using reusable input slots. |
+| `data.GroupedStep`, `data.GroupedStepError` | [Upload several mini-batches together](../guide/grouped.md) and read their losses once, still with one update per mini-batch. Needs a GPU. |
+| `ember.onnx.export(model, input_shape, path)`, `ember.onnx.load(path)` | [Exchange `Sequential` models](../guide/onnx.md) with other runtimes. Needs `pip install "ember-mojo[onnx]"`. |
 | `set_float32_matmul_precision(p)`, `get_float32_matmul_precision()` | `"high"` (or `"medium"`) runs float32 matrix products on the GPU in TF32 on tensor cores. `"highest"`, the default, keeps them in float32. As in PyTorch. |
 
 Rules of the tape:

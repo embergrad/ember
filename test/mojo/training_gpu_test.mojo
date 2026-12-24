@@ -4,11 +4,12 @@ eagerly on the GPU."""
 
 from std.math import isnan
 import std.random as random
+from std.testing import assert_equal, assert_true
 
 from ember import Device, Tensor, gpu_count
 import ember.autograd as ag
 from ember.autograd import Tape, Value
-from ember.nn import Conv2d, Linear, ParamRef
+from ember.nn import Conv2d, Linear, Parameter, ParamRef
 from ember.ops import matmul_tn
 from ember.optim import SGD, Adam
 from ember.tensor import StepGraph, capture
@@ -655,20 +656,94 @@ def check_captured_slices(mut results: TensorTestResults) raises:
     )
 
 
+def _pair(a: Float32, b: Float32) raises -> Tensor[F32]:
+    var t = Tensor[F32]([2])
+    t.store(0, a)
+    t.store(1, b)
+    return t^
+
+
+def _shared_branch[d: DType](
+    device: Device, replay: Bool, cut: Int, reverse: Bool, mut results: TensorTestResults
+) raises:
+    var p = Parameter(_pair(2, 1).to(device))
+    var opt = SGD[F32]([ParamRef(p)], lr=0.125)
+    var x = Tensor[F32].zeros([2], device)
+    var left = _pair(2, -3).cast[d]().to(device)
+    var right = _pair(-5, 1).cast[d]().to(device)
+    var loss = Tensor[F32].zeros(List[Int](), device)
+
+    def step() raises {
+        mut opt, imm p, imm x, imm left, imm right, imm cut, imm reverse, imm loss
+    }:
+        opt.zero_grad()
+        var tape = Tape[d]()
+        var w = tape.param_cast(ParamRef(p))
+        var h = ag.mul(tape, w, tape.input(x.cast[d]()))
+        var terms = List[Value]()
+        for j in range(2):
+            var i = 1 - j if reverse else j
+            var edge = ag.detach(tape, h) if i == cut else h
+            assert_equal(tape.needs_grad(edge), i != cut)
+            assert_true(tape[h]._overlaps(tape[edge]))
+            var scale = left.view() if i == 0 else right.view()
+            terms.append(ag.mul(tape, edge, tape.input(scale^)))
+        var total = ag.sum(tape, ag.add(tape, terms[0], terms[1]))
+        var dest = loss.view()
+        dest.copy_from(tape[total].cast[F32]())
+        tape.backward(total)
+        opt.step()
+
+    var graph = Optional[StepGraph]()
+    if replay:
+        graph = capture(device, step)
+    var expected = _pair(2, 1)
+    var slope = _pair(-3, -2)
+    if cut == 0:
+        slope = _pair(-5, 1)
+    elif cut == 1:
+        slope = _pair(2, -3)
+    for batch in [_pair(3, 0), _pair(-2, 4)]:
+        x.copy_from(batch)
+        if replay:
+            graph.value().replay()
+        else:
+            step()
+        var want = (
+            -3 * expected.load(0) * batch.load(0)
+            - 2 * expected.load(1) * batch.load(1)
+        )
+        results.assert_close(
+            Float64(loss.cpu().item()), Float64(want), "shared loss", rtol=0, atol=0
+        )
+        for i in range(2):
+            var grad = slope.load(i) * batch.load(i)
+            assert_equal(p.grad.cpu().load(i), grad)
+            expected.store(i, expected.load(i) - 0.125 * grad)
+            assert_equal(p.value.cpu().load(i), expected.load(i))
+
+
 def training_gpu_test() raises:
     var results = TensorTestResults()
+    for cut in [-1, 0, 1]:
+        for reverse in [False, True]:
+            _shared_branch[F32](Device.cpu(), False, cut, reverse, results)
+            _shared_branch[BF16](Device.cpu(), False, cut, reverse, results)
+            if gpu_count():
+                for replay in [False, True]:
+                    _shared_branch[F32](Device.gpu(), replay, cut, reverse, results)
+                    _shared_branch[BF16](Device.gpu(), replay, cut, reverse, results)
     if gpu_count() == 0:
         print("No GPU: skipping the GPU training tests")
-        results.print_summary()
-        return
-    check_helpers(results)
-    check_tape_ops(results)
-    check_training_steps(results)
-    check_graph_keeps_tensors(results)
-    check_bf16_steps(results)
-    check_float64_conv(results)
-    check_capture_errors(results)
-    check_captured_slices(results)
+    else:
+        check_helpers(results)
+        check_tape_ops(results)
+        check_training_steps(results)
+        check_graph_keeps_tensors(results)
+        check_bf16_steps(results)
+        check_float64_conv(results)
+        check_capture_errors(results)
+        check_captured_slices(results)
     results.print_summary()
     if results.failed > 0:
-        raise Error(String(results.failed) + " GPU training checks failed")
+        raise Error(String(results.failed) + " training checks failed")

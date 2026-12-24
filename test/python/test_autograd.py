@@ -73,7 +73,9 @@ def test_overlapping_slices_and_empty(device):
 
 
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
-@pytest.mark.parametrize("rows,cols", [(257, 1), (33, 64), (3, 1025)])
+@pytest.mark.parametrize(
+    "rows,cols", [(257, 1), (33, 64), (31, 1025), (32, 16384), (32, 16385)]
+)
 def test_slice_gradient_scatter(device, dtype, rows, cols):
     base = np.ones((rows + 3, cols + 4), np.float32)
     p = ember.nn.Parameter(base, device=device)

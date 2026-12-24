@@ -284,10 +284,14 @@ def _slice_backward[dtype: DType](mut tape: Tape[dtype], i: Int) raises:
     ref dy = tape.grad(tape.nodes[i].output)
     var dx = Tensor[dtype].zeros(tape.shape(x), dy.device())
     var region = dx.slice(rect[0], rect[1], rect[2], rect[3])
-    # Scatter into the fresh, disjoint rectangle in one GPU launch instead
-    # of copying each row. Contiguous (including empty) slices need no scatter.
+    # RTX 5060 Ti (j0734): scatter won at 33 x 16384 but lost at 4 x 262144.
+    # The row floor is conservative: short-slice gains were within noise.
+    comptime min_scatter_rows = 32
+    comptime max_scatter_cols = 16_384
     if (
         dy.device().is_gpu()
+        and rect[2] >= min_scatter_rows
+        and rect[3] <= max_scatter_cols
         and not region.is_contiguous()
         and region.layout.shape == dy.layout.shape
     ):

@@ -49,6 +49,8 @@ Export the model outside a captured GPU step. A model on the GPU works too: Embe
 weights to the host. After [bfloat16 training](training.md#in-bfloat16) the file contains the
 float32 weights, so its results can differ slightly from a bfloat16 tape.
 
+If a weight is NaN or infinite, `export` raises a `ValueError` that names it and writes no file.
+
 The input of the graph is named `input` and the output `output`. For example, run the file in
 ONNX Runtime, which you install separately:
 

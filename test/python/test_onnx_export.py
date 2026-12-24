@@ -244,12 +244,31 @@ def test_explicit_file_dtype(onnx, tmp_path, dtype, case):
     )
 
 
+@pytest.mark.parametrize(
+    "beta, threshold", [(1.5, 20.0), (1.0, np.finfo(np.float32).max.item())]
+)
+def test_float16_softplus_large_curve(onnx, tmp_path, beta, threshold):
+    from onnx.reference import ReferenceEvaluator
+
+    x = np.array([[0.0, 10.0, 15.0]], dtype=np.float16)
+    model = nn.Sequential(nn.Softplus(beta=beta, threshold=threshold)).eval()
+    path = tmp_path / "tail.onnx"
+    ember.onnx.export(model, x.shape, path, dtype="float16")
+    # exp(15) would overflow float16 before taking the log.
+    for engine in (_runtime(path), ReferenceEvaluator(onnx.load(path))):
+        (actual,) = engine.run(None, {"input": x})
+        np.testing.assert_allclose(actual, model(x.astype(np.float32)), rtol=0.001)
+
+
 def test_no_silent_fallback_or_overflow(onnx, tmp_path):
     path = tmp_path / "invalid.onnx"
     model = nn.Sequential(nn.Linear(2, 1)).eval()
     for dtype in ("int32", "int64", "bool", "fp8", None):
         with pytest.raises(ValueError, match="dtype"):
             ember.onnx.export(model, (1, 2), path, dtype=dtype)
+    model[0].weight = nn.Parameter([[0.0, np.nan]])
+    with pytest.raises(ValueError, match="weight.*finite"):
+        ember.onnx.export(model, (1, 2), path)
     model[0].weight = nn.Parameter([[0.0, 65536.0]])
     with pytest.raises(ValueError, match="weight.*float16"):
         ember.onnx.export(model, (1, 2), path, dtype="float16")

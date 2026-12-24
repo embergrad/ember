@@ -24,7 +24,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-onnx = ["onnx>=1.19,<2"]
+# The reference evaluator uses stable Softplus for float16 starting in 1.23.
+onnx = ["onnx>=1.23,<2"]
 
 [project.scripts]
 ember-build = "ember_build:main"

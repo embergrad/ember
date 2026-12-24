@@ -56,6 +56,7 @@ def export(
     Install ``ember-mojo[onnx]``. Call outside GPU capture: parameters are
     copied to the host. Export uses the float32 masters even after BF16 training.
     The graph has one ``input`` and one ``output``. It contains no training state.
+    Weights and tensor constants must stay finite in the requested type.
 
     :param model: A nonempty ``nn.Sequential`` in eval mode. Nested sequences,
         Linear, Conv2d, MaxPool2d, Flatten and built-in activations are supported.
@@ -93,11 +94,13 @@ def export(
     initializers = []
     names = {}
 
-    def initializer(data, name):
+    def initializer(data, name, *, positive=False):
         with np.errstate(over="ignore"):
             array = data.astype(storage, copy=False)
         if not np.isfinite(array).all():
             raise ValueError(f"{name}: expected finite values in {dtype}")
+        if positive and array.item() == 0:
+            raise ValueError(f"{name}: rounds to zero in {dtype}")
         initializers.append(onnx.numpy_helper.from_array(array, name))
         return name
 
@@ -183,15 +186,20 @@ def export(
             emit("Mul", [x, sigmoid], y)
         elif kind is nn.Softplus:
             beta, threshold = _softplus_options(layer.beta, layer.threshold)
-            b = initializer(np.array(beta, np.float32), name + ".beta")
-            t = initializer(np.array(threshold, np.float32), name + ".threshold")
-            if np.array(beta, np.float32).astype(storage).item() == 0:
-                raise ValueError(f"{name}.beta: rounds to zero in {dtype}")
-            z = emit("Mul", [x, b], name + ".scaled")
-            p = emit("Softplus", [z], name + ".softplus")
-            curve = emit("Div", [p, b], name + ".curve")
-            linear = emit("Greater", [z, t], name + ".linear")
-            emit("Where", [linear, x, curve], y)
+            # A plain imported Softplus uses the largest float32 as its
+            # no-cutoff sentinel. Neither narrow file type can store that value.
+            if beta == 1 and threshold == np.finfo(np.float32).max.item():
+                emit("Softplus", [x], y)
+            else:
+                b = initializer(
+                    np.array(beta, np.float32), name + ".beta", positive=True
+                )
+                t = initializer(np.array(threshold, np.float32), name + ".threshold")
+                z = emit("Mul", [x, b], name + ".scaled")
+                p = emit("Softplus", [z], name + ".softplus")
+                curve = emit("Div", [p, b], name + ".curve")
+                linear = emit("Greater", [z, t], name + ".linear")
+                emit("Where", [linear, x, curve], y)
         else:
             raise TypeError(f"{name}: unsupported ONNX layer {kind.__name__}")
         x = y

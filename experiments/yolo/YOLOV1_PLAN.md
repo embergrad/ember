@@ -26,9 +26,9 @@ measurements on different hardware.
 
 - Confirm dataset access, usage terms, storage and a compute budget for
   the next phase. Record official split IDs, archive hashes and class
-  order. Keep datasets and weights outside Git. Settle the
-  [publishing terms](#5-publish-the-detector-on-the-hugging-face-hub)
-  before choosing pretrained weights.
+  order. Keep datasets and weights outside Git. Check that any pretrained
+  weights fit the [publishing terms](#5-publish-the-detector-on-the-hugging-face-hub)
+  before using them.
 - Recheck Ember's current CPU and GPU support for the required strides,
   padding, pooling, dense layers, LeakyReLU with slope 0.1, dropout,
   momentum SGD, weight decay and gradient accumulation. [SGD](../../ember/optim/sgd.mojo)
@@ -108,8 +108,10 @@ differences and verify each optimization against the fixed baseline.
 ## 5. Publish the detector on the Hugging Face Hub
 
 This step needs the Hub support planned for Ember 1.0 and a frozen detector
-with its VOC 2007 test score. The maintainer approves the licence and the
-public upload.
+with its VOC 2007 test score. The maintainer approves the public upload.
+
+**Decided on 24 December 2026:** publish the weights for non-commercial research
+and education only.
 
 ### The dataset terms do not settle a licence for the weights
 
@@ -128,8 +130,8 @@ author advises assuming that the dataset licence applies to them.
 says that its weights may carry terms from the training data and leaves the
 decision to the user.
 
-**Proposed choice:** publish for non-commercial research and education only, and
-name every data and weight source. Training the backbone ourselves in phase 3
+The non-commercial limit follows the ImageNet terms. Name every data and weight
+source. Training the backbone ourselves in phase 3
 does not avoid the ImageNet question. Do not upload any VOC or ImageNet image,
 including example pictures in the model card. If the weights cannot be
 published, publish the code, the recipe and the score without them.
@@ -142,8 +144,9 @@ published, publish the code, the recipe and the score without them.
   protocol, next to the paper's 63.4%. List every difference from the paper.
 - Name the training data, the origin and hash of the backbone weights, the
   source revision, the seed and the Spark run.
-- Set `license: other` with a name and a link to the chosen terms, unless the
-  maintainer picks a standard licence. Describe the intended use and known failures.
+- Set a licence that allows only non-commercial research and education. For custom
+  terms, use `license: other` with a name and a link to the text. Describe the
+  intended use and known failures.
 
 ### Check the download before making it public
 

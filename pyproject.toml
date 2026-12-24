@@ -23,6 +23,10 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
+[project.optional-dependencies]
+# The reference evaluator uses stable Softplus for float16 starting in 1.23.
+onnx = ["onnx>=1.23,<2"]
+
 [project.scripts]
 ember-build = "ember_build:main"
 
@@ -71,6 +75,12 @@ dev = [
     "matplotlib>=3.10.7",
     # Controls numpy's BLAS thread count in benchmarks/matmul/cpu.mojo.
     "threadpoolctl>=3.5.0",
+]
+onnx-test = [
+    # Runtime 1.24 dropped Python 3.10 wheels before updating Requires-Python.
+    "onnxruntime>=1.20,<1.24; python_version < '3.11'",
+    "onnxruntime>=1.20; python_version >= '3.11'",
+    "onnxscript",
 ]
 # Documentation site (Zensical). Includes Mojo and max to build the snippets, but not torch,
 # so CI can build the docs with `uv sync --only-group docs`.

@@ -5,13 +5,15 @@ against what the run declared it may miss:
 
 - ``EMBER_REQUIRE_GPU=1``: the run fails without a GPU, and GPU skips fail.
 - ``EMBER_REQUIRE_TORCH=1``: the run fails without torch, and torch skips fail.
+- ``EMBER_REQUIRE_ONNX=1``: require onnx and onnxruntime, including at collection.
 - ``EMBER_OPTIM_TEST=1``: the run fails unless the native module was built
   with ``-D EMBER_OPTIM_TEST=1``, and the fault-injection tests may not skip.
 
-Without these variables GPU, torch and fault-injection skips are expected.
+Without these variables GPU, torch, ONNX and fault-injection skips are expected.
 Any skip outside them and the reviewed list below fails the run.
 """
 
+import importlib
 import os
 import re
 
@@ -26,6 +28,7 @@ def _required(name):
 
 REQUIRE_GPU = _required("EMBER_REQUIRE_GPU")
 REQUIRE_TORCH = _required("EMBER_REQUIRE_TORCH")
+REQUIRE_ONNX = _required("EMBER_REQUIRE_ONNX")
 OPTIM_TEST = _required("EMBER_OPTIM_TEST")
 
 FAULT_REASON = "requires -D EMBER_OPTIM_TEST=1"
@@ -64,6 +67,14 @@ def pytest_sessionstart(session):
             import torch  # noqa: F401
         except ImportError as error:
             problems.append(f"EMBER_REQUIRE_TORCH=1 but torch is missing: {error}")
+    if REQUIRE_ONNX:
+        for package in ("onnx", "onnxruntime"):
+            try:
+                importlib.import_module(package)
+            except ImportError as error:
+                problems.append(
+                    f"EMBER_REQUIRE_ONNX=1 but {package} is missing: {error}"
+                )
     if OPTIM_TEST and not hasattr(ember._ext.SGD, "_fail_after"):
         problems.append(
             "EMBER_OPTIM_TEST=1 but ember._ext lacks the optimizer test hooks"
@@ -82,6 +93,11 @@ def skip_problem(test, reason):
         return "EMBER_OPTIM_TEST=1 requires this test" if OPTIM_TEST else None
     if re.search(r"could not import 'torch'", reason):
         return "EMBER_REQUIRE_TORCH=1 requires torch" if REQUIRE_TORCH else None
+    if match := re.search(r"could not import '(onnx|onnxruntime|onnxscript)'", reason):
+        package = match[1]
+        if package == "onnxscript" and not REQUIRE_TORCH:
+            return None
+        return f"EMBER_REQUIRE_ONNX=1 requires {package}" if REQUIRE_ONNX else None
     if re.search(r"\bGPU\b", reason):
         return "EMBER_REQUIRE_GPU=1 requires a GPU" if REQUIRE_GPU else None
     return "not an expected skip"

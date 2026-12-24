@@ -97,7 +97,8 @@ model[0].weight.assign(w * 0.5)  # the same shape, or a ValueError
 ```
 
 Model arrays alone omit optimizer history, training mode and random
-state. Ember does not read PyTorch checkpoint files.
+state. Ember does not read PyTorch checkpoint files. To exchange a model
+with other tools, use [ONNX](onnx.md).
 
 ## Resume Python training
 

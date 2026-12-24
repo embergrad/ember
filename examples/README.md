@@ -19,6 +19,7 @@ Run these commands from the repository root after `uv sync`.
 | [The same gradients from Mojo](branches.mojo) | `uv run mojo run -I . examples/branches.mojo` |
 | [Grouped GPU transfers](grouped_step.py) | `python examples/grouped_step.py` with the `ember-mojo` package and a GPU |
 | [The same pattern in Mojo](grouped_step.mojo) | `uv run mojo run -I . examples/grouped_step.mojo` |
+| [Exporting and loading ONNX models](onnx_models.py) | `python examples/onnx_models.py` with the `ember-mojo[onnx]` package |
 | [Running a compiled training loop](built.mojo) | `uv run mojo run -I . examples/built.mojo` |
 | [Inspecting an SD19 training graph](visualize.mojo) | `make visualize` |
 

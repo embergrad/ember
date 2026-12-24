@@ -95,6 +95,7 @@ nav:
           - Losses: guide/losses.md
           - Convolutional networks: guide/cnn.md
           - Save and load: guide/save-load.md
+          - Exchange models with ONNX: guide/onnx.md
           - Visualizing the graph: guide/visualize.md
       - The GPU:
           - Devices and kernels: guide/gpu.md

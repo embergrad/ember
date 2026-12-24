@@ -128,7 +128,8 @@ For small tensors CPU launch overhead can dominate.
 [Step capture](training.md#capturing-the-step) records all launches of a training
 step once and replays them with one call.
 For larger inputs, [overlap uploads with training](pipeline.md) using
-pinned host buffers and a separate transfer stream.
+pinned host buffers and a separate transfer stream. For short steps,
+[group the transfers](grouped.md) of several mini-batches.
 
 ## Training
 

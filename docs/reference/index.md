@@ -15,6 +15,11 @@ For example, compare the two signatures for [Adam](optim/adam.md).
 | [`ember.autograd`](autograd.md) | `Tape`, `Value` and the operations on a tape: `linear`, `conv2d`, `max_pool2d`, `relu`, `relu_`, `gelu`, `silu`, `leaky_relu`, `elu`, `softplus`, `sigmoid`, `tanh`, `add`, `mul`, `map`, `sum`, `mean`, `reshape`, `mse`, `cross_entropy`, `nll_loss`, `binary_cross_entropy_with_logits`, `l1_loss`, `huber_loss`, `kl_div`. |
 | [Python: `ember`](python.md) | Every name of the Python package `ember-mojo`, with its signature. |
 
+From Python, [`ember.data`](../guide/grouped.md) groups or [overlaps](../guide/pipeline.md) GPU
+transfers, [`ember.checkpoint`](../guide/save-load.md#resume-python-training) saves training
+state and [`ember.onnx`](../guide/onnx.md) exchanges models with other tools. They have no Mojo
+counterpart.
+
 The package `ember` exports the most used names. You can write
 `from ember import Tensor, matmul, matmul_nt, relu, relu_backward`. Use `ember.nn` for layers and
 `ember.optim` for optimizers. In Mojo and Python, `import ember.nn.functional as F`

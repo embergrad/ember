@@ -95,10 +95,12 @@ nav:
           - Losses: guide/losses.md
           - Convolutional networks: guide/cnn.md
           - Save and load: guide/save-load.md
+          - Exchange models with ONNX: guide/onnx.md
           - Visualizing the graph: guide/visualize.md
       - The GPU:
           - Devices and kernels: guide/gpu.md
           - Overlap training uploads: guide/pipeline.md
+          - Group GPU transfers: guide/grouped.md
       - Examples:
           - MNIST: experiments/mnist.md
           - NIST SD19 digits: experiments/sd19.md

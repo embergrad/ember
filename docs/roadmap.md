@@ -30,7 +30,7 @@ Version 1.0 promises three things:
 | 0.5.4 | Learning-rate schedulers |
 | 0.5.5 | Losses |
 | 0.5.6 | Activations |
-| 0.5.7 | Training integration and checkpoint verification |
+| 0.5.7 | Training integration, checkpoint verification and ONNX models |
 | 0.6.0 | API review, documentation, full benchmarks and release |
 | 0.7 | Convolutional layers and ResNet |
 | 0.8 | Recurrent layers and LSTM |
@@ -68,6 +68,11 @@ separate from the Open Images detector. Use the experiment to exercise
 momentum SGD, weight decay, scheduling and LeakyReLU as they become available.
 Feed gaps in convolution, pooling and dropout support into 0.7. Reproducing
 the paper's results is independent of the 0.6.0 release.
+
+The trained detector is planned as the first Ember model on the
+[Hugging Face Hub](#10-the-api-is-frozen) in 1.0. Publish it with its measured
+VOC 2007 test score and any differences from the paper. Before that, check that
+the terms of the training data and any imported weights allow it.
 
 ### OI-20 and Spark
 
@@ -349,28 +354,38 @@ to update parameters and optimizer state in one pass.
 
 ### 0.5.7 — Training integration
 
-Save and restore scheduler state alongside model and optimizer state.
-Reload from disk on either side of a learning-rate change and recapture
-GPU graphs. Compare the next update, group rates, optimizer buffers and
-random number stream with uninterrupted training.
-
-Test two branches that share an intermediate value. Detach one branch and
-check that the other still contributes its full gradient to the shared
-parameter. With both branches connected, check that their gradients add.
-Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
-training on CPU and GPU, including CUDA graph replay.
-
-Add an optional grouped-transfer mode. Prepare and upload several mini-batches
-together, replay the graph once per mini-batch without changing any optimizer
-update, then read the losses back together. Keep per-step loss reporting as
-the default because grouping delays feedback and requires extra buffers.
-
-Count replays, optimizer updates, grouped loss reads and recaptures in the
-training-step tests. For example, five mini-batches in groups of two need
-five replays, five updates, three loss reads and no recapture after
-preparation. Compare every loss and the final optimizer state with per-step
-reporting, which stays the default. Confirm the actual transfers in a
-separate trace.
+- [ ] Save and restore scheduler state alongside model and optimizer state.
+  Reload from disk on either side of a learning-rate change and recapture
+  GPU graphs. Compare the next update, group rates, optimizer buffers and
+  random number stream with uninterrupted training.
+- [ ] Test two branches that share an intermediate value. Detach one branch and
+  check that the other still contributes its full gradient to the shared
+  parameter. With both branches connected, check that their gradients add.
+- [ ] Verify mixed-precision updates, numerical parity with PyTorch and end-to-end
+  training on CPU and GPU, including CUDA graph replay.
+- [ ] Add an optional grouped-transfer mode. Prepare and upload several mini-batches
+  together, replay the graph once per mini-batch without changing any optimizer
+  update, then read the losses back together. Keep per-step loss reporting as
+  the default because grouping delays feedback and requires extra buffers.
+- [ ] Count replays, optimizer updates, grouped loss reads and recaptures in the
+  training-step tests. For example, five mini-batches in groups of two need
+  five replays, five updates, three loss reads and no recapture after
+  preparation. Compare every loss and the final optimizer state with per-step
+  reporting, which stays the default. Confirm the actual transfers in a
+  separate trace.
+- [ ] Measure MNIST and SD19 separately with the same grouping for Ember and PyTorch.
+- [ ] Test that the optimizer still updates correctly after a GPU
+  capture fails partway. Start with nonzero Adam moments, record `step()`, then
+  raise an error before the capture ends. Check that weights, moments and step
+  counts did not change. Then capture again and compare the next update with a
+  run that had no failure. This closes a test gap. It is not a known bug.
+- [ ] Export a model to ONNX from Python. An exporter writes each layer of a
+  `Sequential` as ONNX nodes, with the parameters as initializers. It covers
+  models with a fixed input shape, built from Ember's own layers. Compare the
+  outputs with ONNX Runtime.
+- [ ] Import an ONNX model as a `Sequential` that Ember can run and train. Accept the
+  same layers, including the forms that PyTorch exports, and reject every other
+  graph with an error that names the unsupported part.
 
 Use the same grouping for Ember and PyTorch in benchmarks. A separate script
 ran both frameworks in one process to measure the effect of grouping within
@@ -381,12 +396,6 @@ groups of 16 cut median training time from 6.84 s to 3.67 s for Ember and
 from 6.98 s to 4.32 s for PyTorch. Losses and predictions matched bit for
 bit within each framework.
 Measure SD19 separately. We have no grouped-transfer results for it yet.
-
-**Suggestion:** test that the optimizer still updates correctly after a GPU
-capture fails partway. Start with nonzero Adam moments, record `step()`, then
-raise an error before the capture ends. Check that weights, moments and step
-counts did not change. Then capture again and compare the next update with a
-run that had no failure. This closes a test gap. It is not a known bug.
 
 ### 0.6.0 — Review and release
 
@@ -476,7 +485,8 @@ implementation has no version yet.
 
 Nice to have, and no condition for 1.0:
 
-- **ONNX export.** One forward pass on the tape is the graph: an exporter writes each
+- **ONNX export of any recorded model**, beyond the `Sequential` models of 0.5.7. One
+  forward pass on the tape is the graph: an exporter writes each
   recorded operation as an ONNX node, with the parameters as initializers. A node of the
   tape already holds the name of its operation, its inputs and its attributes. Thus the
   exporter is a table from those names to ONNX operators. A formula of `ember.compile` is
@@ -518,6 +528,10 @@ normal step.
 - The reference documentation is complete.
 - A statement of which Mojo versions a release supports. Ember is compiled on the user's
   machine, so a Mojo release can break it.
+- [ ] [Hugging Face Hub support](https://huggingface.co/docs/hub/en/models-adding-libraries).
+  Upload a trained model from Python with a model card, and load it again by its Hub name.
+  Register Ember with the Hub, so that model pages name the library and show how to load the model.
+  The first Ember model there is the [YOLOv1 reproduction](#parallel-work-yolov1-reproduction).
 
 Not in 1.0:
 

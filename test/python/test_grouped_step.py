@@ -202,6 +202,42 @@ def test_failure_after_second_submission(monkeypatch, drain_fails):
 
 
 @GPU
+@pytest.mark.parametrize("interrupt", [None, "replay", "drain"])
+def test_third_replay_rejected(monkeypatch, interrupt):
+    x, y = batches(5)
+    _, _, direct = training()
+    expected = run(direct, x[:2], y[:2], 1)
+    _, opt, grouped = training(group_size=5)
+    replay = ember.StepGraph.replay
+    attempts = 0
+
+    def reject_third(graph):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 3:
+            if interrupt == "replay":
+                raise KeyboardInterrupt
+            raise RuntimeError("launch rejected")
+        replay(graph)
+
+    def interrupted(stream):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ember.StepGraph, "replay", reject_third)
+    if interrupt == "drain":
+        monkeypatch.setattr(ember.gpu.Stream, "synchronize", interrupted)
+    with pytest.raises(KeyboardInterrupt if interrupt else GroupedStepError) as caught:
+        grouped.run(x, y)
+    assert attempts == 3 and int(opt.state_dict()["step.0"]) == 2
+    if interrupt:
+        with pytest.raises(RuntimeError, match="restore"):
+            grouped.run(x, y)
+    else:
+        assert caught.value.submitted == 2
+        assert caught.value.losses.tobytes() == expected.tobytes()
+
+
+@GPU
 def test_split_at_tick_and_restore(tmp_path):
     x, y = batches(5)
     baseline, control, direct = training()

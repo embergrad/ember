@@ -146,21 +146,22 @@ class GroupedStep:
                 return self._losses[:count].numpy()
             except BaseException as cause:
                 # An interrupt can land between a launch and its Python count.
-                # Drain, but don't promise a prefix or swallow the interrupt.
+                # Stay locked until both the drain and the prefix read succeed.
+                self._unknown = True
                 if not isinstance(cause, Exception):
-                    self._unknown = True
                     self._stream.synchronize()
                     raise
                 # A failed scalar save leaves the latest loss at its fixed
                 # address. Never replay to recover it or read stale slots.
-                losses = np.empty(0, np.float32)
                 try:
                     self._stream.synchronize()
+                    losses = np.empty(0, np.float32)
                     if saved:
                         losses = self._losses[:saved].numpy()
                     if submitted > saved:
                         losses = np.append(losses, np.float32(self._loss.item()))
                 except Exception:
-                    self._unknown = True
                     losses = None
+                else:
+                    self._unknown = False
                 raise GroupedStepError(submitted, losses) from cause

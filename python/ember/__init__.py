@@ -26,6 +26,7 @@ and `ember.capture` records a training step to replay (see `ember.capture`).
 
 from __future__ import annotations
 
+import os as _os
 import warnings
 from importlib.machinery import PathFinder as _PathFinder
 from importlib.metadata import PackageNotFoundError, version
@@ -51,7 +52,21 @@ with warnings.catch_warnings():
     # Python 3.12+ warns that the Mojo types (Tape, Parameter, ...) have no
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
-    from . import _ext  # compiled from _ext.mojo on the first import
+    # Loading a Mojo extension changes these variables unseen by os.environ, for
+    # the first python3 on PATH, and child processes would then miss this
+    # environment's packages. It also aborts if it finds no Python. An empty
+    # library name skips that search, since this process already has CPython.
+    _names = ("MOJO_PYTHON_LIBRARY", "PYTHONEXECUTABLE", "PYTHONPATH")
+    try:
+        if "MOJO_PYTHON_LIBRARY" not in _os.environ:
+            _os.putenv("MOJO_PYTHON_LIBRARY", "")
+        from . import _ext  # compiled from _ext.mojo on the first import
+    finally:
+        for _name in _names:
+            if _name in _os.environ:
+                _os.putenv(_name, _os.environ[_name])
+            else:
+                _os.unsetenv(_name)
 
     if _library is not None and _Path(_ext.__file__) != _library:
         raise ImportError("Ember loaded an extension built for another SDK")

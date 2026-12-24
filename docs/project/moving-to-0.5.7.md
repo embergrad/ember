@@ -20,6 +20,21 @@ read [Moving to 0.5.6](moving-to-0.5.6.md) first.
 - The guides show how to [resume across a learning-rate change](../guide/save-load.md#resume-a-schedule)
   and train [shared and detached branches](../guide/training.md#share-a-value-between-branches).
 
+## If your program starts other Python processes
+
+`import ember` no longer changes `PYTHONEXECUTABLE`, `PYTHONPATH` or `MOJO_PYTHON_LIBRARY`
+for the processes you start. In 0.5.6, a process could run with the wrong Python's packages:
+
+- If you had not activated your environment, it could fail with errors such as "No module
+  named 'numpy'".
+- If you had, starting a different Python still used the packages of your environment.
+
+You can remove workarounds that reset these variables after the import.
+
+`import ember` also works now when `PATH` contains no `python3` or `python`, as in some
+containers. In 0.5.6, it ended the whole program. The first import still needs a C compiler,
+such as GCC, on `PATH`, because Mojo uses it to link Ember.
+
 ## If you have checkpoints from 0.5.6
 
 The file formats are the same. Load the model and optimizer with `ember.checkpoint.load`, then

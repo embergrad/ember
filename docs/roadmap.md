@@ -410,13 +410,14 @@ implementation has no version yet.
 
 ### 0.7: layers for convolutional networks
 
-The model examples below do not gate releases. **Suggestion:** all references to
-speech depend on the choice between keyword detection and transcription.
+YOLOv1 continues in parallel. Build the character GPT and KWT-1 examples first
+in 0.9, then GPT-2 and Whisper Tiny in 0.10. No model example holds up a release.
+Training runs and GPU rentals need separate approval.
 
 - `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` and `Dropout`, with `train()` and `eval()`.
   YOLOv1 drops 50 % of the first dense layer's output during training.
 - Add `ModuleList`, `ModuleDict` and `Identity`.
-  Use `ModuleList` for repeated blocks in GPT and any chosen speech transformer.
+  Use `ModuleList` for repeated blocks in all four transformers.
 - `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool1d`.
   YOLOv1 uses average pooling only in the 224 × 224 ImageNet classifier. Budget
   that training separately and check single-crop top-5 accuracy before transfer.
@@ -424,8 +425,8 @@ speech depend on the choice between keyword detection and transcription.
   Check YOLOv1's 7 × 7 and 3 × 3 stride-2 layers against the existing path.
   The detector needs neither groups nor dilation.
 - `Conv1d`, `ConvTranspose2d`, `Upsample` (nearest and bilinear) and padding.
-  **Suggestion:** if we choose Whisper Tiny, check its two padded `Conv1d` layers
-  with kernel size 3 and strides 1 and 2.
+  Check the two padded `Conv1d` shapes Whisper Tiny needs: kernel size 3 and
+  strides 1 and 2.
 - **Suggestion:** keep the random state of `Dropout` on the device and advance it on every
   replay, so that a captured step does not repeat one mask. Capture alone and `eval()`
   leave the state unchanged.
@@ -440,11 +441,12 @@ speech depend on the choice between keyword detection and transcription.
   once per training step. Test them after replay and resume. Capture alone and `eval()`
   leave them unchanged.
 
-**YOLOv1 can train eagerly in 0.7.** For any model with dropout, including the
-proposed character GPT, only replay training steps once the device random state
-above gives a fresh mask each time. Exact replay after resume also needs the open
-checkpoint decision. Keep the [reproduction](#parallel-work-yolov1-reproduction)
-outside the layer API:
+**YOLOv1 can train eagerly in 0.7.** YOLOv1 and the character GPT need fresh
+dropout masks for training on replay and saved random state for exact replay
+after resume. Both decisions remain open. KWT-1 uses zero dropout. GPT-2 import
+and Whisper Tiny fine-tuning without dropout need neither decision.
+
+Keep the [reproduction](#parallel-work-yolov1-reproduction) outside the layer API:
 
 1. Build the 448 × 448 detector with the existing `MaxPool2d`, LeakyReLU (0.1) and
    linear layers. Check the source, licence, hash, layout and preprocessing of any
@@ -473,7 +475,7 @@ outside the layer API:
   the row it came from. `gather_rows` is the forward pass on the CPU.
   For GPT, test repeated IDs on the GPU and new IDs on replay. Share the token table
   with the output projection. Check that both gradients reach one parameter and it
-  gets one update, including after a reload. Reuse this for Whisper if chosen.
+  gets one update, including after a reload. Whisper Tiny uses the same arrangement.
 - **Suggestion:** give `nn.Embedding` an optional `padding_idx`. A lookup of that row adds no
   gradient, but the row stays readable, and another use of the same weight can still change
   it. Gradients of repeated tokens add up in a fixed order, so that every run gives the
@@ -494,30 +496,27 @@ Prepare sequences in the examples, outside graph capture:
 - For GPT, save the vocabulary and split the text before sampling fixed-length windows.
   Shift targets by one token and check that no window crosses the split. Save the
   sampling position and random state so a resumed run sees the same next batch.
-- **Suggestion:** use a reversible character table for Tiny Shakespeare. For GPT-2 or
-  Whisper, use byte-pair encoding with each checkpoint's vocabulary, merges and special
-  tokens. Compare token IDs and decoded text on punctuation and non-ASCII input.
-- **Suggestion:** for either speech model, load labelled audio by split, resample to
-  16 kHz mono and check windowed spectra and mel filters on fixed clips, including
-  silence. Neither model needs a public FFT API or a CTC loss.
-- **Suggestion:** for Keyword Transformer (KWT-1), keep speakers in one split and
+  Use a reversible character table for Tiny Shakespeare.
+- For both speech models, load labelled audio by split, resample to 16 kHz mono
+  and check windowed spectra and mel filters on fixed clips, including silence.
+  Neither model needs a public FFT API or a CTC loss.
+- For Keyword Transformer (KWT-1), keep speakers in one split and
   sample silence and unknown words. Mix noise and shift one-second clips before
   computing 98 × 40 cepstral features per batch on the host. Apply time and frequency
-  masks afterwards. Keep augmentation out of evaluation. For Whisper Tiny, pair
-  transcripts with 30-second padded audio and prepare 80 log-mel bands offline.
+  masks afterwards. Keep augmentation out of evaluation.
 
 ### 0.9: the transformer
 
 - `softmax` and `log_softmax` along an axis, with an optional mask for causal attention,
   as one kernel for each pass.
-  Check that changing a future token cannot affect earlier logits in GPT or, if
-  chosen, the Whisper decoder.
+  Test the causal mask used by GPT and the Whisper Tiny decoder with synthetic
+  inputs. Changing a future token must not affect earlier logits.
 - **Suggestion:** keep NaN and infinity in masked positions out of the outputs and gradients.
   Select these positions away before each sum, because NaN times zero is still NaN. A NaN
   in a position that is not masked must stay visible.
 - `LayerNorm` as a kernel for each pass: the mean and the variance of each row.
   Support learned scale and optional bias. GPT normalizes before each sublayer.
-  If we choose KWT-1, normalize after the residual addition there.
+  KWT-1 normalizes after the residual addition.
 - `nn.MultiheadAttention`, `nn.TransformerEncoderLayer` and `nn.TransformerDecoderLayer`.
   Check self-attention with and without a causal mask and cross-attention with unequal
   sequence lengths. Use the existing batched products and reshape batch and time into
@@ -528,27 +527,21 @@ Prepare sequences in the examples, outside graph capture:
   gradients with the normal path. Stop if the peak memory does not fall or the model gets
   slower.
 
-**GPT and the chosen speech example can train eagerly in 0.9.** Keep their data formats,
-weight conversions and evaluation in examples. Compare converted weights on fixed
-inputs before fine-tuning. The 0.5.7 `Sequential` importer cannot load these graphs.
+**The character GPT and KWT-1 can train eagerly in 0.9.** Keep data formats and
+evaluation in the examples. Neither example waits for pretrained weights.
 
 - Build GPT from causal self-attention blocks with learned positions, residuals and
   GELU, without an encoder or cross-attention. Use the existing AdamW, warm-up and
   clipping. Flatten token scores for cross-entropy, exclude padding and report held-out
   loss per valid token. Generate from a prompt with a rolling context, greedy decoding
   and seeded temperature sampling. Compare the next logits after a checkpoint reload.
-- **Suggestion:** train the character GPT on Tiny Shakespeare and report loss per
-  character. For GPT-2, map the combined query, key and value weights and projection
-  layouts, use tanh GELU and report perplexity with the scoring protocol specified.
-- **Suggestion:** train KWT-1 with a frame projection, learned positions, a class token
+  Start with the character GPT on Tiny Shakespeare and report loss per character.
+- Build KWT-1 with a frame projection, learned positions, a class token
   and a bidirectional encoder. Use smoothed cross-entropy and report 12-label Speech
-  Commands v2 accuracy. For a wake word, collect licensed positives and hard negatives,
+  Commands v2 accuracy.
+- **Suggestion:** for a custom wake word, collect licensed positives and hard negatives,
   tune a sliding-window threshold and cooldown on validation audio, then measure misses,
   false alarms per hour and latency on unseen continuous audio.
-- **Suggestion:** fine-tune Whisper Tiny with sinusoidal audio positions and a causal
-  decoder with learned positions and cross-attention to the encoder. Train on shifted
-  transcript tokens with padding ignored. Decode greedily from the language and task
-  prompt to the end token and report word error rate with fixed text normalization.
 
 **Open question:** until 0.10, should YOLOv1, GPT and speech use their own sample order
 with [BatchPipeline](guide/pipeline.md) and external GPU memory readings, or should full
@@ -581,6 +574,24 @@ training wait for the shared iterator and memory counters? Small checks can run 
   gradients and no slower step.
 - A benchmark suite that fails when a kernel gets slower, and the matrix products that
   are still more than 5 % behind cuBLAS.
+
+**GPT-2 and Whisper Tiny follow the two smaller examples in 0.10.** Neither
+import holds up the other model, the smaller examples or the release. Keep weight
+conversion in the examples. The 0.5.7 `Sequential` importer cannot load these graphs.
+
+- Use byte-pair encoding with each checkpoint's vocabulary, merges and special
+  tokens. Compare token IDs and decoded text on punctuation and non-ASCII input.
+- Import GPT-2 (124M) first. Map the combined query, key and value weights and
+  projection layouts, preserve tied weights and use tanh GELU. Compare logits and
+  greedy completions on fixed prompts. Report WikiText-2 perplexity with the scoring
+  protocol. Training from scratch on a different corpus is an optional later run.
+- Import Whisper Tiny (39M). Pair transcripts with 30-second padded audio and
+  prepare 80 log-mel bands offline. Use sinusoidal audio positions and a causal
+  decoder with learned positions and cross-attention to the encoder. Check encoder
+  outputs and decoder logits on fixed clips before fine-tuning on LibriSpeech with
+  shifted transcript tokens and padding ignored. Decode greedily from the language
+  and task prompt to the end token. Compare word error rates before and after
+  fine-tuning with the same text normalization.
 
 Nice to have, and no condition for 1.0:
 

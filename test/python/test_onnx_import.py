@@ -205,6 +205,10 @@ def test_opset18_pool_with_unused_indices_reshape_and_scaled_softplus(tmp_path):
     np.testing.assert_allclose(
         load(tmp_path, model)(x), np.logaddexp(0, 2 * pooled) / 2, atol=1e-6
     )
+    model.graph.node[1].attribute.append(helper.make_attribute("allowzero", 1))
+    with pytest.raises(ValueError, match="Reshape.*flatten"):
+        load(tmp_path, model)
+    model.graph.initializer[0].int64_data[:] = [2, 6]
     model.graph.node[2].attribute[0].f = np.inf
     with pytest.raises(ValueError, match="scale.*nonfinite"):
         load(tmp_path, model)

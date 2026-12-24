@@ -458,15 +458,22 @@ class _Chain:
             kernel, stride, _ = self.spatial(node, attrs)
             return nn.MaxPool2d(kernel, stride)
         if op in ("Flatten", "Reshape"):
-            if not self.shape or attrs.get("axis", 1) != 1 or attrs.get("allowzero", 0):
-                raise ValueError("expected Flatten axis=1 or Reshape with allowzero=0")
+            if attrs.get("axis", 1) != 1:
+                raise ValueError("expected Flatten axis=1")
             batch, width = self.shape[0], math.prod(self.shape[1:])
             if op == "Reshape":
                 target = self.constants.get(node.input[1])
                 if target is None or target.dtype != np.int64:
                     raise ValueError("expected constant int64 flatten shape")
                 a, b = target.tolist()
-                if a not in (0, -1, batch) or b not in (-1, width) or a == b == -1:
+                # Torch writes literal dimensions with allowzero=1. Only
+                # allowzero=0 permits a zero to copy the batch dimension.
+                allowzero = attrs.get("allowzero", 0)
+                if allowzero not in (0, 1):
+                    raise ValueError("invalid Reshape allowzero")
+                if a == 0 and not allowzero:
+                    a = batch
+                if a not in (-1, batch) or b not in (-1, width) or a == b == -1:
                     raise ValueError("Reshape must flatten all axes after batch")
             self.take(op, x, *node.input[1:], shape=(batch, width))
             return nn.Flatten()

@@ -941,3 +941,6 @@ note = "Python exposes the model state through nn.Module.state_dict()."
 
 [python_only."onnx.export"]
 note = "Write a fixed-shape Sequential inference graph with the optional ONNX package."
+
+[python_only."onnx.load"]
+note = "Read an ONNX inference graph as trainable Sequential layers with the optional ONNX package."

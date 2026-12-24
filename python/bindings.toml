@@ -51,6 +51,12 @@ python = "gpu.Event"
 [python_only."data.BatchPipeline"]
 note = "Schedules Python batch loaders, step factories and read callbacks with Ember streams and events."
 
+[python_only."data.GroupedStep"]
+note = "Stages NumPy groups around a captured mini-batch update and returns the losses together."
+
+[python_only."data.GroupedStepError"]
+note = "Reports replay submissions and confirmed losses after a failed group."
+
 ["ember.ops.matmul_nt"]
 status = "bound"
 python = "matmul_nt"

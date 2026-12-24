@@ -409,6 +409,10 @@ versioned results after verification.
 
 - [ ] Repeat the grouped MNIST and SD19 comparison on an idle GPU, with several
   alternating runs per setup.
+- [ ] Before the release, make `scripts/release.py` refuse a post-release whose base
+  version was never released, such as `0.5.8.post1` without 0.5.8.
+- [ ] Make it also refuse a post-release that changes package code since its base
+  version. The wheel comparison for 0.5.7.post1 was a separate check.
 
 **Suggestion:** decide in the API review whether Python `backward` accepts a
 gradient for a vector output, as Mojo does. Only the decision belongs here. The

@@ -223,11 +223,13 @@ def test_third_replay_rejected(monkeypatch, interrupt):
     def interrupted(stream):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(ember.StepGraph, "replay", reject_third)
-    if interrupt == "drain":
-        monkeypatch.setattr(ember.gpu.Stream, "synchronize", interrupted)
-    with pytest.raises(KeyboardInterrupt if interrupt else GroupedStepError) as caught:
-        grouped.run(x, y)
+    with monkeypatch.context() as patch:
+        patch.setattr(ember.StepGraph, "replay", reject_third)
+        if interrupt == "drain":
+            patch.setattr(ember.gpu.Stream, "synchronize", interrupted)
+        failure = KeyboardInterrupt if interrupt else GroupedStepError
+        with pytest.raises(failure) as caught:
+            grouped.run(x, y)
     assert attempts == 3 and int(opt.state_dict()["step.0"]) == 2
     if interrupt:
         with pytest.raises(RuntimeError, match="restore"):

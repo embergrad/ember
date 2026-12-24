@@ -368,8 +368,11 @@ def main():
         samples = [
             json.loads(line) for line in run.path("gpu.jsonl").read_text().splitlines()
         ]
+        if not samples:
+            raise RuntimeError("no GPU telemetry recorded")
         peak = max(
-            s["vram_used_mib"] for s in samples if s["vram_used_mib"] is not None
+            (s["vram_used_mib"] for s in samples if s["vram_used_mib"] is not None),
+            default=None,
         )
         run.log("telemetry", sampled_device_peak_mib=peak, samples=len(samples))
 

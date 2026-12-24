@@ -78,7 +78,7 @@ def _train(
 
     var state = opt.state_dict()
     results.assert_close(Float64(state.steps[0]), 5, "Adam updates")
-    results.assert_close(Float64(reads), 5 if size == 1 else 3, "loss reads")
+    results.assert_close(Float64(reads), 5.0 if size == 1 else 3.0, "loss reads")
     var weights = p.value.cpu()
     for i in range(2):
         values.append(weights.load(i))

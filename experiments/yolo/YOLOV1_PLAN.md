@@ -1,6 +1,8 @@
 # Reproducing YOLOv1 on PASCAL VOC
 
-**Deferred experiment.** Reserve `experiments/yolov1/` for this work.
+**Not started.** This experiment runs alongside the release milestones. Its code
+goes in a new folder, `experiments/yolov1/`, because `experiments/yolo/` holds
+the Open Images detector.
 Keep the [Open Images experiments](README.md) independently reproducible.
 Their classes, annotations, detector and AP calculation differ from VOC,
 so their scores cannot measure progress toward the paper's result.
@@ -24,13 +26,17 @@ measurements on different hardware.
 
 - Confirm dataset access, usage terms, storage and a compute budget for
   the next phase. Record official split IDs, archive hashes and class
-  order. Keep datasets and weights outside Git.
+  order. Keep datasets and weights outside Git. Settle the
+  [publishing terms](#5-publish-the-detector-on-the-hugging-face-hub)
+  before choosing pretrained weights.
 - Recheck Ember's current CPU and GPU support for the required strides,
   padding, pooling, dense layers, LeakyReLU with slope 0.1, dropout,
-  momentum SGD, weight decay and gradient accumulation. The current
-  [SGD implementation](../../ember/optim/sgd.mojo) implements the plain
-  update. Verify parameter groups and optimizer-state resume before a
-  training run. Add focused parity tests for any missing behavior.
+  momentum SGD, weight decay and gradient accumulation. [SGD](../../ember/optim/sgd.mojo)
+  has had momentum and weight decay, also per parameter group, since 0.5.3.
+  The 0.5.7 tests resume SGD with momentum exactly across a learning-rate
+  change. Check resume with weight decay as well before a training run.
+  Dropout and average pooling are planned for 0.7. Add focused parity tests
+  for any missing behavior.
 - Give every run a fresh Spark directory. Record source revisions, package
   versions, device, precision, seed, data and checkpoint hashes, timings,
   GPU samples and metrics. Keep trial data separate from the final test.
@@ -98,3 +104,59 @@ images/s, peak memory, synchronized batch-one latency and FPS, and
 end-to-end inference including preprocessing and NMS. State timer
 boundaries explicitly. Use separate short Spark traces to explain
 differences and verify each optimization against the fixed baseline.
+
+## 5. Publish the detector on the Hugging Face Hub
+
+This step needs the Hub support planned for Ember 1.0 and a frozen detector
+with its VOC 2007 test score. The maintainer approves the licence and the
+public upload.
+
+### The dataset terms do not settle a licence for the weights
+
+We read these terms on 24 December 2026. This is not legal advice.
+
+| Source | What it says | What it leaves open |
+|---|---|---|
+| [ImageNet terms of access](https://www.image-net.org/download.php) | Use the database "only for non-commercial research and educational purposes". The researcher accepts full responsibility for its use. A for-profit employer is bound too. | Trained weights are not mentioned. The [Kaggle rules](https://www.kaggle.com/c/imagenet-object-localization-challenge/rules) for the 1,000-class subset repeat these terms and don't cover publishing weights either. |
+| [VOC 2007](http://host.robots.ox.ac.uk/pascal/VOC/voc2007/index.html) and [VOC 2012](http://host.robots.ox.ac.uk/pascal/VOC/voc2012/index.html), "Database Rights" | Use of the Flickr images must respect Flickr's terms. Under the [current terms](https://www.flickr.com/help/terms), members keep the copyright in their photos. | Neither section mentions trained weights or grants a licence for the images. |
+| [Darknet licence](https://github.com/pjreddie/darknet/blob/master/LICENSE) | "Darknet is public domain." | It does not name the weight files, or the ImageNet and VOC data behind them. |
+
+Other projects handle ImageNet weights differently. The
+[timm](https://github.com/huggingface/pytorch-image-models#pretrained-weights)
+author advises assuming that the dataset licence applies to them.
+[TorchVision](https://github.com/pytorch/vision#pre-trained-model-license)
+says that its weights may carry terms from the training data and leaves the
+decision to the user.
+
+**Proposed choice:** publish for non-commercial research and education only, and
+name every data and weight source. Training the backbone ourselves in phase 3
+does not avoid the ImageNet question. Do not upload any VOC or ImageNet image,
+including example pictures in the model card. If the weights cannot be
+published, publish the code, the recipe and the score without them.
+
+### Write the model card
+
+- State the architecture, input size, preprocessing, the 20 classes, the
+  precision and the Ember version. Set `library_name` to Ember's Hub name.
+- Give the measured VOC 2007 test mAP and per-class AP with the 11-point
+  protocol, next to the paper's 63.4%. List every difference from the paper.
+- Name the training data, the origin and hash of the backbone weights, the
+  source revision, the seed and the Spark run.
+- Set `license: other` with a name and a link to the chosen terms, unless the
+  maintainer picks a standard licence. Describe the intended use and known failures.
+
+### Check the download before making it public
+
+Upload to a private repository first. In a fresh environment, install Ember
+from PyPI and load the model by its Hub name at a fixed revision.
+
+1. Compare the file hashes with the uploaded files.
+2. Run fixed images from the development split through the original and the
+   downloaded model. On the same device and versions, the raw 7×7×30 outputs and
+   the final boxes, classes and scores must match bit for bit.
+3. Repeat on the CPU and the GPU. Between the two, use the tolerances
+   declared in phase 1.
+4. Follow the loading example in the model card exactly as written.
+
+Do not use VOC 2007 test for this check. Make the repository public once all
+four pass and the maintainer has approved it.

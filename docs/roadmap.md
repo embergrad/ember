@@ -410,11 +410,22 @@ implementation has no version yet.
 
 ### 0.7: layers for convolutional networks
 
+The model examples below do not gate releases. **Suggestion:** all references to
+speech depend on the choice between keyword detection and transcription.
+
 - `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` and `Dropout`, with `train()` and `eval()`.
+  YOLOv1 drops 50 % of the first dense layer's output during training.
 - Add `ModuleList`, `ModuleDict` and `Identity`.
+  Use `ModuleList` for repeated blocks in GPT and any chosen speech transformer.
 - `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool1d`.
+  YOLOv1 uses average pooling only in the 224 × 224 ImageNet classifier. Budget
+  that training separately and check single-crop top-5 accuracy before transfer.
 - `Conv2d` with dilation and groups, and a fast path for strided convolutions.
+  Check YOLOv1's 7 × 7 and 3 × 3 stride-2 layers against the existing path.
+  The detector needs neither groups nor dilation.
 - `Conv1d`, `ConvTranspose2d`, `Upsample` (nearest and bilinear) and padding.
+  **Suggestion:** if we choose Whisper Tiny, check its two padded `Conv1d` layers
+  with kernel size 3 and strides 1 and 2.
 - **Suggestion:** keep the random state of `Dropout` on the device and advance it on every
   replay, so that a captured step does not repeat one mask. Capture alone and `eval()`
   leave the state unchanged.
@@ -429,10 +440,40 @@ implementation has no version yet.
   once per training step. Test them after replay and resume. Capture alone and `eval()`
   leave them unchanged.
 
+**YOLOv1 can train eagerly in 0.7.** For any model with dropout, including the
+proposed character GPT, only replay training steps once the device random state
+above gives a fresh mask each time. Exact replay after resume also needs the open
+checkpoint decision. Keep the [reproduction](#parallel-work-yolov1-reproduction)
+outside the layer API:
+
+1. Build the 448 × 448 detector with the existing `MaxPool2d`, LeakyReLU (0.1) and
+   linear layers. Check the source, licence, hash, layout and preprocessing of any
+   imported weights. Convert them to named arrays for `load_state_dict`. Even the
+   float32 backbone exceeds the 0.5.7 ONNX import limit. Compare layer outputs and
+   7 × 7 × 30 predictions with an independent PyTorch model in float32. Use shared
+   synthetic weights for this check if no matching detector is available.
+2. Decode boxes, multiply class scores by confidence and suppress overlapping boxes
+   per class. Check VOC 2007 11-point AP against the development kit, including ties,
+   difficult objects, duplicates and the 0.5 overlap boundary. Keep the test set sealed.
+3. Load the VOC 2007 and 2012 `trainval` lists, images and XML annotations. Apply the
+   same scale and translation to images and boxes, jitter colour and build cell targets.
+   Assign the centre cell's predictor with the highest current intersection over union
+   (IoU). Check the squared errors and gradients for position, square-root size,
+   confidence (IoU or background) and shared class scores. Weight coordinates by 5
+   and background confidence by 0.5.
+4. Transfer the first 20 convolutions from a verified classifier. Overfit a tiny split,
+   then check a resumed update. Scale each microbatch loss by its share of the 64
+   images and accumulate gradients before one momentum, decay and scheduler update.
+   Grouped transfers alone still update once per microbatch. Freeze the recipe on
+   development data before retraining and scoring VOC 2007 test once.
+
 ### 0.8: recurrent layers
 
 - `nn.Embedding`: a lookup of rows by token id, whose gradient adds each output row into
   the row it came from. `gather_rows` is the forward pass on the CPU.
+  For GPT, test repeated IDs on the GPU and new IDs on replay. Share the token table
+  with the output projection. Check that both gradients reach one parameter and it
+  gets one update, including after a reload. Reuse this for Whisper if chosen.
 - **Suggestion:** give `nn.Embedding` an optional `padding_idx`. A lookup of that row adds no
   gradient, but the row stays readable, and another use of the same weight can still change
   it. Gradients of repeated tokens add up in a fixed order, so that every run gives the
@@ -448,20 +489,70 @@ implementation has no version yet.
 - On the GPU, a captured step removes the launch cost of the unrolled steps when the
   sequence length is fixed.
 
+Prepare sequences in the examples, outside graph capture:
+
+- For GPT, save the vocabulary and split the text before sampling fixed-length windows.
+  Shift targets by one token and check that no window crosses the split. Save the
+  sampling position and random state so a resumed run sees the same next batch.
+- **Suggestion:** use a reversible character table for Tiny Shakespeare. For GPT-2 or
+  Whisper, use byte-pair encoding with each checkpoint's vocabulary, merges and special
+  tokens. Compare token IDs and decoded text on punctuation and non-ASCII input.
+- **Suggestion:** for either speech model, load labelled audio by split, resample to
+  16 kHz mono and check windowed spectra and mel filters on fixed clips, including
+  silence. Neither model needs a public FFT API or a CTC loss.
+- **Suggestion:** for Keyword Transformer (KWT-1), keep speakers in one split and
+  sample silence and unknown words. Mix noise and shift one-second clips before
+  computing 98 × 40 cepstral features per batch on the host. Apply time and frequency
+  masks afterwards. Keep augmentation out of evaluation. For Whisper Tiny, pair
+  transcripts with 30-second padded audio and prepare 80 log-mel bands offline.
+
 ### 0.9: the transformer
 
 - `softmax` and `log_softmax` along an axis, with an optional mask for causal attention,
   as one kernel for each pass.
+  Check that changing a future token cannot affect earlier logits in GPT or, if
+  chosen, the Whisper decoder.
 - **Suggestion:** keep NaN and infinity in masked positions out of the outputs and gradients.
   Select these positions away before each sum, because NaN times zero is still NaN. A NaN
   in a position that is not masked must stay visible.
 - `LayerNorm` as a kernel for each pass: the mean and the variance of each row.
+  Support learned scale and optional bias. GPT normalizes before each sublayer.
+  If we choose KWT-1, normalize after the residual addition there.
 - `nn.MultiheadAttention`, `nn.TransformerEncoderLayer` and `nn.TransformerDecoderLayer`.
+  Check self-attention with and without a causal mask and cross-attention with unequal
+  sequence lengths. Use the existing batched products and reshape batch and time into
+  rows for `linear`. Test padding masks separately from ignored loss targets.
 - **Suggestion, an optional experiment that does not hold up 0.9:** rebuild the attention
   probabilities in tiles during the backward pass instead of saving them. Save one number
   per row. Start with causal self-attention without dropout, and compare all three input
   gradients with the normal path. Stop if the peak memory does not fall or the model gets
   slower.
+
+**GPT and the chosen speech example can train eagerly in 0.9.** Keep their data formats,
+weight conversions and evaluation in examples. Compare converted weights on fixed
+inputs before fine-tuning. The 0.5.7 `Sequential` importer cannot load these graphs.
+
+- Build GPT from causal self-attention blocks with learned positions, residuals and
+  GELU, without an encoder or cross-attention. Use the existing AdamW, warm-up and
+  clipping. Flatten token scores for cross-entropy, exclude padding and report held-out
+  loss per valid token. Generate from a prompt with a rolling context, greedy decoding
+  and seeded temperature sampling. Compare the next logits after a checkpoint reload.
+- **Suggestion:** train the character GPT on Tiny Shakespeare and report loss per
+  character. For GPT-2, map the combined query, key and value weights and projection
+  layouts, use tanh GELU and report perplexity with the scoring protocol specified.
+- **Suggestion:** train KWT-1 with a frame projection, learned positions, a class token
+  and a bidirectional encoder. Use smoothed cross-entropy and report 12-label Speech
+  Commands v2 accuracy. For a wake word, collect licensed positives and hard negatives,
+  tune a sliding-window threshold and cooldown on validation audio, then measure misses,
+  false alarms per hour and latency on unseen continuous audio.
+- **Suggestion:** fine-tune Whisper Tiny with sinusoidal audio positions and a causal
+  decoder with learned positions and cross-attention to the encoder. Train on shifted
+  transcript tokens with padding ignored. Decode greedily from the language and task
+  prompt to the end token and report word error rate with fixed text normalization.
+
+**Open question:** until 0.10, should YOLOv1, GPT and speech use their own sample order
+with [BatchPipeline](guide/pipeline.md) and external GPU memory readings, or should full
+training wait for the shared iterator and memory counters? Small checks can run earlier.
 
 ### 0.10: hardware and what surrounds training
 
@@ -469,13 +560,21 @@ implementation has no version yet.
   A100-SXM4-80GB. Measure end-to-end training throughput and test additional
   data center GPUs. Evaluate AMD and Apple silicon separately
   where the backend or instruction set needs different kernels.
+  Keep development and short tests on the RTX 5060 Ti. Before a full YOLOv1, GPT
+  or speech run, estimate time and cost from a representative pilot on one approved
+  RTX 5090 or RTX PRO 6000. Get approval before renting even for the pilot.
 - A batch iterator over arrays: shuffled, with or without the last partial batch, copied
   to the GPU.
+  Check that image targets, token windows and speech features stay paired with their
+  labels across shuffling, a partial batch and resume.
 - The number of CPU threads as a setting, and the GPU memory in use as a number.
 - Memory accounting that counts each shared GPU allocation once, across views and
   graphs, until its last owner releases it. Report memory owned by graphs separately
   from other live allocations. Neither number is the memory that the driver reserves.
   Do not change the allocator or wait for the GPU to count.
+  Measure peak use for YOLOv1's dense weights, GPT's vocabulary scores and speech
+  attention, including saved activations, gradients and optimizer state. Compare
+  microbatch sizes at the same effective batch and check the update before timing.
 - **Suggestion, after the memory accounting:** let the last backward formula that reads an
   output gradient reuse its buffer. Keep a separate buffer for shared or retained
   gradients. Accept the change only if the accounting shows less memory, with equal

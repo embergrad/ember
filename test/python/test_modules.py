@@ -222,3 +222,35 @@ def test_active_optimizer_blocks_conversion():
     assert m.weight.device == "cpu"
     del optimizer
     assert m.to("gpu").weight.device == "gpu:0"
+
+
+class Scaled(nn.Module):
+    def __init__(self):
+        self.layer = nn.Linear(3, 2)
+
+    def forward(self, x, scale, *, shift=None):
+        y = self.layer(x) * scale
+        return y if shift is None else y + shift
+
+
+def test_module_passes_every_argument():
+    model = Scaled()
+    tape = ember.autograd.Tape()
+    data = np.array([[2, -1, 0.5], [-1, 3, 0.25], [0, -2, 1]], np.float32)
+    x = tape.input(data)
+    scale = tape.leaf(np.array([2, -3], np.float32))
+    base = model.layer(data)
+    np.testing.assert_allclose(model(x, scale).numpy(), base * [2, -3], rtol=1e-6)
+    shift = tape.leaf(np.array([5, 7], np.float32))
+    y = model(x, scale=scale, shift=shift)
+    np.testing.assert_allclose(y.numpy(), base * [2, -3] + [5, 7], atol=1e-5)
+    y.sum().backward()
+    np.testing.assert_allclose(scale.grad, base.sum(0), rtol=1e-5)
+    np.testing.assert_array_equal(shift.grad, [3, 3])
+    with pytest.raises(TypeError):
+        model(x)
+    with pytest.raises(TypeError, match="other"):
+        model(x, scale, other=1)
+    # A Sequential passes one value from layer to layer.
+    with pytest.raises(TypeError):
+        nn.Sequential(nn.Linear(3, 2))(data, data)

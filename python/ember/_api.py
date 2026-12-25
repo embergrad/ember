@@ -1811,27 +1811,30 @@ class Parameter:
 
 
 class Module:
-    """Base class of layers. A subclass sets `forward(x)`; calling the
-    module on a Value records it on that value's tape, calling it on an
-    array runs it directly."""
+    """Base class of layers. A subclass sets `forward`, with any arguments;
+    calling the module on a Value records it on that value's tape, calling it
+    on an array runs it directly."""
 
     training = True
 
-    def forward(self, x):
-        """The output for `x`. A `Value` is recorded on its tape and gives
-        a `Value`; an array runs directly and gives an array. A subclass
-        writes this method; call the module itself, `model(x)`, to use it.
+    def forward(self, *args, **kwargs):
+        """The output for the inputs. A `Value` is recorded on its tape and
+        gives a `Value`; an array runs directly and gives an array. A subclass
+        writes this method with the arguments it needs; call the module
+        itself, such as `model(x)` or `model(x, mask=m)`, to use it.
 
-        :param x: Input array or tape value.
+        :param args: Input arrays or tape values.
+        :param kwargs: Inputs and options passed by name.
         """
         raise NotImplementedError
 
-    def __call__(self, x):
-        """`model(x)`: the same as `forward(x)`.
+    def __call__(self, *args, **kwargs):
+        """`model(x)`: the same as `forward(x)`, with any arguments.
 
-        :param x: Input passed to ``forward``.
+        :param args: Positional arguments passed to ``forward``.
+        :param kwargs: Keyword arguments passed to ``forward``.
         """
-        return self.forward(x)
+        return self.forward(*args, **kwargs)
 
     def requires_grad_(self, enabled: bool = True) -> Module:
         """Set gradient tracking on every parameter between steps.

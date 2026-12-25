@@ -147,7 +147,7 @@ bias correction, as in PyTorch. See
 | `F.cross_entropy(logits, labels)`, `F.nll_loss(input, target)`, `F.binary_cross_entropy_with_logits(input, target)`, `F.l1_loss(input, target)`, `F.huber_loss(input, target)`, `F.kl_div(input, target)`, `F.mse_loss(prediction, target)` | [Losses](../guide/losses.md). On arrays they return a float, or an array with `reduction="none"`. `mse_loss` always returns the mean. |
 | `nn.Linear`, `nn.Conv2d` | Layers with the initialization of the Mojo layers: Xavier-uniform and He-uniform weights, zero biases. `weight` and `bias` are `Parameter`s. |
 | `nn.ReLU`, `nn.GELU`, `nn.SiLU`, `nn.LeakyReLU`, `nn.ELU`, `nn.Softplus`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
-| `nn.Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
+| `nn.Module` | Base class for your own models: write `forward` with the arguments it needs, and `model(...)` passes all of them on. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
 | `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.AdamW(params, lr, betas, eps, weight_decay)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |

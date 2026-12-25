@@ -151,8 +151,8 @@ bias correction, as in PyTorch. See
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
 | `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.AdamW(params, lr, betas, eps, weight_decay)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()` and `zero_grad()`. |
 | `seed(n)` | Seeds the initialization of new layers. |
-| `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
-| `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
+| `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Integers default to int32, and one that does not fit raises `OverflowError`. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
+| `zeros`, `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
 | `data.BatchPipeline`, `gpu.PinnedBuffer`, `gpu.Stream`, `gpu.Event` | [Overlap training uploads](../guide/pipeline.md) using reusable input slots. |
 | `data.GroupedStep`, `data.GroupedStepError` | [Upload several mini-batches together](../guide/grouped.md) and read their losses once, still with one update per mini-batch. Needs a GPU. |

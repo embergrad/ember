@@ -36,7 +36,7 @@ from __future__ import annotations
 import ctypes
 import math
 import operator
-from numbers import Real
+from numbers import Integral, Real
 import threading
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -58,6 +58,35 @@ def _f32(x) -> np.ndarray:
         )
     # ascontiguousarray promotes scalars to vectors, changing broadcast gradients.
     return np.asarray(x, dtype=np.float32, order="C")
+
+
+def _host_array(data, dtype=None) -> np.ndarray:
+    """A C-ordered host array of `dtype`, inferred from the data if omitted.
+    Integers outside an integer `dtype` raise instead of wrapping."""
+    a = np.asarray(data)
+    kind = a.dtype.kind
+    if dtype is None:
+        # NumPy stores Python integers beyond 64 bits as objects.
+        if kind in "iu" or (
+            kind == "O" and a.size and all(isinstance(v, Integral) for v in a.flat)
+        ):
+            dtype = "int32"
+        else:
+            dtype = "bool" if kind == "b" else "float32"
+    if dtype in ("int32", "int64"):
+        if kind in "iu" and a.size and not np.can_cast(a.dtype, dtype):
+            limits = np.iinfo(dtype)
+            for value in (int(a.min()), int(a.max())):
+                if not limits.min <= value <= limits.max:
+                    raise OverflowError(
+                        f"integer {value} does not fit in {dtype}"
+                        + ("; use an int64 tensor" if dtype == "int32" else "")
+                    )
+        elif kind == "f":
+            # A list such as [2**63, -1] became float64 above. Convert the
+            # original integers, so NumPy reports the overflow.
+            a = data
+    return np.asarray(a, dtype=dtype, order="C")
 
 
 def _device(device) -> str:
@@ -591,12 +620,14 @@ class Tensor(_Layout):
     captured step reads, or the loss it writes.
 
     `Tensor(array, device="gpu")` copies an array there; integer arrays
-    default to int32. Use dtype="int64" for wide labels. On a tape, `tape.input(tensor)` uses it
-    without a copy.
+    default to int32. Use dtype="int64" for wide labels: an integer that does
+    not fit raises an error. On a tape, `tape.input(tensor)` uses it without a
+    copy.
 
     :param data: Array-like data to copy.
     :param device: Destination CPU or GPU.
     :param dtype: Optional element type, inferred from the data if omitted.
+    :raises OverflowError: If an integer does not fit an integer element type.
     """
 
     __slots__ = ("_t", "_shape", "_dtype")
@@ -608,13 +639,8 @@ class Tensor(_Layout):
         if isinstance(data, _ext.Tensor):
             self._t = data
             return
-        a = np.asarray(data)
-        if dtype is None:
-            dtype = {"b": "bool", "i": "int32", "u": "int32"}.get(
-                a.dtype.kind, "float32"
-            )
-        dtype = _dtype(dtype)
-        self._t = _ext.tensor(np.asarray(a, dtype=dtype, order="C"), _device(device))
+        a = _host_array(data, None if dtype is None else _dtype(dtype))
+        self._t = _ext.tensor(a, _device(device))
 
     @staticmethod
     def zeros(shape, dtype: str = "float32", device: str = "cpu") -> Tensor:
@@ -756,6 +782,8 @@ class Tensor(_Layout):
         with the step: the way to keep the loss of each replay.
 
         :param src: Array, tensor or tape value with the same shape.
+        :raises OverflowError: If a host integer does not fit an integer element
+            type. The tensor keeps its contents.
         """
         if isinstance(src, Value):
             src._tape._check(src)
@@ -767,7 +795,7 @@ class Tensor(_Layout):
         elif isinstance(src, Tensor):
             self._t.copy_from(src._t, True)
         else:
-            a = np.asarray(src, dtype=self.dtype, order="C")
+            a = _host_array(src, self.dtype)
             if a.shape != self.shape:
                 raise ValueError(f"shape {a.shape} does not match {self.shape}")
             self._t.copy_from(a, False)
@@ -1478,7 +1506,7 @@ def cross_entropy(
     the GPU.
 
     Integer tensors default to int32: use ``dtype="int64"`` when you create a
-    `Tensor` for wider labels, because the loss cannot restore lost bits.
+    `Tensor` for wider labels.
 
     :param logits: Scores of shape (n, classes).
     :param labels: Vector of n integer class indices.
@@ -3471,6 +3499,17 @@ def _factory(op, shape, device, value=0):
     )
 
 
+def zeros(shape, *, device="cpu", dtype="float32"):
+    """Create a tensor filled with zeros.
+
+    :param shape: Length or sequence of axis sizes.
+    :param device: Destination device.
+    :param dtype: Element type.
+    :rtype: Tensor
+    """
+    return Tensor.zeros(shape, dtype, device)
+
+
 def ones(shape, *, device="cpu", dtype="float32"):
     """Create a tensor filled with ones.
 
@@ -3490,9 +3529,10 @@ def full(shape, fill_value, *, device="cpu", dtype="float32"):
     :param device: Destination device.
     :param dtype: Element type.
     :rtype: Tensor
+    :raises OverflowError: If an integer does not fit an integer element type.
     """
     if _dtype(dtype) != "float32":
-        return Tensor(np.full(shape, fill_value, dtype=dtype), device, dtype=dtype)
+        return Tensor(np.full(shape, fill_value), device, dtype=dtype)
     return _factory("full", shape, device, float(fill_value))
 
 

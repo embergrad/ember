@@ -790,6 +790,9 @@ python = "randn"
 status = "bound"
 python = "arange"
 
+[python_only.zeros]
+note = "The factory form of `ember.Tensor.zeros`. In Mojo, `Tensor[F32]([2, 3])` starts as zeros."
+
 ["ember.ops.zeros_like"]
 status = "bound"
 python = "zeros_like"

@@ -95,9 +95,11 @@ Both operands can receive gradients.
 | `ember.nn.functional.one_hot` | Append a class dimension. Specify the number of classes for empty inputs. |
 
 Use `ember.arange` for int64 indices. Python integer arrays default to
-int32. Pass `dtype="int64"` when constructing a tensor to preserve wide
-labels. Use `x.cast("float32")` to convert a one-hot tensor for arithmetic.
-The random factories use the host RNG controlled by `ember.seed`.
+int32. Pass `dtype="int64"` when constructing a tensor for wide labels.
+An integer that does not fit the tensor raises an `OverflowError`, also in
+`copy_from`, which then leaves the tensor unchanged. Converting an existing
+tensor with `cast` does not check the range. Use `x.cast("float32")` to
+convert a one-hot tensor for arithmetic. The random factories use the host RNG controlled by `ember.seed`.
 
 ## Reductions
 

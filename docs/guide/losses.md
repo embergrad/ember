@@ -269,7 +269,8 @@ from the host.
     loss, because an error would have to wait for the GPU. Do not train on such a batch.
 
 Python integer tensors default to int32. Use `dtype="int64"` when you create a tensor for
-labels that need more than 32 bits. The loss cannot restore bits that the tensor lost.
+labels that need more than 32 bits. A label that does not fit raises an `OverflowError` when
+you create the tensor or call `copy_from`, and the old labels stay in place.
 
 ## Differences from PyTorch
 

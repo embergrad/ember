@@ -44,6 +44,74 @@ def test_factory_cast_and_masks(device):
         assert np.isfinite(r).all() and r.std() > 0
 
 
+def test_zeros(device):
+    x = ember.zeros((2, 3), device=device)
+    assert x.dtype == "float32" and x.device.startswith(device)
+    np.testing.assert_array_equal(x.numpy(), np.zeros((2, 3), np.float32))
+    y = ember.zeros(3, dtype="int64", device=device)
+    assert y.dtype == "int64"
+    np.testing.assert_array_equal(y.numpy(), [0, 0, 0])
+    # Tensor.zeros takes the dtype before the device.
+    with pytest.raises(TypeError):
+        ember.zeros((2, 3), device)
+    assert ember.Tensor.zeros((2,), "int32", device).dtype == "int32"
+
+
+LOW, HIGH = -(2**31), 2**31 - 1
+
+
+def test_integers_within_limits(device):
+    for values in ([LOW, HIGH], np.array([LOW, HIGH])):
+        x = ember.Tensor(values, device)
+        assert x.dtype == "int32"
+        np.testing.assert_array_equal(x.numpy(), [LOW, HIGH])
+        x.copy_from([0, 0])
+        x.copy_from(values)
+        np.testing.assert_array_equal(x.numpy(), [LOW, HIGH])
+    small = ember.Tensor(np.array([0, HIGH], np.uint64), device)
+    assert small.dtype == "int32"
+    np.testing.assert_array_equal(small.numpy(), [0, HIGH])
+    wide = [-(2**63), 2**63 - 1]
+    x = ember.Tensor(wide, device, dtype="int64")
+    np.testing.assert_array_equal(x.numpy(), wide)
+    assert ember.Tensor(np.empty((0, 2), np.int64), device).dtype == "int32"
+
+
+@pytest.mark.parametrize(
+    "dtype,values",
+    [
+        # Wrapping would turn the first value into the valid class 1.
+        ("int32", [0, 2**32 + 1]),
+        ("int32", np.array([0, HIGH + 1])),
+        ("int32", np.array([LOW - 1, 0], ">i8")),
+        ("int32", np.array([0, HIGH + 1], np.uint32)),
+        ("int32", np.array([0, 2**64 - 1], np.uint64)),
+        ("int32", [0, 2**64]),
+        ("int64", np.array([0, 2**63], np.uint64)),
+        ("int64", [2**63, -1]),
+        ("int64", [0, 2**64]),
+    ],
+)
+def test_integers_that_do_not_fit(device, dtype, values):
+    with pytest.raises(OverflowError):
+        ember.Tensor(values, device, dtype=dtype)
+    if dtype == "int32":
+        with pytest.raises(OverflowError):
+            ember.Tensor(values, device)
+    x = ember.Tensor([3, 4], device, dtype=dtype)
+    with pytest.raises(OverflowError):
+        x.copy_from(values)
+    np.testing.assert_array_equal(x.numpy(), [3, 4])
+
+
+def test_full_rejects_integers_that_do_not_fit(device):
+    for value in (2**32 + 1, np.int64(2**32 + 1)):
+        with pytest.raises(OverflowError):
+            ember.full(2, value, device=device, dtype="int32")
+        x = ember.full((2, 1), value, device=device, dtype="int64")
+        np.testing.assert_array_equal(x.numpy(), [[2**32 + 1]] * 2)
+
+
 def test_math(device):
     torch = pytest.importorskip("torch")
     a = np.linspace(0.1, 2, 18, dtype=np.float32).reshape(2, 9)

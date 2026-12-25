@@ -142,7 +142,10 @@ summed weights. `rows.mean()` also counts the ignored rows.
 `rows` to a scalar first, the backward pass frees `rows`:
 
 - In Python, `rows.numpy()` then raises an error that tells you to call `retain()`.
-- In Mojo, `tape[rows]` does not raise. It is an empty tensor, so check your code for such reads.
+- In Mojo, `tape[rows]` does not raise. It is an empty tensor, and **a sum over it is 0**, so
+  check your code for such reads.
+
+The same applies to a one-element loss that you add to another before `backward`.
 
 To read them afterwards, call `rows.retain()` in Python or `tape.retain(rows)` in Mojo before
 `backward`. In Mojo, `tape.backward(rows, factors)` keeps `rows`, because it starts there.

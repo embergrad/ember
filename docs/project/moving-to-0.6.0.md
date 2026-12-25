@@ -1,9 +1,9 @@
 # Moving to 0.6.0
 
 Ember 0.6.0 adds a class for every loss function, learning-rate scaling across parameter
-groups, and checkpoints that include the scheduler. Two silent mistakes in Python now raise
-an error: integers that do not fit a tensor, and reading `opt.lr` when groups have different
-rates.
+groups, and checkpoints that include the scheduler. Three silent mistakes in Python now raise
+an error: integers that do not fit a tensor, reading `opt.lr` when groups have different
+rates, and reading a one-element loss that the backward pass freed.
 
 **If you wrote your own Mojo `Module`, change the signature of its `__call__`**, as shown below.
 
@@ -45,6 +45,21 @@ still sets every group, and Mojo's `opt.lr` field still mirrors the first group.
 current rates only, so a scheduler that computes its rates from its base rates replaces them
 at its next step.
 
+## If you read a loss after backward
+
+In Python, `numpy()` now raises an error for a one-element value that the backward pass freed.
+Before, it returned an empty array. This happens to a loss that you combine with others:
+
+```python
+ce = F.cross_entropy(logits, labels)
+ce.retain()  # keeps ce readable after backward
+(ce + penalty).backward()
+print(ce.item())
+```
+
+The value you call `backward` on always stays readable. `item()` and `copy_from` already raised
+an error and now also tell you to call `retain()`.
+
 ## If you wrote your own Mojo module
 
 Mojo modules now run on float32 and bfloat16 tapes with one `__call__`, so every custom `Module`
@@ -64,6 +79,17 @@ Calls stay the same. If the module adds its own float32 `Parameter`, use `tape.p
 of `tape.param`. To train in bfloat16, pass a `Tape[DType.bfloat16]` and cast the input. The
 parameters, their gradients and the optimizer stay float32. See
 [In bfloat16](../guide/training.md#in-bfloat16).
+
+`param_cast` takes float32 parameters only. **If your module holds a parameter of another type**,
+such as float64, add it inside a check of the tape's type:
+
+```mojo
+comptime if d == Self.dtype:
+    var w = tape.param(rebind[ParamRef[d]](ParamRef(self.weight)))
+    return ag.mul(tape, x, w)
+else:
+    raise Error("Scale needs a ", Self.dtype, " tape")
+```
 
 ## What is new
 

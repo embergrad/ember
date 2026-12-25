@@ -27,6 +27,7 @@ some of the more accurate formulas used elsewhere.
 | 9 | SIMD `ne` is ordered, so NaN compared unequal to itself returned false. | Invert equality for Python-compatible inequality. This is a semantics choice. |
 | 10 | CPU and GPU library powers differed by up to 38 ULP in prior samples. | Specialize squares and square roots where applicable. |
 | 11 | CPU vector logarithm scaled poorly across threads in the original experiments. | Ember has a separate SIMD polynomial. |
+| 60 | Mojo 1.3.0 evaluates four rational divisions per float32 `erfc` input on SM 120. | Exact GELU selects the numerator and denominator before dividing and uses the private `std.math.math` helpers `_erfc_exp` and `_scale_pow2`. On every Mojo upgrade, compare `_gelu_erfc` with the new `_erfc_f32` and check FP32 and BF16 output and gradient bits against stock `erfc` on both sides of every range boundary. |
 
 During the 0.4.6 checks on x86, converting the float32 result of
 `exp(-92)` to BF16 produced zero on CPU. The nearest BF16 value is the

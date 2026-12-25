@@ -7,7 +7,7 @@ import ember
 from ember.nn import functional as F
 
 torch = pytest.importorskip("torch")
-from activation_reference import LAYOUTS, PROBES, cases, compare_probes, fixture, reference
+from activation_reference import LAYOUTS, PROBES, _gelu64, cases, compare_probes, fixture, reference
 
 ACTIVATIONS = list(cases())
 # Probe the Softplus threshold separately, away from the finite differences.
@@ -27,6 +27,31 @@ def _view(x, layout):
         return x.transpose(0, 1)
     assert layout == "rectangle"
     return x.slice(1, 1, 2, 3).permute(1, 0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_exact_gelu_range_boundaries(device):
+    if device == "gpu" and not ember.gpu_count():
+        pytest.skip("requires GPU")
+    # Mix both sides of the erfc splits within vectors. A rounded 1 + erf
+    # would lose the negative tail, so check relative error even near zero.
+    tail_split = np.uint32(0x4036DB8C).view(np.float32)
+    splits = np.array([0.25, 0.84375, 1.25, tail_split, 5, 11], np.float32)
+    # Allow for rounding when GELU rescales the input by 1/sqrt(2).
+    centers = (splits / np.float32(2**-0.5)).view(np.int32)
+    offsets = np.arange(-2, 3, dtype=np.int32)
+    edges = (centers + offsets[:, None]).view(np.float32).ravel()
+    data = np.concatenate([edges, -edges, [-0.0, 0.0, -9.0, -16.0, 16.0]]).astype(np.float32)
+    # Beyond the last split the negative tail rounds to signed zero in FP32.
+    expected = np.array([_gelu64(float(x), "none") for x in data], dtype=np.float32)
+    tape = ember.autograd.Tape()
+    p = ember.nn.Parameter(data, device=device)
+    y = F.gelu(tape.param(p))
+    output = y.numpy()
+    y.sum().backward()
+    np.testing.assert_array_equal(np.signbit(output), np.signbit(expected[:, 0]))
+    np.testing.assert_allclose(output, expected[:, 0], rtol=1e-5, atol=0)
+    np.testing.assert_allclose(p.grad, expected[:, 1], rtol=1e-5, atol=0)
 
 
 @pytest.mark.parametrize("name,options", [("tanh", {}), *SMOOTH])

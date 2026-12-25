@@ -1,10 +1,13 @@
-"""Numeric training checkpoints for an existing Python model and optimizer."""
+"""Numeric training checkpoints for an existing Python model, optimizer and
+learning-rate scheduler."""
 
+import copy
 import json
 import os
 import tempfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -16,6 +19,8 @@ from .._api import (
     get_rng_state,
     set_rng_state,
 )
+from ..optim.lr_scheduler import SequentialLR
+from ..optim.lr_scheduler.base import _Schedule
 
 __all__ = ["save", "load"]
 
@@ -66,7 +71,34 @@ def _part(state, prefix):
     return {k[len(prefix) :]: v for k, v in state.items() if k.startswith(prefix)}
 
 
-def _validate(state, model, optimizer):
+def _check_scheduler(scheduler, optimizer):
+    if not isinstance(scheduler, _Schedule):
+        raise TypeError("expected an Ember learning-rate scheduler")
+    if scheduler.optimizer is not optimizer:
+        raise ValueError("scheduler belongs to another optimizer")
+
+
+def _detached(scheduler, optimizer, settings):
+    """A copy of the scheduler that sees `settings` as its optimizer's group
+    settings. It loads a state without changing either live object."""
+    rates = [group["lr"] for group in settings]
+    optimizer = copy.copy(optimizer)
+    optimizer._settings = settings
+    optimizer._bases = tuple(rates)
+    optimizer._opt = SimpleNamespace(rates=lambda: list(rates))
+
+    def attach(schedule):
+        schedule = copy.copy(schedule)
+        schedule.optimizer = optimizer
+        return schedule
+
+    result = attach(scheduler)
+    if isinstance(result, SequentialLR):
+        result._schedulers = tuple(map(attach, result._schedulers))
+    return result
+
+
+def _validate(state, model, optimizer, scheduler):
     if not np.array_equal(state["schema"], _schema(model, optimizer)):
         raise ValueError("checkpoint schema, RNG, model or optimizer order mismatch")
     if state["step"] < 0 or any(
@@ -78,25 +110,43 @@ def _validate(state, model, optimizer):
     if any(not np.isfinite(x).all() for x in weights.values()):
         raise ValueError("nonfinite model state")
     model._validate_state_dict(weights, named=True)
-    optimizer._validate_state_dict(_part(state, "optimizer."))
+    settings, *_ = optimizer._validate_state_dict(_part(state, "optimizer."))
+    if scheduler is not None:
+        # Against the saved group settings, which the optimizer has not
+        # loaded yet.
+        _detached(scheduler, optimizer, settings).load_state_dict(
+            _part(state, "scheduler."), step=int(state["step"])
+        )
 
 
-def save(path, model, optimizer, *, step: int) -> None:
+def save(path, model, optimizer, *, step: int, scheduler=None) -> None:
     """Atomically save a completed training step in a pickle-free NPZ file.
 
     Finish outstanding device work and save between steps. Gradients, tapes,
     captured graphs and random generators outside Ember are excluded.
 
+    With a scheduler, save after any scheduler call due at this step. Ember
+    0.5.7 and earlier cannot read a file that contains a scheduler. Without
+    one the file has the same layout as before. ``LambdaLR`` functions are
+    not saved.
+
     :param path: Destination file. A successful save replaces it atomically.
     :param model: Model whose weights and training flags to save.
     :param optimizer: Optimizer for this model's parameters.
     :param step: Number of completed steps.
-    :raises ValueError: If the step does not fit a nonnegative signed 64-bit integer.
+    :param scheduler: Learning-rate scheduler of this optimizer to save in the
+        same file. For ``SequentialLR`` pass the sequence, not a child.
+    :raises ValueError: If the step does not fit a nonnegative signed 64-bit
+        integer or the scheduler belongs to another optimizer.
     """
     if type(step) is not int or not 0 <= step < 2**63:
         raise ValueError("step must be a nonnegative signed 64-bit integer")
     state = _snapshot(model, optimizer, step)
-    _validate(state, model, optimizer)
+    if scheduler is not None:
+        _check_scheduler(scheduler, optimizer)
+        schedule = scheduler.state_dict(step=step)
+        state.update(("scheduler." + k, x) for k, x in schedule.items())
+    _validate(state, model, optimizer, scheduler)
     with tempfile.NamedTemporaryFile(dir=Path(path).parent, delete=False) as f:
         tmp = Path(f.name)
     try:
@@ -111,7 +161,18 @@ def _read(path, expected):
     # Check sizes and array headers against the receiving objects before
     # allocating. Only the numeric, uncompressed NPY v1 members we write.
     with zipfile.ZipFile(path) as archive:
-        if sorted(archive.namelist()) != sorted(k + ".npy" for k in expected):
+        names = archive.namelist()
+        saved, wanted = (
+            any(k.startswith("scheduler.") for k in keys) for keys in (names, expected)
+        )
+        if saved and not wanted:
+            raise ValueError("checkpoint contains a scheduler: pass scheduler=")
+        if wanted and not saved:
+            raise ValueError(
+                "checkpoint contains no scheduler: load without scheduler=, then "
+                "load the separate scheduler state if there is one"
+            )
+        if sorted(names) != sorted(k + ".npy" for k in expected):
             raise ValueError("checkpoint has missing, duplicate or unexpected entries")
         for key, target in expected.items():
             entry = archive.getinfo(key + ".npy")
@@ -183,7 +244,7 @@ def _expected(path, model, optimizer):
     return expected
 
 
-def load(path, model, optimizer) -> int:
+def load(path, model, optimizer, *, scheduler=None) -> int:
     """Restore a checkpoint into matching objects and return the completed step.
 
     Create the optimizer after moving the model to its target device. The
@@ -191,23 +252,42 @@ def load(path, model, optimizer) -> int:
     Checkpoints from Ember 0.5.2 load too.
     Recreate tapes and recapture graphs before continuing.
 
+    If the file contains a scheduler, build one with the same configuration on
+    this optimizer and pass it. Continue without an extra scheduler call. An
+    invalid file changes none of the objects or the random state. Ember
+    cannot detect a changed ``LambdaLR`` function.
+
     :param path: NPZ file written by ``save``.
     :param model: Model to receive the weights and training flags.
     :param optimizer: Optimizer to receive the saved settings and buffers.
+    :param scheduler: Scheduler of this optimizer to receive the saved
+        progress. Omit it for a file without one. Load a separately saved
+        state afterwards with the scheduler's ``load_state_dict``.
     :return: Number of completed steps.
-    :raises ValueError: If the checkpoint is invalid or incompatible.
+    :raises ValueError: If the checkpoint is invalid or incompatible, or only
+        one of the file and the call has a scheduler.
     """
     try:
-        state = _read(path, _expected(path, model, optimizer))
+        expected = _expected(path, model, optimizer)
+        if scheduler is not None:
+            _check_scheduler(scheduler, optimizer)
+            # The live scheduler may be unusable, waiting for its state.
+            schedule = _detached(scheduler, optimizer, optimizer._settings)
+            template = schedule.state_dict(step=0)
+            expected.update(("scheduler." + k, x) for k, x in template.items())
+        state = _read(path, expected)
     except (zipfile.BadZipFile, EOFError) as e:
         raise ValueError("invalid checkpoint archive") from e
-    _validate(state, model, optimizer)
+    _validate(state, model, optimizer, scheduler)
+    step = int(state["step"])
     model.load_state_dict(_part(state, "model."), named=True)
     optimizer.load_state_dict(_part(state, "optimizer."))
+    if scheduler is not None:
+        scheduler.load_state_dict(_part(state, "scheduler."), step=step)
     for (_, m), flag in zip(model.named_modules(), state["training"]):
         m.training = bool(flag)
     for p, flag in zip(model.parameters(), state["trainable"]):
         p.requires_grad_(bool(flag))
     optimizer.zero_grad()
     set_rng_state(state["rng"])
-    return int(state["step"])
+    return step

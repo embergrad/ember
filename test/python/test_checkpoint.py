@@ -1,7 +1,7 @@
 """Resume the next update, including new random inputs, on the same device.
 
-The restart tests run this file as a script to load a saved pair, a training
-checkpoint and its scheduler sidecar, in a fresh process.
+The restart tests run this file as a script to load a checkpoint in a fresh
+process, with the scheduler inside and as a pair with a scheduler sidecar.
 """
 
 import json
@@ -251,6 +251,10 @@ def one_cycle(opt):
     return lr_scheduler.OneCycleLR(opt, [0.1, 0.02], total_steps=8, pct_start=0.5)
 
 
+def lambdas(opt):
+    return lr_scheduler.LambdaLR(opt, [lambda e: 0.5**e, lambda e: 1 / (1 + e)])
+
+
 MOMENTUM = {"momentum": 0.9}
 # The second metric in a row without progress halves the plateau rates.
 METRICS = (1.0, 1.1, 1.2, 0.9, 1.3, 1.4, 1.5)
@@ -262,6 +266,7 @@ RESTARTS = {
     "plateau-SGD": Restart(SGD, MOMENTUM, plateau, 1, (2, 3)),
     "one_cycle-SGD": Restart(SGD, MOMENTUM, one_cycle, 1, (2, 3)),
     "one_cycle-Adam": Restart(Adam, {}, one_cycle, 1, (2, 3)),
+    "lambda-SGD": Restart(SGD, MOMENTUM, lambdas, 1, (2, 3)),
 }
 RATES = (0.1, 0.02)
 # The rates of updates 4 to 6. The tick after update 4 halves them.
@@ -398,8 +403,17 @@ class Run:
         return rates
 
     def save(self, stem, k):
-        ember.checkpoint.save(f"{stem}.npz", self.model, self.opt, step=k)
+        """One file with everything, and the pair that 0.5.7 needs."""
+        model, opt = self.model, self.opt
+        joint = f"{stem}-joint.npz"
+        ember.checkpoint.save(joint, model, opt, step=k, scheduler=self.schedule)
+        ember.checkpoint.save(f"{stem}.npz", model, opt, step=k)
         np.savez(f"{stem}-lr.npz", **self.schedule.state_dict(step=k))
+
+    def load_joint(self, path):
+        return ember.checkpoint.load(
+            path, self.model, self.opt, scheduler=self.schedule
+        )
 
     def load(self, stem):
         k = ember.checkpoint.load(f"{stem}.npz", self.model, self.opt)
@@ -416,13 +430,22 @@ def same_bits(actual, expected):
 
 
 def resume(case, device, stem):
-    """Continue a saved pair for two updates. Start from other weights, rates
-    and random numbers, so that nothing matches unless it was restored."""
+    """Continue from the joint file, then from the pair."""
+    found = {}
+    for form in ("joint", "pair"):
+        records = continued(case, device, stem, form)
+        found.update((f"{form}.{key}", x) for key, x in records.items())
+    np.savez(f"{stem}-resumed.npz", package=ember.__file__, **found)
+
+
+def continued(case, device, stem, form):
+    """The records of two more updates. Start from other weights, rates and
+    random numbers, so that nothing matches unless it was restored."""
     ember.seed(99)
     run = Run(case, device, rates=(0.7, 0.3))
     if device == "replay":
         stale = ember.capture(run._update)
-    k = run.load(stem)
+    k = run.load_joint(f"{stem}-joint.npz") if form == "joint" else run.load(stem)
     if device == "replay":
         with pytest.raises(Exception, match="recapture"):
             stale.replay()
@@ -430,7 +453,7 @@ def resume(case, device, stem):
     found = run.state(k)
     for t in (k + 1, k + 2):
         found.update(run.advance(t))
-    np.savez(f"{stem}-resumed.npz", package=ember.__file__, **found)
+    return found
 
 
 def resumed(case, device, stem):
@@ -474,6 +497,9 @@ def test_restart_in_a_fresh_process(tmp_path, case, device):
             for key, x in expected.items()
             if key.startswith((f"{k}.", f"{k + 1}.", f"{k + 2}."))
             and not key.startswith(f"{k}.update.")
+        }
+        want = {
+            f"{form}.{key}": x for form in ("joint", "pair") for key, x in want.items()
         }
         same_bits(resumed(case, device, tmp_path / f"run-{k}"), want)
 
@@ -527,6 +553,129 @@ def test_uninterrupted_run_matches_a_torch_restart(case, save):
             for new, saved in zip(fresh, objects):
                 new.load_state_dict(saved.state_dict())
             objects = fresh
+
+
+def halved(x):
+    return x * 0.5
+
+
+# An entry, its replacement as a function of the saved array (None removes
+# it) and the error.
+DAMAGE = [
+    ("step", lambda x: x - 1, "mismatch: step"),
+    ("optimizer.lr", lambda x: np.nextafter(x, 1), "mismatch: current"),
+    ("scheduler.step", lambda x: x - 1, "mismatch: step"),
+    ("scheduler.kind", lambda x: x + 90, "mismatch: kind"),
+    ("scheduler.current", lambda x: x[::-1], "mismatch: current"),
+    ("scheduler.last", lambda x: x * np.nan, "rates: last"),
+    ("scheduler.calls", lambda x: x + 1, "progress"),
+    ("scheduler.bases", lambda x: x.astype(np.float32), "invalid checkpoint array"),
+    ("scheduler.last_epoch", None, "missing"),
+    ("scheduler.extra", lambda _: np.array(1), "unexpected"),
+]
+OWN_DAMAGE = {
+    "step-SGD": [("scheduler.gamma", halved, "mismatch: gamma")],
+    "one_cycle-SGD": [
+        ("optimizer.momentum", halved, "mismatch: current_momentum"),
+        ("scheduler.current_momentum", halved, "mismatch: current_momentum"),
+        ("scheduler.last_momentum", np.negative, "momentum history"),
+        ("scheduler.bases", halved, "OneCycleLR bases"),
+    ],
+    "one_cycle-Adam": [
+        ("optimizer.betas", halved, "mismatch: current_momentum"),
+        ("scheduler.last_momentum", np.ones_like, "momentum history"),
+    ],
+    "warmup_cosine-Adam": [
+        ("scheduler.active", lambda x: x - 1, "SequentialLR progress"),
+        ("scheduler.child.0.last_epoch", lambda x: x + 1, "child progress"),
+        ("scheduler.child.1.last", halved, "child progress"),
+        ("scheduler.child.1.T_max", lambda x: x + 1, "mismatch: T_max"),
+        ("scheduler.child.1.T_max", None, "missing"),
+    ],
+    "plateau-SGD": [("scheduler.num_bad_epochs", lambda x: x + 5, "plateau progress")],
+    "lambda-SGD": [],
+}
+
+
+@DEVICES
+@pytest.mark.parametrize("case", OWN_DAMAGE)
+def test_refused_scheduler_state_changes_nothing(tmp_path, case, device):
+    source = Run.start(case, device)
+    for k in (1, 2, 3):
+        source.advance(k)
+    want = source.state(3)
+    source.save(tmp_path / "run", 3)
+    path = tmp_path / "run-joint.npz"
+    good = path.read_bytes()
+    with np.load(path, allow_pickle=False) as archive:
+        values = dict(archive)
+
+    # Another run in progress, whose weights, rates and modes differ.
+    ember.seed(5)
+    run = Run(case, device, rates=(0.7, 0.3)).ready()
+    run.advance(1)
+    before = run.state(1)
+
+    def refused(match):
+        with pytest.raises(ValueError, match=match):
+            run.load_joint(path)
+        same_bits(run.state(1), before)
+
+    for key, change, match in DAMAGE + OWN_DAMAGE[case]:
+        broken = values.copy()
+        x = broken.pop(key, None)
+        if change is not None:
+            broken[key] = change(x)
+        np.savez(path, **broken)
+        refused(match)
+    np.savez(
+        path, **{k: x for k, x in values.items() if not k.startswith("scheduler.")}
+    )
+    refused("contains no scheduler")
+    path.write_bytes(good[: len(good) // 2])
+    refused("invalid checkpoint archive")
+
+    # A refused load restores nothing, so a captured graph still replays and
+    # the schedule still ticks. The same objects then accept the good file.
+    run.advance(2)
+    path.write_bytes(good)
+    assert run.load_joint(path) == 3
+    same_bits(run.state(3), want)
+
+
+def test_scheduler_argument_must_match_the_optimizer_and_file(tmp_path):
+    run = Run.start("step-SGD", "cpu")
+    for k in (1, 2, 3):
+        run.advance(k)
+    run.save(tmp_path / "run", 3)
+    path = tmp_path / "run-joint.npz"
+    good, before = path.read_bytes(), run.state(3)
+    other = Run("step-SGD", "cpu")
+    ember.set_rng_state(before["3.rng"])
+    model, opt = run.model, run.opt
+    for bad, error, match in [
+        (other.schedule, ValueError, "another optimizer"),
+        (opt, TypeError, "learning-rate scheduler"),
+    ]:
+        with pytest.raises(error, match=match):
+            ember.checkpoint.save(path, model, opt, step=3, scheduler=bad)
+        assert path.read_bytes() == good
+        with pytest.raises(error, match=match):
+            ember.checkpoint.load(path, model, opt, scheduler=bad)
+        same_bits(run.state(3), before)
+    # Ignoring the saved scheduler could resume with the wrong rates.
+    with pytest.raises(ValueError, match="pass scheduler="):
+        ember.checkpoint.load(path, model, opt)
+    same_bits(run.state(3), before)
+
+    # Restoring the optimizer alone detaches the schedule until its state is
+    # loaded too, which the joint file does.
+    opt.load_state_dict(opt.state_dict())
+    with pytest.raises(RuntimeError, match="restore the paired"):
+        ember.checkpoint.save(path, model, opt, step=3, scheduler=run.schedule)
+    assert path.read_bytes() == good
+    assert run.load_joint(path) == 3
+    same_bits(run.state(3), before)
 
 
 def test_mismatched_or_damaged_sidecar_never_resumes(tmp_path):
@@ -627,6 +776,31 @@ def test_resume_a_056_pair(case, save, device):
     run, stem, after = load_056(case, save, device)
     with np.load(f"{stem}-lr.npz", allow_pickle=False) as state:
         run[2].load_state_dict(state, step=save)
+    for k, grad in zip((save + 1, save + 2), after["grads"]):
+        old.advance(case, *run, k, grad)
+        same_bits(old.state(*run, k), after_056(after, k))
+
+
+@SAVES_056
+def test_move_a_056_pair_into_one_file(tmp_path, case, save):
+    run, stem, after = load_056(case, save, "cpu")
+    with np.load(f"{stem}.npz", allow_pickle=False) as archive:
+        written = dict(archive)
+    ember.set_rng_state(written["rng"])
+    # Without a scheduler the file still has the layout of 0.5.6.
+    path = tmp_path / "run.npz"
+    ember.checkpoint.save(path, *run[:2], step=save)
+    with np.load(path, allow_pickle=False) as archive:
+        assert archive.files == list(written)
+        same_bits(dict(archive), written)
+
+    with np.load(f"{stem}-lr.npz", allow_pickle=False) as state:
+        run[2].load_state_dict(state, step=save)
+    ember.checkpoint.save(path, *run[:2], step=save, scheduler=run[2])
+    ember.seed(99)
+    run = old.build(case, rates=(0.7, 0.3))
+    assert ember.checkpoint.load(path, *run[:2], scheduler=run[2]) == save
+    assert ember.rand((5,)).numpy().tobytes() == after["rand"].tobytes()
     for k, grad in zip((save + 1, save + 2), after["grads"]):
         old.advance(case, *run, k, grad)
         same_bits(old.state(*run, k), after_056(after, k))

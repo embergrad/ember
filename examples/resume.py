@@ -3,7 +3,6 @@
 Checks every remaining loss, rate and state against a run that never stopped.
 """
 
-import os
 import subprocess
 import sys
 import tempfile
@@ -45,24 +44,22 @@ def build(device):
 
 # --8<-- [start:save]
 def save(run, model, opt, schedule, completed):
-    stem = f"update-{completed}"
-    ember.checkpoint.save(run / f"{stem}.npz", model, opt, step=completed)
-    np.savez(run / f"{stem}-lr.npz", **schedule.state_dict(step=completed))
-    # Both files exist now, so point to them.
-    (run / "latest.tmp").write_text(stem)
-    os.replace(run / "latest.tmp", run / "latest")
+    ember.checkpoint.save(
+        run / f"update-{completed}.npz",
+        model,
+        opt,
+        step=completed,
+        scheduler=schedule,
+    )
 
 
 # --8<-- [end:save]
 
 
 # --8<-- [start:load]
-def load(run, device):
-    stem = (run / "latest").read_text()
+def load(path, device):
     model, opt, schedule = build(device)  # all three, before loading
-    completed = ember.checkpoint.load(run / f"{stem}.npz", model, opt)
-    with np.load(run / f"{stem}-lr.npz", allow_pickle=False) as state:
-        schedule.load_state_dict(state, step=completed)
+    completed = ember.checkpoint.load(path, model, opt, scheduler=schedule)
     return model, opt, schedule, completed
 
 
@@ -116,12 +113,12 @@ def result(model, opt, schedule, history):
     return arrays
 
 
-def resume(run, device):
+def resume(path, device):
     """The new process. It draws other initial weights, which load replaces."""
     ember.seed(99)
-    model, opt, schedule, completed = load(run, device)
+    model, opt, schedule, completed = load(path, device)
     history = train(model, opt, schedule, device, completed, UPDATES)
-    np.savez(run / "resumed.npz", **result(model, opt, schedule, history))
+    np.savez(path.with_name("resumed.npz"), **result(model, opt, schedule, history))
 
 
 def check(device):
@@ -135,8 +132,8 @@ def check(device):
             history[:, :2], [[0.1, 0.02]] * 4 + [[0.05, 0.01]] * 4
         )
         for completed in (3, 4):
-            (run / "latest").write_text(f"update-{completed}")
-            subprocess.run([sys.executable, __file__, folder, device], check=True)
+            path = run / f"update-{completed}.npz"
+            subprocess.run([sys.executable, __file__, path, device], check=True)
             with np.load(run / "resumed.npz", allow_pickle=False) as resumed:
                 assert sorted(resumed) == sorted(expected)
                 for key, value in expected.items():

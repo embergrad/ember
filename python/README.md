@@ -97,8 +97,10 @@ Call `ember.checkpoint.save("run.npz", model, opt, step=completed)` between
 updates. Recreate the same model and optimizer in parameter order, then
 call `completed = ember.checkpoint.load("run.npz", model, opt)`. The numeric
 archive contains weights, persistent buffers, training and freeze flags,
-SGD or Adam state and Ember's host RNG. Keep external random generators
-and data order separately. Use a fresh tape and recapture any GPU graphs.
+optimizer state and Ember's host RNG. Pass `scheduler=schedule` to both calls
+to keep a learning-rate scheduler in the same file. Keep external random
+generators and data order separately. Use a fresh tape and recapture any GPU
+graphs.
 See the [checkpoint guide](https://embergrad.github.io/ember/guide/save-load/).
 
 ## Training on a GPU

@@ -146,11 +146,12 @@ def _compare[
         var t = tape.leaf(target.view())
         var y = f(tape, a, s, True, options)
         var z = f(tape, b, t, False, options)
-        tape.backward(add(tape, y, z), seed.view())
+        # Backward frees both losses, so copy them first.
         var values = [y, z]
         for i in range(2):
             var out = losses[i].view()
             out.copy_from(tape[values[i]])
+        tape.backward(add(tape, y, z), seed.view())
         var leaves = [a, s, b, t]
         for i in range(4):
             var out = grads[i].view()

@@ -407,6 +407,16 @@ documentation, and verify the installed packages. Run the full minor-release
 benchmark suite and investigate regressions. Publish the release and its
 versioned results after verification.
 
+- [x] Reject integers that don't fit an integer tensor in Python, and add
+  `ember.zeros`.
+- [x] Give mean squared error `mean`, `sum` and `none`, and add a
+  [class for every loss](guide/losses.md#set-the-options-once) in Mojo and Python.
+- [x] Run one Mojo `Module` on float32 and bfloat16 tapes, in eager execution
+  and CUDA graph replay.
+- [x] Scale the learning rates of all parameter groups with `scale_lr`. In Python,
+  refuse to read one rate from groups with different rates.
+- [x] Save and restore the scheduler [in the checkpoint](guide/save-load.md#resume-a-schedule).
+  See [Moving to 0.6.0](project/moving-to-0.6.0.md) for these changes.
 - [ ] Repeat the grouped MNIST and SD19 comparison on an idle GPU, with several
   alternating runs per setup.
 - [ ] Before the release, make `scripts/release.py` refuse a post-release whose base
@@ -414,9 +424,16 @@ versioned results after verification.
 - [ ] Make it also refuse a post-release that changes package code since its base
   version. The wheel comparison for 0.5.7.post1 was a separate check.
 
-**Suggestion:** decide in the API review whether Python `backward` accepts a
-gradient for a vector output, as Mojo does. Only the decision belongs here. The
-implementation has no version yet.
+The API review approved a starting gradient for outputs with several elements in
+Python. The implementation has no version yet. The approved behavior:
+
+- `rows.backward(seed=weights)` and `tape.backward(rows, seed=weights)` start from
+  `weights`. Calls on one-element outputs stay as they are.
+- Larger outputs require the seed: a float32 tensor on the same device with exactly
+  the shape of the output. It gets no gradient, and Ember never changes it.
+- On a bfloat16 tape, Ember converts the seed to bfloat16.
+- A captured step keeps the seed's buffer alive and reads its current contents on
+  each replay.
 
 ### 0.7: layers for convolutional networks
 

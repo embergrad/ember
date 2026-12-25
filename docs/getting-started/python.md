@@ -194,6 +194,23 @@ gradients. Call `layer.requires_grad_()` before the next step to unfreeze it.
 See [gradient controls](../autograd/design.md#gradient-controls) for the
 storage and mutation rules.
 
+**`p.grad` is a copy.** You can write to the array, but the optimizer doesn't see the
+change. To change a gradient before `opt.step()`, write to `p.grad_tensor()`, which shares
+the parameter's gradient buffer:
+
+```python
+p = ember.nn.Parameter(np.ones(3, dtype=np.float32))
+opt = ember.optim.SGD([p], lr=0.1)
+tape = ember.autograd.Tape()
+tape.backward(tape.param(p).sum())
+p.grad[:] = 0  # changes only a copy
+p.grad_tensor().copy_from(np.array([1, 0, 2], dtype=np.float32))
+opt.step()
+np.testing.assert_allclose(p.numpy(), [0.9, 1.0, 0.8])
+```
+
+The next backward pass can reuse the buffer, so call `grad_tensor()` again after each one.
+
 ## Training on a GPU
 
 Create the layers with `device="gpu"` and put the batches in `ember.Tensor`s on the GPU.
@@ -286,6 +303,48 @@ Only the GPU work is replayed, not the Python code:
   model, the optimizer and the tape are gone.
 
 See [training results](../performance/results.md) for measured throughput with batch transfers.
+
+### Finish the epoch with a shorter batch
+
+A captured step has a fixed batch size. Write the step as a function of its inputs, replay
+it for the full batches, and call the same function directly for a shorter last batch:
+
+```python
+def train_step(x, y):
+    opt.zero_grad()
+    loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
+    tape.backward(loss)
+    opt.step()
+    loss_out.copy_from(loss)
+    tape.reset()
+
+graph = ember.capture(lambda: train_step(x, y))
+for images, labels in batches:
+    if len(images) == x.shape[0]:
+        x.copy_from(images)
+        y.copy_from(labels)
+        graph.replay()
+    else:
+        train_step(ember.Tensor(images, device="gpu"), ember.Tensor(labels, device="gpu"))
+```
+
+Both paths update the same weights and optimizer state. The graph stays valid for the next
+epoch. The loss is the mean over the shorter batch, so each of its rows counts more.
+
+### Inference on the GPU
+
+Turn off recording with `ember.no_grad()`, and keep the data on the GPU with `tape.input`:
+
+```python
+model.eval()
+with ember.no_grad():
+    scores = model(tape.input(ember.Tensor(images, device="gpu"))).numpy()
+tape.reset()
+model.train()
+```
+
+Ember doesn't turn off recording for you: `model.eval()` only changes how layers behave.
+Any batch size works, because this code isn't captured.
 
 ## Parameter groups and gradient clipping
 

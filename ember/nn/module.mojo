@@ -93,7 +93,7 @@ def _param[
     """Add a layer's parameter to a tape that passed `_check_tape`."""
     comptime if dtype == d:
         return tape.param(rebind[ParamRef[d]](p), name=name)
-    elif dtype == DType.float32:
+    elif dtype == DType.float32 and d == DType.bfloat16:
         return tape.param_cast(rebind[ParamRef[DType.float32]](p), name=name)
     else:
         raise Error("unsupported tape type")

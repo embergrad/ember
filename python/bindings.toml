@@ -623,7 +623,7 @@ python = "set_rng_state"
 note = "Package Python module and optimizer state with RNG and step in a NumPy archive."
 
 [python_only."checkpoint.load"]
-note = "Validate and restore a Python training checkpoint from a NumPy archive."
+note = "Validate and restore a Python training checkpoint, or only its model weights, from a NumPy archive."
 
 ["ember.ops.CONV_TASK_MACS"]
 status = "skip"

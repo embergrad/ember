@@ -692,6 +692,65 @@ def test_scheduler_argument_must_match_the_optimizer_and_file(tmp_path):
     same_bits(run.state(3), before)
 
 
+@DEVICES
+def test_evaluation_restores_only_the_weights(tmp_path, device):
+    run = Run.start("warmup_cosine-Adam", device)
+    for k in (1, 2, 3):
+        run.advance(k)
+    run.save(tmp_path / "run", 3)
+    want = run.model.state_dict(named=True)
+    # The joint file holds the scheduler, the paired one doesn't.
+    for path in (tmp_path / "run-joint.npz", tmp_path / "run.npz"):
+        ember.seed(5)
+        model = Run("warmup_cosine-Adam", device, rates=(0.7, 0.3)).model.eval()
+        next(iter(model.parameters())).requires_grad_(False)
+        flags = [p.requires_grad for p in model.parameters()]
+        before, rng = model.state_dict(named=True), ember.get_rng_state()
+        assert any((before[k] != want[k]).any() for k in want)
+        assert ember.checkpoint.load(path, model) == 3
+        same_bits(model.state_dict(named=True), want)
+        assert not any(m.training for _, m in model.named_modules())
+        assert [p.requires_grad for p in model.parameters()] == flags
+        np.testing.assert_array_equal(ember.get_rng_state(), rng)
+
+
+def test_refused_evaluation_load_changes_nothing(tmp_path):
+    path = tmp_path / "run.npz"
+    source, opt = build()
+    ember.checkpoint.save(path, source, opt, step=3)
+    with np.load(path, allow_pickle=False) as archive:
+        values = dict(archive)
+    last = [k for k in values if k.startswith("model.")][-1]
+    model, other = build()
+    before = model.state_dict(named=True)
+
+    def refused(match, target=model, **options):
+        with pytest.raises(ValueError, match=match):
+            ember.checkpoint.load(path, target, **options)
+        same(model.state_dict(named=True), before)
+
+    schedule = lr_scheduler.StepLR(other, 2)
+    refused("needs the optimizer", scheduler=schedule)
+    refused("model mismatch", ember.nn.Sequential(ember.nn.Linear(3, 3)))
+    for key, change, match in [
+        (last, lambda x: x + np.nan, "nonfinite"),
+        (last, lambda x: x.astype(np.float64), "invalid checkpoint"),
+        (last, None, "missing"),
+        ("model.extra", lambda _: np.array(1), "unexpected"),
+        ("step", lambda x: -x, "invalid step"),
+        ("schema", lambda x: x[:-1], "model mismatch"),
+        ("schema", None, "model mismatch"),
+    ]:
+        broken = values.copy()
+        x = broken.pop(key, None)
+        if change is not None:
+            broken[key] = change(x)
+        np.savez(path, **broken)
+        refused(match)
+    path.write_bytes(b"not an archive")
+    refused("invalid checkpoint archive")
+
+
 def test_child_of_a_sequence_is_refused(tmp_path):
     # Without the sequence's own progress, its next tick would start again.
     run = Run.start("warmup_cosine-Adam", "cpu")

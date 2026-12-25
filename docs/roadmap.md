@@ -415,7 +415,8 @@ versioned results after verification.
   and CUDA graph replay.
 - [x] Scale the learning rates of all parameter groups with `scale_lr`. In Python,
   refuse to read one rate from groups with different rates.
-- [x] Save and restore the scheduler [in the checkpoint](guide/save-load.md#resume-a-schedule).
+- [x] Save and restore the scheduler [in the checkpoint](guide/save-load.md#resume-a-schedule),
+  and load only the weights [for evaluation](guide/save-load.md#evaluate-a-checkpoint).
   See [Moving to 0.6.0](project/moving-to-0.6.0.md) for these changes.
 - [ ] Repeat the grouped MNIST and SD19 comparison on an idle GPU, with several
   alternating runs per setup.

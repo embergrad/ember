@@ -151,6 +151,20 @@ restoring. See the [toolchain dependency](../mojo-limitations.md#random-state).
 Legacy positional model archives with duplicate entries for a tied
 parameter still load when all copies agree byte for byte.
 
+## Evaluate a checkpoint
+
+Pass only the model to load its weights. **You need neither the optimizer nor the
+scheduler**, even if the file contains them:
+
+```python
+model = build()
+completed = ember.checkpoint.load("run.npz", model)
+model.eval()
+```
+
+This restores the weights and persistent buffers. Training modes, frozen parameters and
+Ember's random state stay as they are. To continue training, pass the optimizer too.
+
 ## Resume a schedule
 
 Pass the [scheduler](training.md#learning-rate-schedulers) to
@@ -226,8 +240,9 @@ and schedule configuration, including the children of `SequentialLR`. It
 raises a `ValueError` for a mismatch or a damaged file. This happens **before
 anything changes**: the model, optimizer, scheduler and random state stay as
 they were. The checks cannot tell two runs with identical configurations
-apart. Loading also raises a `ValueError` if the file has a scheduler and you
-pass none, or the reverse. With `SequentialLR`, pass the sequence: both calls
+apart. If you pass the optimizer, loading also raises a `ValueError` if the
+file has a scheduler and you pass none, or the reverse. Otherwise training
+could continue with the wrong rates. With `SequentialLR`, pass the sequence: both calls
 refuse one of its children. Ember 0.5.7 and earlier cannot read a file that
 contains a scheduler. Files saved without one keep their layout.
 

@@ -25,6 +25,16 @@ from ..optim.lr_scheduler.base import _Schedule
 __all__ = ["save", "load"]
 
 
+def _model_schema(model):
+    return {
+        "modules": [
+            [path, type(m).__module__, type(m).__qualname__]
+            for path, m in model.named_modules()
+        ],
+        "parameters": [name for name, _ in model.named_parameters()],
+    }
+
+
 def _schema(model, optimizer):
     if not isinstance(model, Module) or not isinstance(optimizer, _Optimizer):
         raise TypeError("expected an Ember Module and an Ember optimizer")
@@ -41,11 +51,7 @@ def _schema(model, optimizer):
         # which is the same for SGD and Adam.
         "optimizer": _KIND_NAMES[optimizer._kind],
         "slots": order,
-        "modules": [
-            (path, type(m).__module__, type(m).__qualname__)
-            for path, m in model.named_modules()
-        ],
-        "parameters": list(names.values()),
+        **_model_schema(model),
     }
     return np.frombuffer(json.dumps(description).encode("utf-8"), dtype=np.uint8)
 
@@ -169,7 +175,10 @@ def _read(path, expected):
             any(k.startswith("scheduler.") for k in keys) for keys in (names, expected)
         )
         if saved and not wanted:
-            raise ValueError("checkpoint contains a scheduler: pass scheduler=")
+            raise ValueError(
+                "checkpoint contains a scheduler: pass scheduler= to continue "
+                "training, or omit the optimizer to load only the weights"
+            )
         if wanted and not saved:
             raise ValueError(
                 "checkpoint contains no scheduler: load without scheduler=, then "
@@ -177,27 +186,30 @@ def _read(path, expected):
             )
         if sorted(names) != sorted(k + ".npy" for k in expected):
             raise ValueError("checkpoint has missing, duplicate or unexpected entries")
-        for key, target in expected.items():
-            entry = archive.getinfo(key + ".npy")
-            if (
-                entry.compress_type != zipfile.ZIP_STORED
-                or entry.file_size > target.nbytes + 1024
-            ):
-                raise ValueError(f"invalid checkpoint size or compression for {key}")
-            with archive.open(entry) as stream:
-                if np.lib.format.read_magic(stream) != (1, 0):
-                    raise ValueError(f"unsupported array format for {key}")
-                shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
-                if (
-                    shape != target.shape
-                    or dtype != target.dtype
-                    or dtype.hasobject
-                    or stream.tell() + target.nbytes != entry.file_size
-                ):
-                    raise ValueError(f"invalid checkpoint array for {key}")
-            with archive.open(entry) as stream:
-                expected[key] = np.load(stream, allow_pickle=False)
-    return expected
+        return {k: _array(archive, k, target) for k, target in expected.items()}
+
+
+def _array(archive, key, target):
+    """The array of an entry, which must have the layout of `target`."""
+    entry = archive.getinfo(key + ".npy")
+    if (
+        entry.compress_type != zipfile.ZIP_STORED
+        or entry.file_size > target.nbytes + 1024
+    ):
+        raise ValueError(f"invalid checkpoint size or compression for {key}")
+    with archive.open(entry) as stream:
+        if np.lib.format.read_magic(stream) != (1, 0):
+            raise ValueError(f"unsupported array format for {key}")
+        shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
+        if (
+            shape != target.shape
+            or dtype != target.dtype
+            or dtype.hasobject
+            or stream.tell() + target.nbytes != entry.file_size
+        ):
+            raise ValueError(f"invalid checkpoint array for {key}")
+    with archive.open(entry) as stream:
+        return np.load(stream, allow_pickle=False)
 
 
 def _small(archive, key, nbytes):
@@ -247,31 +259,79 @@ def _expected(path, model, optimizer):
     return expected
 
 
-def load(path, model, optimizer, *, scheduler=None) -> int:
+def _load_model(path, model):
+    """Restore only the weights and buffers, whatever else the file holds."""
+    if not isinstance(model, Module):
+        raise TypeError("expected an Ember Module")
+    ours = _model_schema(model)
+    # The saved schema also lists the optimizer's parameters, which are some
+    # of the model's, and a few short fields that fit in the slack of _small.
+    bound = 2 * len(json.dumps(ours))
+    expected = {"step": np.array(0, dtype=np.int64)}
+    expected.update(("model." + k, x) for k, x in model.state_dict(named=True).items())
+    with zipfile.ZipFile(path) as archive:
+        schema = _small(archive, "schema", bound)
+        try:
+            saved = json.loads(schema.tobytes())
+            matches = saved["format"] == "ember.training.v1" and all(
+                saved[k] == ours[k] for k in ours
+            )
+        except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
+            matches = False
+        if not matches:
+            raise ValueError("checkpoint schema or model mismatch")
+        names = [
+            n for n in archive.namelist() if n == "step.npy" or n.startswith("model.")
+        ]
+        if sorted(names) != sorted(k + ".npy" for k in expected):
+            raise ValueError("checkpoint has missing, duplicate or unexpected entries")
+        state = {k: _array(archive, k, target) for k, target in expected.items()}
+    step = int(state.pop("step"))
+    if step < 0:
+        raise ValueError("invalid step")
+    if any(not np.isfinite(x).all() for x in state.values()):
+        raise ValueError("nonfinite model state")
+    model.load_state_dict(_part(state, "model."), named=True)
+    return step
+
+
+def load(path, model, optimizer=None, *, scheduler=None) -> int:
     """Restore a checkpoint into matching objects and return the completed step.
 
-    Create the optimizer after moving the model to its target device. The
-    optimizer must reference the same named parameters in the original order.
-    Checkpoints from Ember 0.5.2 load too.
-    Recreate tapes and recapture graphs before continuing.
+    To evaluate, pass only the model. This restores its weights and persistent
+    buffers from any checkpoint of that model, with or without a scheduler,
+    and leaves training modes, frozen parameters and the random state alone.
 
-    If the file contains a scheduler, build one with the same configuration on
-    this optimizer and pass it. Continue without an extra scheduler call. An
-    invalid file changes none of the objects or the random state. Ember
-    cannot detect a changed ``LambdaLR`` function.
+    To continue training, pass the optimizer too. Create it after moving the
+    model to its target device. It must reference the same named parameters
+    in the original order. Checkpoints from Ember 0.5.2 load too. Recreate
+    tapes and recapture graphs before continuing.
+
+    If the file also contains a scheduler, build one with the same
+    configuration on this optimizer and pass it. Continue without an extra
+    scheduler call. Ember cannot detect a changed ``LambdaLR`` function.
+
+    An invalid file changes none of the objects or the random state.
 
     :param path: NPZ file written by ``save``.
-    :param model: Model to receive the weights and training flags.
-    :param optimizer: Optimizer to receive the saved settings and buffers.
+    :param model: Model to receive the weights, and with an optimizer also the
+        training flags.
+    :param optimizer: Optimizer to receive the saved settings and buffers, or
+        ``None`` to restore only the weights.
     :param scheduler: Scheduler of this optimizer to receive the saved
         progress. Omit it for a file without one. Load a separately saved
         state afterwards with the scheduler's ``load_state_dict``.
     :return: Number of completed steps.
     :raises ValueError: If the checkpoint is invalid or incompatible, only one
-        of the file and the call has a scheduler, or the scheduler is a child
+        of the file and the call with an optimizer has a scheduler, a
+        scheduler is passed without an optimizer, or the scheduler is a child
         of a ``SequentialLR``.
     """
+    if optimizer is None and scheduler is not None:
+        raise ValueError("scheduler= needs the optimizer")
     try:
+        if optimizer is None:
+            return _load_model(path, model)
         expected = _expected(path, model, optimizer)
         if scheduler is not None:
             _check_scheduler(scheduler, optimizer)

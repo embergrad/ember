@@ -100,6 +100,8 @@ else:
 - `F.mse_loss` takes `reduction="mean"`, `"sum"` or `"none"`.
 - `ember.checkpoint.save` and `load` accept `scheduler=` and keep the learning-rate
   scheduler in the same file.
+- `ember.checkpoint.load(path, model)` loads only the weights, for
+  [evaluation](../guide/save-load.md#evaluate-a-checkpoint). It needs no optimizer or scheduler.
 - In Python, calling a `Module` passes all positional and keyword arguments to `forward`. You can
   delete `__call__` overrides that only added arguments.
 - `ember.zeros(shape, device=..., dtype=...)` creates zeros like `ember.ones`.

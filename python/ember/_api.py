@@ -60,6 +60,16 @@ def _f32(x) -> np.ndarray:
     return np.asarray(x, dtype=np.float32, order="C")
 
 
+def _check_integers(values, dtype) -> None:
+    limits = np.iinfo(dtype)
+    for value in values:
+        if not limits.min <= value <= limits.max:
+            raise OverflowError(
+                f"integer {value} does not fit in {dtype}"
+                + ("; use an int64 tensor" if dtype == "int32" else "")
+            )
+
+
 def _host_array(data, dtype=None) -> np.ndarray:
     """A C-ordered host array of `dtype`, inferred from the data if omitted.
     Integers outside an integer `dtype` raise instead of wrapping."""
@@ -75,13 +85,7 @@ def _host_array(data, dtype=None) -> np.ndarray:
             dtype = "bool" if kind == "b" else "float32"
     if dtype in ("int32", "int64"):
         if kind in "iu" and a.size and not np.can_cast(a.dtype, dtype):
-            limits = np.iinfo(dtype)
-            for value in (int(a.min()), int(a.max())):
-                if not limits.min <= value <= limits.max:
-                    raise OverflowError(
-                        f"integer {value} does not fit in {dtype}"
-                        + ("; use an int64 tensor" if dtype == "int32" else "")
-                    )
+            _check_integers((int(a.min()), int(a.max())), dtype)
         elif kind == "f":
             # A list such as [2**63, -1] became float64 above. Convert the
             # original integers, so NumPy reports the overflow.
@@ -3554,9 +3558,16 @@ def arange(start, stop=None, step=1, *, device="cpu", dtype="int64"):
     :param device: Destination device.
     :param dtype: Output element type.
     :rtype: Tensor
+    :raises OverflowError: If an integer in the range does not fit an integer
+        element type.
     """
     if stop is None:
         start, stop = 0, start
+    dtype = _dtype(dtype)
+    if step and dtype in ("int32", "int64"):
+        values = range(start, stop, step)
+        if values:  # the exclusive stop may lie outside the limits
+            _check_integers((values[0], values[-1]), dtype)
     return _factory("arange", (start, stop, step), device).cast(dtype)
 
 

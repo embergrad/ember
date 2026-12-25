@@ -112,6 +112,29 @@ def test_full_rejects_integers_that_do_not_fit(device):
         np.testing.assert_array_equal(x.numpy(), [[2**32 + 1]] * 2)
 
 
+def test_arange_checks_the_values_it_contains(device):
+    for args, expected in (
+        ((HIGH - 1, HIGH + 1), [HIGH - 1, HIGH]),  # the stop is exclusive
+        ((LOW + 1, LOW - 1, -1), [LOW + 1, LOW]),
+        ((HIGH - 1, HIGH + 5, 4), [HIGH - 1]),
+        ((2**32, 2**32), []),
+        ((0, 2**32, -1), []),
+    ):
+        x = ember.arange(*args, device=device, dtype="int32")
+        assert x.dtype == "int32"
+        np.testing.assert_array_equal(x.numpy(), expected)
+    for args in (
+        (2**32 + 1, 2**32 + 2),  # wrapping would give the valid class 1
+        (HIGH, HIGH + 2),
+        (LOW, LOW - 2, -1),
+        (HIGH + 1, HIGH - 1, -1),
+    ):
+        with pytest.raises(OverflowError, match="int32"):
+            ember.arange(*args, device=device, dtype="int32")
+        x = ember.arange(*args, device=device)
+        np.testing.assert_array_equal(x.numpy(), np.arange(*args, dtype=np.int64))
+
+
 def test_math(device):
     torch = pytest.importorskip("torch")
     a = np.linspace(0.1, 2, 18, dtype=np.float32).reshape(2, 9)

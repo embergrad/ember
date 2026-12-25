@@ -230,6 +230,8 @@ class Restart(NamedTuple):
     saves: tuple
     edit: float | None = None
     """A rate set by hand on the second group after update 3."""
+    scale: float | None = None
+    """A factor for the current rates of both groups after update 3."""
 
 
 def step_lr(opt):
@@ -262,6 +264,9 @@ RESTARTS = {
     "step-SGD": Restart(SGD, MOMENTUM, step_lr, 2, (3, 4)),
     "step-Adam": Restart(Adam, {}, step_lr, 2, (3, 4)),
     "edit-SGD": Restart(SGD, MOMENTUM, step_lr, 2, (3, 4), edit=0.0123456789),
+    "scale-SGD": Restart(SGD, MOMENTUM, step_lr, 2, (3, 4), scale=0.3),
+    "scale-Adam": Restart(Adam, {}, step_lr, 2, (3, 4), scale=0.3),
+    "scale_lambda-SGD": Restart(SGD, MOMENTUM, lambdas, 2, (3, 4), scale=0.3),
     "warmup_cosine-Adam": Restart(Adam, {}, warmup_cosine, 1, (1, 2)),
     "plateau-SGD": Restart(SGD, MOMENTUM, plateau, 1, (2, 3)),
     "one_cycle-SGD": Restart(SGD, MOMENTUM, one_cycle, 1, (2, 3)),
@@ -269,11 +274,18 @@ RESTARTS = {
     "lambda-SGD": Restart(SGD, MOMENTUM, lambdas, 1, (2, 3)),
 }
 RATES = (0.1, 0.02)
-# The rates of updates 4 to 6. The tick after update 4 halves them.
+# The rates of updates 4 to 6. The tick after update 4 halves them, except that
+# LambdaLR starts again from the base rates, which scaling must not change.
 USED = {
     "step-SGD": [(0.1, 0.02), (0.05, 0.01), (0.05, 0.01)],
     "step-Adam": [(0.1, 0.02), (0.05, 0.01), (0.05, 0.01)],
     "edit-SGD": [(0.1, 0.0123456789), *[(0.05, 0.0123456789 * 0.5)] * 2],
+    "scale-SGD": [(0.1 * 0.3, 0.02 * 0.3), *[(0.1 * 0.3 * 0.5, 0.02 * 0.3 * 0.5)] * 2],
+    "scale-Adam": [(0.1 * 0.3, 0.02 * 0.3), *[(0.1 * 0.3 * 0.5, 0.02 * 0.3 * 0.5)] * 2],
+    "scale_lambda-SGD": [
+        (0.1 * 0.5 * 0.3, 0.02 * 0.5 * 0.3),
+        *[(0.1 * 0.25, 0.02 * (1 / 3))] * 2,
+    ],
 }
 DEVICES = pytest.mark.parametrize(
     "device",
@@ -377,6 +389,8 @@ class Run:
             self.schedule.step(*([METRICS[k - 1]] if history else []))
         if k == 3 and self.case.edit is not None:
             self.opt.param_groups[1]["lr"] = self.case.edit
+        if k == 3 and self.case.scale is not None:
+            self.opt.scale_lr(self.case.scale)
         update = {
             "x": x,
             "y": y,

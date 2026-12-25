@@ -338,7 +338,8 @@ def test_scale_lr_keeps_ratios_and_bases(kind, device):
         with pytest.raises(ValueError, match="factor"):
             opt.scale_lr(factor)
     assert _rates(opt) == before
-    # Only the second group overflows, first in float32 and then in float64.
+    # 1e20 overflows only the second group, in float32. 1e300 overflows both,
+    # the second one also in float64.
     opt.param_groups[1]["lr"] = 1e30
     for factor in (1e20, 1e300):
         with pytest.raises(ValueError):

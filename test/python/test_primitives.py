@@ -152,7 +152,7 @@ def test_arange_checks_the_values_it_contains(device):
     for args, expected in (
         ((HIGH - 1, HIGH + 1), [HIGH - 1, HIGH]),  # the stop is exclusive
         ((LOW + 1, LOW - 1, -1), [LOW + 1, LOW]),
-        ((HIGH - 1, HIGH + 5, 4), [HIGH - 1]),
+        ((HIGH - 1, HIGH + 3, 4), [HIGH - 1]),
         ((2**32, 2**32), []),
         ((0, 2**32, -1), []),
     ):

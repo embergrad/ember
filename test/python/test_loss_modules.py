@@ -45,8 +45,9 @@ def gradients(loss_of, *operands, device):
     loss = loss_of(*(tape.param(p) for p in params))
     uneven = np.arange(1, 1 + np.prod(loss.shape), dtype=np.float32)
     uneven = ember.Tensor(uneven.reshape(loss.shape), device)
+    value = loss.numpy()  # backward frees an unreduced loss
     (loss * tape.input(uneven)).sum().backward()
-    return [loss.numpy(), *(p.grad for p in params)]
+    return [value, *(p.grad for p in params)]
 
 
 @pytest.mark.parametrize("reduction", ["none", "sum", "mean"])

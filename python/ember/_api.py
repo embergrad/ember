@@ -36,7 +36,7 @@ from __future__ import annotations
 import ctypes
 import math
 import operator
-from numbers import Real
+from numbers import Integral, Real
 import threading
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -58,6 +58,48 @@ def _f32(x) -> np.ndarray:
         )
     # ascontiguousarray promotes scalars to vectors, changing broadcast gradients.
     return np.asarray(x, dtype=np.float32, order="C")
+
+
+def _integer(value, dtype) -> int:
+    """A host number truncated to an integer that fits `dtype`."""
+    if isinstance(value, (float, np.floating)) and not math.isfinite(value):
+        raise OverflowError(f"{value} does not fit in {dtype}")
+    value = int(value)
+    bits = 31 if dtype == "int32" else 63
+    if not -(1 << bits) <= value < 1 << bits:
+        raise OverflowError(
+            f"integer {value} does not fit in {dtype}"
+            + ("; use an int64 tensor" if dtype == "int32" else "")
+        )
+    return value
+
+
+def _host_array(data, dtype=None) -> np.ndarray:
+    """A C-ordered host array of `dtype`, inferred from the data if omitted.
+    Numbers outside an integer `dtype` raise. NumPy 1.26 would wrap some."""
+    a = np.asarray(data)
+    kind = a.dtype.kind
+    if dtype is None:
+        # NumPy stores Python integers beyond 64 bits as objects.
+        if kind in "iu" or (
+            kind == "O" and a.size and all(isinstance(v, Integral) for v in a.flat)
+        ):
+            dtype = "int32"
+        else:
+            dtype = "bool" if kind == "b" else "float32"
+    if dtype in ("int32", "int64"):
+        if kind == "f" and isinstance(data, (list, tuple)):
+            # A list that mixes integers and floats became float64 above,
+            # which rounds wide integers. Go back to the original numbers.
+            a = np.asarray(data, dtype=object)
+            kind = "O"
+        if kind not in "biuf":  # objects, and strings such as CSV labels
+            values = [_integer(v, dtype) for v in a.astype(object).flat]
+            return np.array(values, dtype=dtype).reshape(a.shape)
+        if kind in "iuf" and a.size and not np.can_cast(a.dtype, dtype):
+            _integer(a.min(), dtype)
+            _integer(a.max(), dtype)
+    return np.asarray(a, dtype=dtype, order="C")
 
 
 def _device(device) -> str:
@@ -591,12 +633,14 @@ class Tensor(_Layout):
     captured step reads, or the loss it writes.
 
     `Tensor(array, device="gpu")` copies an array there; integer arrays
-    default to int32. Use dtype="int64" for wide labels. On a tape, `tape.input(tensor)` uses it
-    without a copy.
+    default to int32. Use dtype="int64" for wide labels: an integer that does
+    not fit raises an error. On a tape, `tape.input(tensor)` uses it without a
+    copy.
 
     :param data: Array-like data to copy.
     :param device: Destination CPU or GPU.
     :param dtype: Optional element type, inferred from the data if omitted.
+    :raises OverflowError: If a number does not fit an integer element type.
     """
 
     __slots__ = ("_t", "_shape", "_dtype")
@@ -608,13 +652,8 @@ class Tensor(_Layout):
         if isinstance(data, _ext.Tensor):
             self._t = data
             return
-        a = np.asarray(data)
-        if dtype is None:
-            dtype = {"b": "bool", "i": "int32", "u": "int32"}.get(
-                a.dtype.kind, "float32"
-            )
-        dtype = _dtype(dtype)
-        self._t = _ext.tensor(np.asarray(a, dtype=dtype, order="C"), _device(device))
+        a = _host_array(data, None if dtype is None else _dtype(dtype))
+        self._t = _ext.tensor(a, _device(device))
 
     @staticmethod
     def zeros(shape, dtype: str = "float32", device: str = "cpu") -> Tensor:
@@ -756,6 +795,8 @@ class Tensor(_Layout):
         with the step: the way to keep the loss of each replay.
 
         :param src: Array, tensor or tape value with the same shape.
+        :raises OverflowError: If a host number does not fit an integer element
+            type. The tensor keeps its contents.
         """
         if isinstance(src, Value):
             src._tape._check(src)
@@ -767,7 +808,7 @@ class Tensor(_Layout):
         elif isinstance(src, Tensor):
             self._t.copy_from(src._t, True)
         else:
-            a = np.asarray(src, dtype=self.dtype, order="C")
+            a = _host_array(src, self.dtype)
             if a.shape != self.shape:
                 raise ValueError(f"shape {a.shape} does not match {self.shape}")
             self._t.copy_from(a, False)
@@ -1478,7 +1519,7 @@ def cross_entropy(
     the GPU.
 
     Integer tensors default to int32: use ``dtype="int64"`` when you create a
-    `Tensor` for wider labels, because the loss cannot restore lost bits.
+    `Tensor` for wider labels.
 
     :param logits: Scores of shape (n, classes).
     :param labels: Vector of n integer class indices.
@@ -1637,24 +1678,30 @@ def kl_div(input, target, *, reduction: str = "mean", log_target: bool = False):
     return _elementwise_loss("kl_div", input, target, reduction, bool(log_target))
 
 
-def mse_loss(prediction, target):
-    """The mean squared error.
+def mse_loss(prediction, target, *, reduction: str = "mean"):
+    """The squared difference of each element, as
+    `torch.nn.functional.mse_loss`.
 
-    :param prediction: Predicted array or tape value.
-    :param target: Matching array, or a tensor or value for a taped prediction.
-    :return: Scalar tape value for a taped prediction, or a float for arrays.
+    The operands follow `binary_cross_entropy_with_logits`: if one is a tape
+    value, the other can be a value, `Parameter`, float32 `Tensor` or array of
+    the same shape, and both can get gradients.
+
+    :param prediction: Predictions of any shape.
+    :param target: Values of the same shape.
+    :param reduction: ``"mean"`` over all elements, ``"sum"`` or ``"none"``.
+    :return: Tape value if an operand is one. For arrays, a float, or a float32
+        array with ``reduction="none"``.
     """
-    if isinstance(prediction, Value):
-        if not isinstance(target, Value):
-            if not isinstance(target, Tensor) and prediction.device != "cpu":
-                target = Tensor(np.asarray(target, np.float32), prediction.device)
-            target = prediction._tape.input(target)
-        return prediction._op2("mse", target)
+    if isinstance(prediction, Value) or isinstance(target, Value):
+        return _elementwise_loss("mse_loss", prediction, target, reduction)
+    _loss_reduction("mse_loss", reduction)
     p, t = _f32(prediction), _f32(target)
     if p.shape != t.shape or not p.size:
         raise ValueError("mse_loss requires matching, non-empty shapes")
     d = p - t
-    return float(np.mean(d * d))
+    if reduction == "none":
+        return np.asarray(d * d)
+    return float(np.sum(d * d) if reduction == "sum" else np.mean(d * d))
 
 
 def seed(value: int) -> None:
@@ -1779,27 +1826,30 @@ class Parameter:
 
 
 class Module:
-    """Base class of layers. A subclass sets `forward(x)`; calling the
-    module on a Value records it on that value's tape, calling it on an
-    array runs it directly."""
+    """Base class of layers. A subclass sets `forward`, with any arguments;
+    calling the module on a Value records it on that value's tape, calling it
+    on an array runs it directly."""
 
     training = True
 
-    def forward(self, x):
-        """The output for `x`. A `Value` is recorded on its tape and gives
-        a `Value`; an array runs directly and gives an array. A subclass
-        writes this method; call the module itself, `model(x)`, to use it.
+    def forward(self, *args, **kwargs):
+        """The output for the inputs. A `Value` is recorded on its tape and
+        gives a `Value`; an array runs directly and gives an array. A subclass
+        writes this method with the arguments it needs; call the module
+        itself, such as `model(x)` or `model(x, mask=m)`, to use it.
 
-        :param x: Input array or tape value.
+        :param args: Input arrays or tape values.
+        :param kwargs: Inputs and options passed by name.
         """
         raise NotImplementedError
 
-    def __call__(self, x):
-        """`model(x)`: the same as `forward(x)`.
+    def __call__(self, *args, **kwargs):
+        """`model(x)`: the same as `forward(x)`, with any arguments.
 
-        :param x: Input passed to ``forward``.
+        :param args: Positional arguments passed to ``forward``.
+        :param kwargs: Keyword arguments passed to ``forward``.
         """
-        return self.forward(x)
+        return self.forward(*args, **kwargs)
 
     def requires_grad_(self, enabled: bool = True) -> Module:
         """Set gradient tracking on every parameter between steps.
@@ -2100,7 +2150,39 @@ class Linear(Module):
         return f"Linear({self.in_features}, {self.out_features}, bias={self.bias is not None}{dev})"
 
 
-class NLLLoss(Module):
+def _loss_reduction(name, reduction, allowed=("none", "sum", "mean")) -> str:
+    if reduction not in allowed:
+        raise ValueError(f"{name}: invalid loss reduction: {reduction}")
+    return reduction
+
+
+class _ClassLoss(Module):
+    """The options that `NLLLoss` and `CrossEntropyLoss` share."""
+
+    def __init__(self, weight, ignore_index, reduction) -> None:
+        name = type(self).__name__
+        self.reduction = _loss_reduction(name, reduction)
+        _, self.ignore_index = _class_options(name, True, None, ignore_index)
+        if weight is None:
+            self.weight = None
+            return
+        if not isinstance(weight, Tensor) or weight.dtype != "float32":
+            raise TypeError(f"{name} needs weight as a float32 Tensor")
+        if len(weight.shape) != 1 or not weight.shape[0]:
+            raise ValueError(f"{name}: expected nonempty class weights [classes]")
+        # A second wrapper, so moving the module leaves the caller's tensor.
+        self.register_buffer("weight", Tensor(weight._t))
+
+    def _options(self, input) -> dict:
+        weight = self.weight
+        if weight is not None and not isinstance(input, Value):
+            weight = weight.numpy()
+        return dict(
+            weight=weight, ignore_index=self.ignore_index, reduction=self.reduction
+        )
+
+
+class NLLLoss(_ClassLoss):
     """`nn.functional.nll_loss` with fixed options, as `torch.nn.NLLLoss`.
 
     The weights are the buffer `weight`. It shares the memory of the tensor
@@ -2119,27 +2201,7 @@ class NLLLoss(Module):
         ignore_index: int | None = None,
         reduction: str = "mean",
     ) -> None:
-        if reduction not in ("none", "sum", "mean"):
-            raise ValueError(f"NLLLoss: invalid loss reduction: {reduction}")
-        self.weight = None
-        if weight is not None:
-            if not isinstance(weight, Tensor) or weight.dtype != "float32":
-                raise TypeError("NLLLoss needs weight as a float32 Tensor")
-            if len(weight.shape) != 1 or not weight.shape[0]:
-                raise ValueError("NLLLoss: expected nonempty class weights [classes]")
-            del self.weight
-            # A second wrapper, so moving the module leaves the caller's tensor.
-            self.register_buffer("weight", Tensor(weight._t))
-        self.ignore_index = ignore_index
-        self.reduction = reduction
-
-    def __call__(self, input, target):
-        """The loss of log-probabilities and integer labels.
-
-        :param input: Log-probabilities of shape (n, classes).
-        :param target: Vector of n integer class indices.
-        """
-        return self.forward(input, target)
+        super().__init__(weight, ignore_index, reduction)
 
     def forward(self, input, target):
         """The loss of log-probabilities and integer labels.
@@ -2147,15 +2209,156 @@ class NLLLoss(Module):
         :param input: Log-probabilities of shape (n, classes).
         :param target: Vector of n integer class indices.
         """
-        weight = self.weight
-        if weight is not None and not isinstance(input, Value):
-            weight = weight.numpy()
-        return nll_loss(
+        return nll_loss(input, target, **self._options(input))
+
+
+class CrossEntropyLoss(_ClassLoss):
+    """`nn.functional.cross_entropy` with fixed options, as
+    `torch.nn.CrossEntropyLoss` with class indices.
+
+    The weights are the buffer `weight`. It shares the memory of the tensor
+    you pass until `to` moves the module.
+
+    :param weight: Optional float32 `Tensor` with the weight of each class.
+    :param ignore_index: Label whose rows add no loss, gradient or weight.
+        Unlike PyTorch, no label is ignored by default.
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    :param label_smoothing: Share of each target spread evenly over all
+        classes, from 0 to 1.
+    """
+
+    def __init__(
+        self,
+        *,
+        weight: Tensor | None = None,
+        ignore_index: int | None = None,
+        reduction: str = "mean",
+        label_smoothing: float = 0.0,
+    ) -> None:
+        super().__init__(weight, ignore_index, reduction)
+        self.label_smoothing = _finite_option(
+            "CrossEntropyLoss", "label_smoothing", label_smoothing
+        )
+        if not 0 <= self.label_smoothing <= 1:
+            raise ValueError("CrossEntropyLoss: label_smoothing must be in [0, 1]")
+
+    def forward(self, input, target):
+        """The loss of raw scores and integer labels.
+
+        :param input: Scores of shape (n, classes).
+        :param target: Vector of n integer class indices.
+        """
+        return cross_entropy(
             input,
             target,
-            weight=weight,
-            ignore_index=self.ignore_index,
-            reduction=self.reduction,
+            label_smoothing=self.label_smoothing,
+            **self._options(input),
+        )
+
+
+class BCEWithLogitsLoss(Module):
+    """`nn.functional.binary_cross_entropy_with_logits` with a fixed
+    reduction, as `torch.nn.BCEWithLogitsLoss` without its weights.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(self, *, reduction: str = "mean") -> None:
+        self.reduction = _loss_reduction("BCEWithLogitsLoss", reduction)
+
+    def forward(self, input, target):
+        """The loss of raw scores and target probabilities.
+
+        :param input: Raw scores of any shape.
+        :param target: Probabilities from 0 to 1, of the same shape.
+        """
+        return binary_cross_entropy_with_logits(input, target, reduction=self.reduction)
+
+
+class MSELoss(Module):
+    """`nn.functional.mse_loss` with a fixed reduction, as `torch.nn.MSELoss`.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(self, *, reduction: str = "mean") -> None:
+        self.reduction = _loss_reduction("MSELoss", reduction)
+
+    def forward(self, input, target):
+        """The squared error of the predictions.
+
+        :param input: Predictions of any shape.
+        :param target: Values of the same shape.
+        """
+        return mse_loss(input, target, reduction=self.reduction)
+
+
+class L1Loss(Module):
+    """`nn.functional.l1_loss` with a fixed reduction, as `torch.nn.L1Loss`.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(self, *, reduction: str = "mean") -> None:
+        self.reduction = _loss_reduction("L1Loss", reduction)
+
+    def forward(self, input, target):
+        """The absolute error of the predictions.
+
+        :param input: Predictions of any shape.
+        :param target: Values of the same shape.
+        """
+        return l1_loss(input, target, reduction=self.reduction)
+
+
+class HuberLoss(Module):
+    """`nn.functional.huber_loss` with fixed options, as `torch.nn.HuberLoss`.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    :param delta: Error at which the loss turns linear, finite and positive in
+        float32.
+    """
+
+    def __init__(self, *, reduction: str = "mean", delta: float = 1.0) -> None:
+        self.reduction = _loss_reduction("HuberLoss", reduction)
+        self.delta = _finite_option("HuberLoss", "delta", delta)
+        if not np.float32(self.delta) > 0:
+            raise ValueError("HuberLoss: delta must be positive in float32")
+
+    def forward(self, input, target):
+        """The Huber loss of the predictions.
+
+        :param input: Predictions of any shape.
+        :param target: Values of the same shape.
+        """
+        return huber_loss(input, target, reduction=self.reduction, delta=self.delta)
+
+
+class KLDivLoss(Module):
+    """`nn.functional.kl_div` with fixed options, as `torch.nn.KLDivLoss`.
+
+    :param reduction: ``"mean"`` over all elements, ``"batchmean"`` to divide
+        the sum by the first dimension, ``"sum"`` or ``"none"``.
+    :param log_target: Whether the target holds log-probabilities.
+    """
+
+    def __init__(self, *, reduction: str = "mean", log_target: bool = False) -> None:
+        self.reduction = _loss_reduction(
+            "KLDivLoss", reduction, ("none", "sum", "mean", "batchmean")
+        )
+        if not isinstance(log_target, (bool, np.bool_)):
+            raise TypeError("KLDivLoss: log_target must be a bool")
+        self.log_target = bool(log_target)
+
+    def forward(self, input, target):
+        """The divergence of the input from the target.
+
+        :param input: Log-probabilities of any shape.
+        :param target: Probabilities of the same shape, or log-probabilities
+            with `log_target`.
+        """
+        return kl_div(
+            input, target, reduction=self.reduction, log_target=self.log_target
         )
 
 
@@ -3020,16 +3223,48 @@ class _Optimizer:
 
     @property
     def lr(self) -> float:
-        """Read the first group's learning rate. Assign a finite nonnegative
+        """The learning rate that all groups share. Assign a finite nonnegative
         value to update all groups, including the next replay of existing graphs.
+
+        :raises RuntimeError: On a read while the groups have different rates.
+            Read each rate through ``param_groups``.
         """
-        return self._settings[0]["lr"]
+        rates = [group["lr"] for group in self._settings]
+        if any(rate != rates[0] for rate in rates):
+            raise RuntimeError(
+                f"the parameter groups have different learning rates {rates};"
+                ' read opt.param_groups[i]["lr"], or use opt.scale_lr(factor)'
+            )
+        return rates[0]
 
     @lr.setter
     def lr(self, value: float) -> None:
         rate = _rate(value)
         staged = [self._check({**group, "lr": rate}) for group in self._settings]
         self._transition(staged, self._opt.set_lr, rate)
+
+    def scale_lr(self, factor: float) -> None:
+        """Multiply the current learning rate of every group by one factor, so
+        that the groups keep their ratios. The next step and the next replay of
+        existing graphs use the new rates.
+
+        The base rates of a scheduler do not change. A schedule that decays
+        the current rate, such as `StepLR`, continues from the scaled rates. A
+        schedule that computes rates from the bases, such as `LambdaLR`,
+        replaces them at its next tick.
+
+        :param factor: Finite positive multiplier.
+        :raises ValueError: If the factor or a scaled rate is invalid. No group
+            changes then.
+        """
+        factor = float(factor)
+        if not 0 < factor < math.inf:
+            raise ValueError("scale_lr: factor must be finite and positive")
+        staged = [
+            self._check({**group, "lr": group["lr"] * factor})
+            for group in self._settings
+        ]
+        self._transition(staged, self._opt.scale_lr, factor)
 
     def _group_template(self):
         """Zeroed arrays of the per-group settings of version 3."""
@@ -3471,6 +3706,17 @@ def _factory(op, shape, device, value=0):
     )
 
 
+def zeros(shape, *, device="cpu", dtype="float32"):
+    """Create a tensor filled with zeros.
+
+    :param shape: Length or sequence of axis sizes.
+    :param device: Destination device.
+    :param dtype: Element type.
+    :rtype: Tensor
+    """
+    return Tensor.zeros(shape, dtype, device)
+
+
 def ones(shape, *, device="cpu", dtype="float32"):
     """Create a tensor filled with ones.
 
@@ -3490,9 +3736,12 @@ def full(shape, fill_value, *, device="cpu", dtype="float32"):
     :param device: Destination device.
     :param dtype: Element type.
     :rtype: Tensor
+    :raises OverflowError: If the value does not fit an integer element type.
     """
     if _dtype(dtype) != "float32":
-        return Tensor(np.full(shape, fill_value, dtype=dtype), device, dtype=dtype)
+        dtype = _dtype(dtype)
+        value = _host_array(fill_value, dtype)
+        return Tensor(np.full(shape, value, dtype=dtype), device, dtype=dtype)
     return _factory("full", shape, device, float(fill_value))
 
 
@@ -3514,9 +3763,17 @@ def arange(start, stop=None, step=1, *, device="cpu", dtype="int64"):
     :param device: Destination device.
     :param dtype: Output element type.
     :rtype: Tensor
+    :raises OverflowError: If an integer in the range does not fit an integer
+        element type.
     """
     if stop is None:
         start, stop = 0, start
+    dtype = _dtype(dtype)
+    if step and dtype in ("int32", "int64"):
+        values = range(start, stop, step)
+        if values:  # the exclusive stop may lie outside the limits
+            _integer(values[0], dtype)
+            _integer(values[-1], dtype)
     return _factory("arange", (start, stop, step), device).cast(dtype)
 
 

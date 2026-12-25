@@ -78,7 +78,8 @@ opt = ember.optim.Adam([
 
 Set `opt.param_groups[1]["lr"] = 0.0005` between steps or CUDA graph
 replays to change only the bias rate. Assigning to `opt.lr` changes every
-group. Restore checkpoints with the original group order and sizes.
+group. `opt.scale_lr(0.5)` halves every rate and keeps their ratios. Restore
+checkpoints with the original group order and sizes.
 
 After `tape.backward(loss)` and before `opt.step()`, use
 `ember.nn.utils.clip_grad_norm_(layer.parameters(), 1.0)` to limit the
@@ -97,8 +98,10 @@ Call `ember.checkpoint.save("run.npz", model, opt, step=completed)` between
 updates. Recreate the same model and optimizer in parameter order, then
 call `completed = ember.checkpoint.load("run.npz", model, opt)`. The numeric
 archive contains weights, persistent buffers, training and freeze flags,
-SGD or Adam state and Ember's host RNG. Keep external random generators
-and data order separately. Use a fresh tape and recapture any GPU graphs.
+optimizer state and Ember's host RNG. Pass `scheduler=schedule` to both calls
+to keep a learning-rate scheduler in the same file. Keep external random
+generators and data order separately. Use a fresh tape and recapture any GPU
+graphs.
 See the [checkpoint guide](https://embergrad.github.io/ember/guide/save-load/).
 
 ## Training on a GPU

@@ -142,6 +142,30 @@ note = "On arrays it returns a float, or an array of row losses with `reduction=
 status = "bound"
 python = "nn.NLLLoss"
 
+["ember.nn.CrossEntropyLoss"]
+status = "bound"
+python = "nn.CrossEntropyLoss"
+
+["ember.nn.MSELoss"]
+status = "bound"
+python = "nn.MSELoss"
+
+["ember.nn.BCEWithLogitsLoss"]
+status = "bound"
+python = "nn.BCEWithLogitsLoss"
+
+["ember.nn.L1Loss"]
+status = "bound"
+python = "nn.L1Loss"
+
+["ember.nn.HuberLoss"]
+status = "bound"
+python = "nn.HuberLoss"
+
+["ember.nn.KLDivLoss"]
+status = "bound"
+python = "nn.KLDivLoss"
+
 ["ember.nn.clip_grad_norm_"]
 status = "bound"
 python = "nn.utils.clip_grad_norm_"
@@ -599,7 +623,7 @@ python = "set_rng_state"
 note = "Package Python module and optimizer state with RNG and step in a NumPy archive."
 
 [python_only."checkpoint.load"]
-note = "Validate and restore a Python training checkpoint from a NumPy archive."
+note = "Validate and restore a Python training checkpoint, or only its model weights, from a NumPy archive."
 
 ["ember.ops.CONV_TASK_MACS"]
 status = "skip"
@@ -789,6 +813,9 @@ python = "randn"
 ["ember.ops.arange"]
 status = "bound"
 python = "arange"
+
+[python_only.zeros]
+note = "The factory form of `ember.Tensor.zeros`. In Mojo, `Tensor[F32]([2, 3])` starts as zeros."
 
 ["ember.ops.zeros_like"]
 status = "bound"

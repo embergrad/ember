@@ -41,6 +41,16 @@ def check_tensor(
     )
     var want_np = to_np(want)
     var flat = want_np.flatten()
+    if got.size != Int(py=flat.size):
+        # The loop below compares only the elements of `got`.
+        results.assert_close(
+            Float64(got.size),
+            Float64(py=flat.size),
+            name + " size",
+            rtol=0,
+            atol=0,
+        )
+        return
     var bad = 0
     for i in range(got.size):
         var w = Float64(py=flat[i])

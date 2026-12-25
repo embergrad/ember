@@ -19,6 +19,9 @@ class _Progress:
 
 class _Schedule:
     _history_keys = ()
+    _in_sequence = False
+    """Whether a SequentialLR advances this schedule. Its own state is then
+    only part of the schedule."""
 
     def __init__(
         self, optimizer, rates=None, momentum=(), bases=None, *, integers=(), floats=()
@@ -103,7 +106,8 @@ class _Schedule:
 
     def state_dict(self, *, step: int) -> dict[str, np.ndarray]:
         """Snapshot after scheduling, alongside the optimizer checkpoint.
-        Save separately with ``np.savez`` and read with ``allow_pickle=False``.
+        ``checkpoint.save(..., scheduler=)`` stores it in the same file. To save
+        separately, use ``np.savez`` and read with ``allow_pickle=False``.
 
         :param step: Completed training step, independent of the scheduler tick.
         :return: Independent numeric arrays in scheduler format v1.

@@ -20,7 +20,9 @@ struct MLP(Module):
         self.fc1 = Linear[F32](128 * 128, 1024, name="fc1")
         self.fc2 = Linear[F32](1024, 10, name="fc2")
 
-    def __call__(self, mut tape: Tape[F32], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         return self.fc2(tape, relu(tape, self.fc1(tape, x)))
 
     def parameters(self) -> List[ParamRef[F32]]:

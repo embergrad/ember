@@ -144,15 +144,16 @@ bias correction, as in PyTorch. See
 | `F.relu`, `F.sigmoid`, `F.tanh`, `F.linear`, `F.conv2d`, `F.max_pool2d` | The tape records them on a `Value`. On an array they run directly and return an array. |
 | `F.gelu(input)`, `F.silu(input)`, `F.leaky_relu(input)`, `F.elu(input)`, `F.softplus(input)` | [Activations](../guide/activations.md) with their options. They run on a `Value` or an array, like `F.relu`. |
 | `F.relu_` | Applies ReLU in place to a value on a tape. |
-| `F.cross_entropy(logits, labels)`, `F.nll_loss(input, target)`, `F.binary_cross_entropy_with_logits(input, target)`, `F.l1_loss(input, target)`, `F.huber_loss(input, target)`, `F.kl_div(input, target)`, `F.mse_loss(prediction, target)` | [Losses](../guide/losses.md). On arrays they return a float, or an array with `reduction="none"`. `mse_loss` always returns the mean. |
+| `F.cross_entropy(logits, labels)`, `F.nll_loss(input, target)`, `F.binary_cross_entropy_with_logits(input, target)`, `F.l1_loss(input, target)`, `F.huber_loss(input, target)`, `F.kl_div(input, target)`, `F.mse_loss(prediction, target)` | [Losses](../guide/losses.md). On arrays they return a float, or an array with `reduction="none"`. |
+| `nn.CrossEntropyLoss`, `nn.NLLLoss`, `nn.BCEWithLogitsLoss`, `nn.MSELoss`, `nn.L1Loss`, `nn.HuberLoss`, `nn.KLDivLoss` | The same losses as modules that [keep their options](../guide/losses.md#set-the-options-once). Call them as `criterion(input, target)`. |
 | `nn.Linear`, `nn.Conv2d` | Layers with the initialization of the Mojo layers: Xavier-uniform and He-uniform weights, zero biases. `weight` and `bias` are `Parameter`s. |
 | `nn.ReLU`, `nn.GELU`, `nn.SiLU`, `nn.LeakyReLU`, `nn.ELU`, `nn.Softplus`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
-| `nn.Module` | Base class for your own models: set `forward(x)`. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
+| `nn.Module` | Base class for your own models: write `forward` with the arguments it needs, and `model(...)` passes all of them on. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
-| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.AdamW(params, lr, betas, eps, weight_decay)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()` and `zero_grad()`. |
+| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.AdamW(params, lr, betas, eps, weight_decay)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()`, `zero_grad()` and `scale_lr(factor)`. |
 | `seed(n)` | Seeds the initialization of new layers. |
-| `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
-| `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
+| `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Integers default to int32, and one that does not fit raises `OverflowError`. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
+| `zeros`, `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
 | `gpu_count()`, `capture(step)`, `StepGraph` | The GPUs Ember can use, and a training step recorded once to `replay()`. See [Training on a GPU](#training-on-a-gpu). |
 | `data.BatchPipeline`, `gpu.PinnedBuffer`, `gpu.Stream`, `gpu.Event` | [Overlap training uploads](../guide/pipeline.md) using reusable input slots. |
 | `data.GroupedStep`, `data.GroupedStepError` | [Upload several mini-batches together](../guide/grouped.md) and read their losses once, still with one update per mini-batch. Needs a GPU. |
@@ -192,6 +193,23 @@ between steps, call `layer.requires_grad_(False)`. This clears its accumulated
 gradients. Call `layer.requires_grad_()` before the next step to unfreeze it.
 See [gradient controls](../autograd/design.md#gradient-controls) for the
 storage and mutation rules.
+
+**`p.grad` is a copy.** You can write to the array, but the optimizer doesn't see the
+change. To change a gradient before `opt.step()`, write to `p.grad_tensor()`, which shares
+the parameter's gradient buffer:
+
+```python
+p = ember.nn.Parameter(np.ones(3, dtype=np.float32))
+opt = ember.optim.SGD([p], lr=0.1)
+tape = ember.autograd.Tape()
+tape.backward(tape.param(p).sum())
+p.grad[:] = 0  # changes only a copy
+p.grad_tensor().copy_from(np.array([1, 0, 2], dtype=np.float32))
+opt.step()
+np.testing.assert_allclose(p.numpy(), [0.9, 1.0, 0.8])
+```
+
+The next backward pass can reuse the buffer, so call `grad_tensor()` again after each one.
 
 ## Training on a GPU
 
@@ -286,6 +304,48 @@ Only the GPU work is replayed, not the Python code:
 
 See [training results](../performance/results.md) for measured throughput with batch transfers.
 
+### Finish the epoch with a shorter batch
+
+A captured step has a fixed batch size. Write the step as a function of its inputs, replay
+it for the full batches, and call the same function directly for a shorter last batch:
+
+```python
+def train_step(x, y):
+    opt.zero_grad()
+    loss = ember.nn.functional.cross_entropy(model(tape.input(x)), y)
+    tape.backward(loss)
+    opt.step()
+    loss_out.copy_from(loss)
+    tape.reset()
+
+graph = ember.capture(lambda: train_step(x, y))
+for images, labels in batches:
+    if len(images) == x.shape[0]:
+        x.copy_from(images)
+        y.copy_from(labels)
+        graph.replay()
+    else:
+        train_step(ember.Tensor(images, device="gpu"), ember.Tensor(labels, device="gpu"))
+```
+
+Both paths update the same weights and optimizer state. The graph stays valid for the next
+epoch. The loss is the mean over the shorter batch, so each of its rows counts more.
+
+### Inference on the GPU
+
+Turn off recording with `ember.no_grad()`, and keep the data on the GPU with `tape.input`:
+
+```python
+model.eval()
+with ember.no_grad():
+    scores = model(tape.input(ember.Tensor(images, device="gpu"))).numpy()
+tape.reset()
+model.train()
+```
+
+Ember doesn't turn off recording for you: `model.eval()` only changes how layers behave.
+Any batch size works, because this code isn't captured.
+
 ## Parameter groups and gradient clipping
 
 In 0.5.2 and later, pass SGD or Adam an ordered collection of groups to
@@ -305,8 +365,14 @@ opt.param_groups[1]["lr"] = 0.0005
 ```
 
 Each parameter belongs to exactly one group. Group membership stays fixed.
-Learning rates must be finite and nonnegative. Reading `opt.lr` returns the
-first rate. Assigning to it sets every rate.
+Learning rates must be finite and nonnegative. Assigning to `opt.lr` sets
+every rate. Reading it works while all groups have the same rate and raises
+`RuntimeError` otherwise. Read `opt.param_groups[i]["lr"]` then.
+
+To halve all rates and keep their ratios, call `opt.scale_lr(0.5)`. Rates of
+0.10 and 0.02 become 0.05 and 0.01. The factor must be finite and greater
+than 0. The base rates of a scheduler do not change, so `StepLR` continues
+from the scaled rates, and `LambdaLR` replaces them at its next step.
 
 Adam groups also accept `betas`, `eps`, `weight_decay` and
 `decoupled_weight_decay`, with the names and meanings of

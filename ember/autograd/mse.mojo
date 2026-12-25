@@ -1,34 +1,71 @@
 """Mean squared error on the tape."""
 
 import ember._spark as spark
+from ember.autograd._loss import _elementwise_loss
 from ember.autograd.tape import Tape, Value
 from ember.kernels.cpu.reduce import sum_squared_diff
 from ember.ops.reduce import sum as sum_on_device
 from ember.ops.scale import scale_by
 from ember.tensor import Tensor
 
+comptime _F = DType.float32
+
+
+def _value[
+    w: Int
+](x: SIMD[_F, w], t: SIMD[_F, w], option: SIMD[_F, w]) -> SIMD[_F, w]:
+    var r = x - t
+    return r * r
+
+
+def _dx[
+    w: Int
+](x: SIMD[_F, w], t: SIMD[_F, w], option: SIMD[_F, w]) -> SIMD[_F, w]:
+    return 2 * (x - t)
+
+
+def _dt[
+    w: Int
+](x: SIMD[_F, w], t: SIMD[_F, w], option: SIMD[_F, w]) -> SIMD[_F, w]:
+    return -_dx(x, t, option)
+
 
 def mse[
     dtype: DType, //
-](mut tape: Tape[dtype], prediction: Value, target: Value) raises -> Value:
-    """Mean squared error: mean((prediction - target) ** 2).
+](
+    mut tape: Tape[dtype],
+    prediction: Value,
+    target: Value,
+    *,
+    reduction: String = "mean",
+) raises -> Value:
+    """Squared error, (prediction - target) ** 2, averaged by default.
 
-    Matches `torch.nn.functional.mse_loss` with the default mean reduction.
+    Matches `torch.nn.functional.mse_loss` for operands of equal shape.
+
+    On a GPU BFloat16 tape, `mean` rounds each difference and each square to
+    BFloat16. `sum` and `none` compute in Float32 and round the result once,
+    so `mean` can differ slightly from `sum` divided by the element count.
 
     Parameters:
-        dtype: The element type.
+        dtype: The element type. `none` and `sum` need Float32 or BFloat16.
 
     Args:
         tape: The tape.
         prediction: The prediction.
         target: The target, with the shape of `prediction`.
+        reduction: `none` for elementwise errors, `sum`, or `mean` over elements.
 
     Returns:
-        The loss, a tensor of shape [].
+        A scalar or, for `none`, a value with the shape of `prediction`.
 
     Raises:
-        An error if the shapes differ.
+        An error for invalid inputs, reduction or tape type.
     """
+    if reduction != "mean":
+        return _elementwise_loss[_value, _dx, _dt](
+            tape, "mse", prediction, target, reduction
+        )
     ref p = tape[prediction]
     ref t = tape[target]
     if p.layout.shape != t.layout.shape:

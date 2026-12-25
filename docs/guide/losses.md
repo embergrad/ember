@@ -9,14 +9,15 @@ Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape fir
 
 | Loss | Input | Target |
 | --- | --- | --- |
-| `F.cross_entropy` ([Mojo](../reference/autograd/cross_entropy.md), [Python](../reference/nn/cross_entropy.md#python)) | Raw scores `[batch, classes]` | One class index per row |
+| `F.cross_entropy`, `nn.CrossEntropyLoss` ([Mojo](../reference/autograd/cross_entropy.md), [Python](../reference/nn/cross_entropy.md#python)) | Raw scores `[batch, classes]` | One class index per row |
 | `F.nll_loss`, `nn.NLLLoss` | Log-probabilities `[batch, classes]` | One class index per row |
-| `F.binary_cross_entropy_with_logits` | Raw scores of any shape | Probabilities from 0 to 1 in the same shape |
-| `F.l1_loss`, `F.huber_loss` | Any shape | Same shape as the input |
-| `F.kl_div` | Log-probabilities of any shape | Probabilities, or their logarithms with `log_target=True` |
-| `F.mse_loss` | Any shape | Same shape as the input |
+| `F.binary_cross_entropy_with_logits`, `nn.BCEWithLogitsLoss` | Raw scores of any shape | Probabilities from 0 to 1 in the same shape |
+| `F.l1_loss`, `nn.L1Loss`, `F.huber_loss`, `nn.HuberLoss` | Any shape | Same shape as the input |
+| `F.kl_div`, `nn.KLDivLoss` | Log-probabilities of any shape | Probabilities, or their logarithms with `log_target=True` |
+| `F.mse_loss`, `nn.MSELoss` | Any shape | Same shape as the input |
 
-The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns the mean.
+The options on this page need Ember 0.5.5 or later. The `reduction` of `F.mse_loss` and the loss
+classes other than `nn.NLLLoss` need 0.6.0.
 
 ## Choose a reduction
 
@@ -82,6 +83,37 @@ copy.
     both NaN and infinite gradients, or only NaN with `label_smoothing`. Use
     `reduction="sum"` if the target weights of a batch can sum to zero.
 
+## Set the options once
+
+Each function has a class in `ember.nn` that keeps its options, so a training loop passes only
+the scores and the targets. The classes check their options when you create them. The options
+are keyword-only and have the same defaults as the functions.
+
+=== "Python"
+
+    ```python
+    --8<-- "examples/losses.py:criterion"
+    ```
+
+    **Keep the criterion beside the model, as here.** If you store it in the model or append it
+    to a `Sequential`, its class weights become part of the model's saved state. A checkpoint
+    from before that change then no longer loads.
+
+    `CrossEntropyLoss` and `NLLLoss` take class weights as a float32 `Tensor`, also if you call
+    them on arrays. The weights are a buffer without a gradient. They share the memory of the
+    tensor you pass, so the next call sees a change you make with `copy_from`.
+    `criterion.to("gpu")` copies weights from the CPU, so later changes to your tensor no longer
+    reach the criterion. Move it before you capture a step.
+
+=== "Mojo"
+
+    ```mojo
+    --8<-- "examples/losses.mojo:criterion"
+    ```
+
+    Pass the tape first. The same criterion works on float32 and bfloat16 tapes. It has no
+    trainable parameters, so create it beside the model.
+
 ## Backward through unreduced losses
 
 With `reduction="none"` you can scale each row before the backward pass, for example to
@@ -105,6 +137,14 @@ factors are -3 and 7.
 
 To get the mean over the rows that count, divide the sum by their number or by their
 summed weights. `rows.mean()` also counts the ignored rows.
+
+**Read the losses of the rows before `backward`**, for example to log them. If you reduce
+`rows` to a scalar first, the backward pass frees `rows`.
+`rows.numpy()` in Python and `tape[rows]` in Mojo then raise an error that tells you to call
+`retain()`. The same applies to a one-element loss that you add to another before `backward`.
+
+To read them afterwards, call `rows.retain()` in Python or `tape.retain(rows)` in Mojo before
+`backward`. In Mojo, `tape.backward(rows, factors)` keeps `rows`, because it starts there.
 
 ## Keep the operands unchanged until backward
 
@@ -196,10 +236,6 @@ log-probabilities themselves, for example for `nll_loss` or `kl_div`.
     --8<-- "examples/losses.mojo:nllloss"
     ```
 
-In Python, `NLLLoss` takes its weights as a float32 `Tensor`, also if you call it on arrays.
-The functions take an array of weights for array inputs. The weights are a buffer of the
-module, and `criterion.to("gpu")` moves them.
-
 In Mojo, `weight.view()` shares the weights with the criterion. If you overwrite them, the
 next call uses the new values.
 
@@ -269,7 +305,8 @@ from the host.
     loss, because an error would have to wait for the GPU. Do not train on such a batch.
 
 Python integer tensors default to int32. Use `dtype="int64"` when you create a tensor for
-labels that need more than 32 bits. The loss cannot restore bits that the tensor lost.
+labels that need more than 32 bits. A label that does not fit raises an `OverflowError` when
+you create the tensor or call `copy_from`, and the old labels stay in place.
 
 ## Differences from PyTorch
 
@@ -280,7 +317,7 @@ The results follow PyTorch 2.15.0, with these intentional differences:
 | Ignored label | None by default, also for `nll_loss` | -100 by default |
 | Options | Keyword only | Some can be positional |
 | Names | `cross_entropy(logits, labels)` | `cross_entropy(input, target)` |
-| Loss classes | `nn.NLLLoss` only | One for each loss |
+| Loss classes | One for each loss on this page, with keyword-only options | More losses, and some positional options |
 | Targets of `cross_entropy` | Class indices for `[batch, classes]` | Also class probabilities and spatial targets |
 | `binary_cross_entropy_with_logits` | No `weight` or `pos_weight` | Both |
 | Shapes of input and target | Must be equal | Some losses broadcast |

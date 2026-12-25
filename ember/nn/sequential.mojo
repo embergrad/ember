@@ -17,7 +17,7 @@ from ember.nn.layers import (
     Tanh,
 )
 from ember.nn.linear import Linear
-from ember.nn.module import Module, _Transfer
+from ember.nn.module import Module, _check_tape, _Transfer
 from ember.nn.param import ParamRef
 from ember.tensor import Device, Tensor
 
@@ -241,8 +241,13 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
         """
         return len(self.layers)
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layers on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -252,8 +257,10 @@ struct Sequential[dtype_: DType](Defaultable, Module, Sized, Writable):
             The output of the last layer.
 
         Raises:
-            An error if a layer refuses its input.
+            An error for an unsupported tape type, or if a layer refuses its
+            input.
         """
+        _check_tape[Self.dtype, d]("Sequential")
         var h = x
         for i in range(len(self.layers)):
             ref layer = self.layers[i]

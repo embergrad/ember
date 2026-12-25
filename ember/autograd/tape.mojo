@@ -422,10 +422,27 @@ struct Tape[dtype: DType](Sized):
             A reference to the tensor.
 
         Raises:
-            An error for a stale handle or a handle from another tape.
+            An error for a stale handle, a handle from another tape, or a
+            value that the backward pass or an in-place operation freed.
         """
         self._check(v)
+        if self._values[v.id].size == 0:
+            self._check_freed(v)
         return self._values[v.id]
+
+    def _check_freed(self, v: Value) raises:
+        """Raise unless a value without data is empty by its shape."""
+        for n in self._shapes[v.id]:
+            if n == 0:
+                return
+        raise Error(
+            "Tape: ",
+            self.name(v),
+            (
+                " was freed by backward or an in-place operation; call"
+                " retain() before backward to keep it"
+            ),
+        )
 
     def shape(self, v: Value) raises -> ref[self._shapes[v.id]] List[Int]:
         """The shape of a value, also after the backward pass freed it.

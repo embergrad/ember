@@ -1,12 +1,18 @@
 """Neural network modules and trainable parameters."""
 
 from .._api import (
+    BCEWithLogitsLoss,
     Conv2d,
+    CrossEntropyLoss,
     ELU,
     Flatten,
     GELU,
+    HuberLoss,
+    KLDivLoss,
+    L1Loss,
     LeakyReLU,
     Linear,
+    MSELoss,
     MaxPool2d,
     Module,
     NLLLoss,
@@ -21,12 +27,18 @@ from .._api import (
 from . import functional, utils
 
 __all__ = [
+    "BCEWithLogitsLoss",
     "Conv2d",
+    "CrossEntropyLoss",
     "ELU",
     "Flatten",
     "GELU",
+    "HuberLoss",
+    "KLDivLoss",
+    "L1Loss",
     "LeakyReLU",
     "Linear",
+    "MSELoss",
     "MaxPool2d",
     "Module",
     "NLLLoss",

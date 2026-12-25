@@ -179,6 +179,21 @@ def _check_reduction(
         raise Error(name, ": invalid loss reduction: ", reduction)
 
 
+def _class_weights(
+    name: String, weight: Optional[Tensor[DType.float32]]
+) raises -> Optional[Tensor[DType.float32]]:
+    # Check the weights of a criterion and share them with it.
+    if not weight:
+        return None
+    if (
+        weight[].rank() != 1
+        or not weight[].is_contiguous()
+        or not weight[].size
+    ):
+        raise Error(name, ": expected nonempty contiguous class weights")
+    return weight[].view()
+
+
 def _check_classification[
     d: DType
 ](

@@ -5,7 +5,7 @@ import std.random as random
 
 from ember.autograd import conv2d
 from ember.autograd.tape import Tape, Value
-from ember.nn.module import Module, _Transfer
+from ember.nn.module import Module, _check_tape, _param, _Transfer
 from ember.nn.linear import _on
 from ember.nn.param import Parameter, ParamRef
 from ember.ops.conv import conv2d as conv2d_eager
@@ -180,8 +180,13 @@ struct Conv2d[dtype_: DType](Module, Writable):
         self.weight = Parameter(_on(weight^, device))
         self.bias = Parameter(_on(Tensor[Self.dtype]([out_channels]), device))
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -191,13 +196,15 @@ struct Conv2d[dtype_: DType](Module, Writable):
             The output, [batch, out_channels, out_h, out_w].
 
         Raises:
-            An error if the input does not fit the weight.
+            An error for an unsupported tape type, or if the input does not fit
+            the weight.
         """
+        _check_tape[Self.dtype, d]("Conv2d")
         var prefix = self.name + "." if self.name else String()
-        var w = tape.param(ParamRef(self.weight), name=prefix + "weight")
+        var w = _param(tape, ParamRef(self.weight), name=prefix + "weight")
         if not self.has_bias:
             return conv2d(tape, x, w, stride=self.stride, padding=self.padding)
-        var b = tape.param(ParamRef(self.bias), name=prefix + "bias")
+        var b = _param(tape, ParamRef(self.bias), name=prefix + "bias")
         return conv2d(tape, x, w, b, stride=self.stride, padding=self.padding)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:

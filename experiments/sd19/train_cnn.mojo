@@ -72,7 +72,9 @@ struct CNN(Module):
         self.fc1 = Linear[F32](64 * 16 * 16, 128, name="fc1")
         self.fc2 = Linear[F32](128, 10, name="fc2")
 
-    def __call__(self, mut tape: Tape[F32], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Logits [batch, 10] from images [batch, 1, 128, 128]."""
         var h = ag.max_pool2d(tape, ag.relu_(tape, self.conv1(tape, x)), 2)
         h = ag.max_pool2d(tape, ag.relu_(tape, self.conv2(tape, h)), 2)

@@ -19,8 +19,10 @@ names and infers the tape from its inputs.
 bias of shape [1, 128] with zeros. Both are `Parameter`s: a value and a gradient buffer.
 
 A model implements the `Module` trait: `__call__` applies the layers on a tape, and
-`parameters()` collects their parameters. `fc1(tape, x)` records the layer on the tape. For
-evaluation without a tape, `fc1.forward(batch)` takes and returns tensors.
+`parameters()` collects their parameters. `dtype` is the type of the parameters, and the
+inferred `d` is the type of the tape, so the same model also trains
+[in bfloat16](#in-bfloat16). `fc1(tape, x)` records the layer on the tape. For evaluation
+without a tape, `fc1.forward(batch)` takes and returns tensors.
 
 For a plain stack of layers, `Sequential` saves the struct. It holds the layers of `ember.nn`:
 `Linear`, `Conv2d`, `MaxPool2d`, `Flatten` and the [activations](activations.md) `ReLU`,
@@ -421,9 +423,18 @@ function. To log the rate actually used, read the optimizer **before**
 the update, especially if you edit rates by hand.
 
 - In Python, `opt.param_groups[1]["lr"] = 0.02` changes just the second
-  group. Assigning `opt.lr` changes all groups.
+  group. Assigning `opt.lr` changes all groups. Reading it raises
+  `RuntimeError` if the groups have different rates. `opt.scale_lr(0.5)`
+  halves every rate and keeps the ratios.
 - In Mojo, use `opt.group_lr_exact(1)` and `opt.set_group_lr_exact(1, 0.02)`.
   The `opt.lr` field mirrors only the first group.
+- In Mojo, `opt.scale_lr(0.5)` halves the current rate of every group and keeps
+  their ratios. Rates of 0.10 and 0.02 become 0.05 and 0.01. The factor must be
+  finite and greater than 0. If one group's new rate is invalid, no rate changes.
+
+`scale_lr` does not change the base rates of a scheduler. `StepLR` decays the
+scaled rates. `LambdaLR` and other schedules that compute each rate from the base
+replace them at the next tick.
 
 `StepLR` applies its next decay to the edited rate. In contrast,
 `LambdaLR(opt, lambda t: 1 / (1 + t))` in Python computes each new rate
@@ -558,22 +569,23 @@ and [training results](../performance/results.md) for throughput and accuracy.
 ### In bfloat16
 
 A `Tape[DType.bfloat16]` computes the step in bfloat16 while the model and the optimizer stay
-float32, as `torch.autocast` does. Add each float32 parameter with `param_cast` instead of
-a call of the layer, and cast the input. The `__call__` of a layer takes a tape of the layer's
-type, so write the network with the functions of `ember.nn.functional`:
+float32, as `torch.autocast` does. Call the same float32 model and cast the input:
 
 ```mojo
 var tape = Tape[DType.bfloat16]()
 var x = tape.input(batch.cast[DType.bfloat16]())
-var w = tape.param_cast(ParamRef(layer.weight))
-var b = tape.param_cast(ParamRef(layer.bias))
-var logits = F.linear(tape, x, w, b)
+var logits = model(tape, x)  # the MLP from above, unchanged
 var loss = F.cross_entropy(tape, logits, labels)
-tape.backward(loss)  # writes float32 gradients into layer.weight and layer.bias
+tape.backward(loss)  # writes float32 gradients into the parameters of the model
 opt.step()  # an SGD[DType.float32] or Adam[DType.float32]
 ```
 
-In Python, pass the dtype to the tape. Layers then need no `param_cast`.
+The layers of `ember.nn` run on a tape of their own type, and float32 layers also run on a
+bfloat16 tape. For any other pair, a layer or a `Sequential` raises an error before it records
+an operation. If your module holds a float32 `Parameter` itself, add it with
+`tape.param_cast(ParamRef(self.weight))`, which works on both tapes.
+
+In Python, pass the dtype to the tape.
 This step trains the two heads from [Share a value between branches](#share-a-value-between-branches):
 
 ```python

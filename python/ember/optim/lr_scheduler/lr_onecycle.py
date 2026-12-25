@@ -51,9 +51,10 @@ class OneCycleLR(_Schedule):
     cannot be a child of ``SequentialLR``.
 
     To resume, construct the scheduler first: it sets rates and momentum.
-    Load the model and optimizer with ``checkpoint.load``, then call
-    ``load_state_dict`` with the paired scheduler state and the returned
-    step before recapturing.
+    For a file written by ``checkpoint.save(..., scheduler=)``, pass the
+    scheduler to ``checkpoint.load``. For a separate scheduler file, load the
+    model and optimizer first, then call ``load_state_dict`` with the paired
+    scheduler state and the returned step. Recapture afterwards.
 
     :param optimizer: Ember optimizer with fixed groups.
     :param max_lr: Peak rate, scalar or one per group.

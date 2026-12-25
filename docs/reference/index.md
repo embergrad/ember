@@ -10,7 +10,7 @@ For example, compare the two signatures for [Adam](optim/adam.md).
 | [`ember.gpu`](gpu.md) | `autotune`, `clear_autotune`, `TuningResult`. |
 | [`ember.interop`](interop.md) | `from_numpy`, `numpy_view`: tensors from NumPy arrays.        |
 | [`ember.ops`](ops.md)        | `matmul`, `matmul_nt`, `matmul_tn`, the `_into` forms, `conv2d`, `max_pool2d`, `map`, `map_`, `sum`, `sum_rows`, `gather_rows`, `relu`, `gelu`, `silu`, `leaky_relu`, `elu`, `softplus`, `sigmoid`, `tanh`, `set_float32_matmul_precision`. |
-| [`ember.nn`](nn.md)          | `Linear`, `Conv2d`, `MaxPool2d`, `Flatten`, `ReLU`, `GELU`, `SiLU`, `LeakyReLU`, `ELU`, `Softplus`, `Sigmoid`, `Tanh`, `Sequential`, `Module`, `Parameter`, `ParamRef`, `cross_entropy`, `NLLLoss`, `seed`. |
+| [`ember.nn`](nn.md)          | `Linear`, `Conv2d`, `MaxPool2d`, `Flatten`, `ReLU`, `GELU`, `SiLU`, `LeakyReLU`, `ELU`, `Softplus`, `Sigmoid`, `Tanh`, `Sequential`, `Module`, `Parameter`, `ParamRef`, `cross_entropy`, `CrossEntropyLoss`, `NLLLoss`, `MSELoss`, `BCEWithLogitsLoss`, `L1Loss`, `HuberLoss`, `KLDivLoss`, `seed`. |
 | [`ember.optim`](optim.md)    | Optimizers, parameter groups and saved state. |
 | [`ember.autograd`](autograd.md) | `Tape`, `Value` and the operations on a tape: `linear`, `conv2d`, `max_pool2d`, `relu`, `relu_`, `gelu`, `silu`, `leaky_relu`, `elu`, `softplus`, `sigmoid`, `tanh`, `add`, `mul`, `map`, `sum`, `mean`, `reshape`, `mse`, `cross_entropy`, `nll_loss`, `binary_cross_entropy_with_logits`, `l1_loss`, `huber_loss`, `kl_div`. |
 | [Python: `ember`](python.md) | Every name of the Python package `ember-mojo`, with its signature. |

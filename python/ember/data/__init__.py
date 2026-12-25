@@ -59,6 +59,9 @@ class BatchPipeline:
     single synchronous full-batch slot. A partial batch gets its exact
     size and its own step. Only one iteration may be active at a time.
 
+    `fill` writes into NumPy arrays of each slot's dtype, so NumPy can wrap
+    wide labels before Ember sees them. Use an int64 slot for those.
+
     :param batch_size: Number of examples in a full batch.
     :param inputs: Sequence of (sample shape, dtype) pairs.
     :param make_step: Factory for the launch and read callbacks of each slot.

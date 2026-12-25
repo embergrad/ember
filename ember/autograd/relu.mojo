@@ -39,8 +39,8 @@ def relu_[dtype: DType, //](mut tape: Tape[dtype], x: Value) raises -> Value:
 
     The output takes the memory of `x`, so the step holds one tensor
     instead of two. Use it after an operation whose output nothing else
-    reads, such as a convolution. `x` is freed: reading it later gives an
-    empty tensor, and an operation that uses it raises an error.
+    reads, such as a convolution. `x` is freed: reading it later or
+    using it in an operation raises an error.
 
     Parameters:
         dtype: The element type.

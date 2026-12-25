@@ -1725,6 +1725,32 @@ trait _Schedulable(Optimizer):
             List[Float64](length=self._table().groups(), fill=lr), []
         )
 
+    def scale_lr(mut self, factor: Float64) raises:
+        """Multiply the current rate of every group by one factor.
+
+        The groups keep their ratios, up to rounding. An invalid rate in any
+        group raises before the first write. After a failed device write,
+        `recover` finishes the update, so do not scale again. Changes apply
+        on the next eager step and the next replay of a captured graph.
+
+        Scheduler bases do not change. At its next tick, `StepLR` decays the
+        scaled rates, but a schedule that computes its rates from the bases,
+        such as `LambdaLR`, replaces them.
+
+        Args:
+            factor: Finite positive multiplier.
+
+        Raises:
+            For an invalid factor or resulting rate, during capture or on
+            device failure.
+        """
+        if not (factor > 0) or isinf(factor):
+            raise Error("scale_lr: expected a finite positive factor")
+        var rates = self._rates()
+        for i in range(len(rates)):
+            rates[i] = _mul_rn(rates[i], factor)
+        self._set_rates(rates, [])
+
     def _recover(mut self, owner: Optional[ArcPointer[Int]]) raises:
         if self._table().recover(owner):
             self._mirror() = self._table().value(0, _LR)

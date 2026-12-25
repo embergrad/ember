@@ -72,6 +72,7 @@ with warnings.catch_warnings():
         raise ImportError("Ember loaded an extension built for another SDK")
 from . import autograd, checkpoint, data, gpu, nn, onnx, optim
 from ._api import (
+    zeros,
     ones,
     full,
     zeros_like,
@@ -118,6 +119,7 @@ except PackageNotFoundError:  # running from a source tree
     __version__ = "0.0.0"
 
 __all__ = [
+    "zeros",
     "ones",
     "full",
     "zeros_like",

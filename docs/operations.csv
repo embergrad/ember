@@ -1,5 +1,5 @@
 operation,cpu,gpu,dtype_baseline,autograd,python,broadcast,validation_suite
-zeros,yes,yes,f32,no,Tensor,no,safety
+zeros,yes,yes,f32,no,zeros,no,safety
 uninitialized,yes,yes,f32,no,no,no,safety
 scalar,yes,yes,f32,yes,Tensor+Value,no,python/test_primitives
 fill,yes,yes,f32,no,no,no,safety

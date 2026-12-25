@@ -137,8 +137,9 @@ lists the entries.
 
 Restart with a new tape and recapture any GPU graphs, including both
 pipeline slots. Resume at the next batch. Save your data cursor,
-augmentation and sampler RNGs, Python and NumPy generators, scheduler
-state and other application state separately. Gradients, pending transfers
+augmentation and sampler RNGs, Python and NumPy generators and other
+application state separately. Pass a learning-rate scheduler to
+[save it in the same file](#resume-a-schedule). Gradients, pending transfers
 and transient buffers are outside this format.
 
 `ember.get_rng_state()` returns a copy of the 11 unsigned 32-bit Philox
@@ -150,12 +151,27 @@ restoring. See the [toolchain dependency](../mojo-limitations.md#random-state).
 Legacy positional model archives with duplicate entries for a tied
 parameter still load when all copies agree byte for byte.
 
+## Evaluate a checkpoint
+
+Pass only the model to load its weights. **You need neither the optimizer nor the
+scheduler**, even if the file contains them:
+
+```python
+model = build()
+completed = ember.checkpoint.load("run.npz", model)
+model.eval()
+```
+
+This restores the weights and persistent buffers. Training modes, frozen parameters and
+Ember's random state stay as they are. To continue training, pass the optimizer too.
+
 ## Resume a schedule
 
-Save the [scheduler](training.md#learning-rate-schedulers) **separately**
-after the update and any scheduler call due at that point. Pass the same
-completed update count to both saves. For example, after two epochs of
-25 updates each, `step` is 50 even if `schedule.last_epoch` is only 2.
+Pass the [scheduler](training.md#learning-rate-schedulers) to
+`ember.checkpoint.save` and `load` to keep it **in the same file** as the
+model and optimizer. Save after the update and any scheduler call due at that
+point. `step` counts completed updates: after two epochs of 25 updates each
+it is 50, even if `schedule.last_epoch` is only 2.
 
 The code below comes from
 [`examples/resume.py`](https://github.com/embergrad/ember/blob/master/examples/resume.py).
@@ -168,21 +184,19 @@ repeats the same setup:
 --8<-- "examples/resume.py:build"
 ```
 
-Save both files between updates:
+Save between updates:
 
 ```python
 --8<-- "examples/resume.py:save"
 ```
 
-Give each run its own directory and each save a new name. `latest` changes
-only when both files exist, so a crash during a save leaves the previous
-pair in use. Keep that pair too: a power failure can still damage the newest
-files. A step check catches a mismatched step even when rates agree, but
-cannot tell two identical configurations from different runs apart.
+Each save replaces its file only when the new one is complete, so a crash
+during a save leaves an earlier file intact. Give each save a new name and
+keep the previous one too: a power failure can still damage the newest.
 
 In the new process, build all three objects **before loading**. Constructors
-such as `OneCycleLR` set rates and momentum. Loading the optimizer second
-replaces those initial settings with the ones used at the save point.
+such as `OneCycleLR` set rates and momentum. Loading replaces those initial
+settings with the ones used at the save point.
 
 ```python
 --8<-- "examples/resume.py:load"
@@ -194,7 +208,7 @@ contains the last one:
 | Saved after | Rates of the next update | When the rates change |
 | --- | --- | --- |
 | Update 3 | 0.1 and 0.02 | After update 4, in the resumed run |
-| Update 4 and its scheduler call | 0.05 and 0.01 | Already done, and saved with the pair |
+| Update 4 and its scheduler call | 0.05 and 0.01 | Already done, and saved in the file |
 
 Capture GPU graphs **after loading**. A graph that recorded the optimizer
 step before a restore raises an error on replay. An ordinary rate change
@@ -217,23 +231,54 @@ where it stopped. Restore these parts yourself:
 - The generators of NumPy, Python and other libraries.
 - `LambdaLR` functions and any state they use.
 
-Scheduler state v1 contains numeric arrays for configuration, base,
-current and last rates, progress and history, including the children of
-`SequentialLR`. Loading checks the step, optimizer kind, ordered group
-sizes, rates and schedule configuration. A mismatch raises a `ValueError`.
-A damaged schedule file raises a `ValueError` or `zipfile.BadZipFile`, and a
-missing one a `FileNotFoundError`.
+**Ember cannot tell whether a `LambdaLR` function changed.** The file does not
+contain the functions. A run resumed with a different function loads without
+an error and follows the new function from the next scheduler call.
 
-**If the schedule fails to load, load both files again or stop.** The
+Loading checks the step, optimizer kind, ordered group sizes, rates, momentum
+and schedule configuration, including the children of `SequentialLR`. It
+raises a `ValueError` for a mismatch or a damaged file. This happens **before
+anything changes**: the model, optimizer, scheduler and random state stay as
+they were. The checks cannot tell two runs with identical configurations
+apart. If you pass the optimizer, loading also raises a `ValueError` if the
+file has a scheduler and you pass none, or the reverse. Otherwise training
+could continue with the wrong rates. With `SequentialLR`, pass the sequence: both calls
+refuse one of its children. Ember 0.5.7 and earlier cannot read a file that
+contains a scheduler. Files saved without one keep their layout.
+
+### Load a separate scheduler file
+
+Ember 0.5.7 and earlier saved the scheduler in its own file. These pairs still
+load. Restore the checkpoint without `scheduler=` and then the schedule, with
+the step that `load` returned:
+
+```python
+model, opt, schedule = build(device)
+completed = ember.checkpoint.load("update-3.npz", model, opt)
+with np.load("update-3-lr.npz", allow_pickle=False) as state:
+    schedule.load_state_dict(state, step=completed)
+```
+
+The next `ember.checkpoint.save` with `scheduler=schedule` writes one file. To
+keep writing pairs, for example for 0.5.7, leave out `scheduler=` and save
+`schedule.state_dict(step=completed)` with `np.savez`.
+
+**If a separate schedule fails to load, load both files again or stop.** The
 checkpoint has already restored the optimizer and its rates, so `opt.step()`
-would keep training without the schedule. Do not catch the error and continue.
-Load the same pair again if the file was only unavailable, or go back to the
-previous pair.
+would keep training without the schedule. A mismatch raises a `ValueError`, a
+damaged file a `ValueError` or `zipfile.BadZipFile`, and a missing one a
+`FileNotFoundError`.
 
-To **start a new schedule** instead, load the optimizer first and then
-construct the scheduler. Optimizer state v3 keeps the current rates but
-no scheduler progress or PyTorch `initial_lr`. The restored rates become
-the new bases unless the schedule supplies its own, as `OneCycleLR` does.
+### Start a new schedule
+
+To replace the schedule, restore the optimizer first and then construct the
+new scheduler. If the file contains a scheduler, load it with that one, then
+call `opt.load_state_dict(opt.state_dict())` so that the new schedule does not
+take over its base rates. This call copies the optimizer buffers to the host
+and back, and GPU graphs must be recaptured afterwards. Optimizer state v3
+keeps the current rates but no scheduler progress or PyTorch `initial_lr`. The
+restored rates become the new bases unless the schedule supplies its own, as
+`OneCycleLR` does.
 
 ## Optimizer state format
 

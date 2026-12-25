@@ -182,6 +182,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PySGD.restore]("restore")
             .def_method[PySGD.set_lr]("set_lr")
             .def_method[PySGD.set_group_lr]("set_group_lr")
+            .def_method[PySGD.scale_lr]("scale_lr")
             .def_method[PySGD.set_group]("set_group")
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
@@ -198,6 +199,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.set_group_lr]("set_group_lr")
+            .def_method[PyAdam.scale_lr]("scale_lr")
             .def_method[PyAdam.set_group]("set_group")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
@@ -214,6 +216,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyRMSprop.restore]("restore")
             .def_method[PyRMSprop.set_lr]("set_lr")
             .def_method[PyRMSprop.set_group_lr]("set_group_lr")
+            .def_method[PyRMSprop.scale_lr]("scale_lr")
             .def_method[PyRMSprop.set_group]("set_group")
             .def_method[PyRMSprop.step]("step")
             .def_method[PyRMSprop.zero_grad]("zero_grad")
@@ -230,6 +233,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdagrad.restore]("restore")
             .def_method[PyAdagrad.set_lr]("set_lr")
             .def_method[PyAdagrad.set_group_lr]("set_group_lr")
+            .def_method[PyAdagrad.scale_lr]("scale_lr")
             .def_method[PyAdagrad.set_group]("set_group")
             .def_method[PyAdagrad.step]("step")
             .def_method[PyAdagrad.zero_grad]("zero_grad")
@@ -1664,12 +1668,13 @@ def _large_values[dtype: DType](t: Tape[dtype]) raises -> Int:
 
     An operation that makes or reads such a value runs as a parallel
     region, so the number is a measure of the regions of a step. GPU work
-    stays on the thread that made the launches before it."""
+    stays on the thread that made the launches before it. Freed values
+    count as empty."""
     var large = 0
     for i in range(len(t)):
-        if t[t._handle(i)].device().is_gpu():
+        if t._devices[i].is_gpu():
             return -1
-        if t[t._handle(i)].size >= PARALLEL_GRAIN:
+        if t._values[i].size >= PARALLEL_GRAIN:
             large += 1
     return large
 
@@ -1837,7 +1842,9 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     @staticmethod
     def device(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return PythonObject(String(t[t._handle(Int(py=v))].device()))
+        var id = t._handle(Int(py=v))
+        t._check(id)
+        return PythonObject(String(t._devices[id.id]))
 
     @staticmethod
     def leaf(
@@ -2052,7 +2059,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         a: PythonObject,
         b: PythonObject,
     ) raises -> PythonObject:
-        """Record a binary arithmetic operation or a mean squared loss."""
+        """Record a binary arithmetic operation."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var name = String(op)
         if name == "add":
@@ -2065,8 +2072,6 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
             return _id(ag.div(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         if name == "pow":
             return _id(ag.pow(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
-        if name == "mse":
-            return _id(ag.mse(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         raise Error("Tape.op2: unknown operation ", name)
 
     @staticmethod
@@ -2302,6 +2307,8 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
                     t, x, y, reduction=reduction
                 )
             )
+        if name == "mse_loss":
+            return _id(ag.mse(t, x, y, reduction=reduction))
         if name == "l1_loss":
             return _id(ag.l1_loss(t, x, y, reduction=reduction))
         if name == "huber_loss":
@@ -2495,18 +2502,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         """A copy of a value; it raises an error if the backward pass freed
         the value."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = t._handle(Int(py=v))
-        if t[id].size == 0 and t.shape(id).__len__() > 0:
-            var n = 1
-            for d in t.shape(id):
-                n *= d
-            if n > 0:
-                raise Error(
-                    "Value.numpy: the backward pass freed ",
-                    t.name(id),
-                    "; call retain() before backward() to keep it",
-                )
-        return _to_numpy(_wide(t[id]))
+        return _to_numpy(_wide(t[t._handle(Int(py=v))]))
 
     @staticmethod
     def grad(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
@@ -2680,6 +2676,15 @@ trait _PyOptimizer(Deinitable, Movable, Writable):
     ) raises -> PythonObject:
         py_self.downcast_value_ptr[Self]()[]._native().set_group_lr_exact(
             Int(py=index), Float64(py=rate)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def scale_lr(
+        py_self: PythonObject, factor: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[]._native().scale_lr(
+            Float64(py=factor)
         )
         return PythonObject(None)
 

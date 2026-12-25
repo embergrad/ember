@@ -61,6 +61,9 @@ A struct with the `Module` trait lets you write the forward pass yourself:
 --8<-- "examples/cnn.mojo:model"
 ```
 
+The tape's type `d` is inferred from the call, so the same model trains in float32 and
+[in bfloat16](training.md#in-bfloat16).
+
 `ag.relu_` is the in-place ReLU, and `ag.reshape` does the work of `Flatten`. `ag.relu_`
 raises an error if a write to its input would change a value that the backward pass reads.
 Examples are an input of the tape and a parameter.

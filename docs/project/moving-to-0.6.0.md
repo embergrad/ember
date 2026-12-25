@@ -5,6 +5,8 @@ groups, and checkpoints that include the scheduler. Two silent mistakes in Pytho
 an error: integers that do not fit a tensor, and reading `opt.lr` when groups have different
 rates.
 
+**If you wrote your own Mojo `Module`, change the signature of its `__call__`**, as shown below.
+
 ```sh
 pip install ember-mojo==0.6.0
 ```
@@ -42,6 +44,26 @@ still sets every group, and Mojo's `opt.lr` field still mirrors the first group.
 `scale_lr` also exists in Mojo. It changes the
 current rates only, so a scheduler that computes its rates from its base rates replaces them
 at its next step.
+
+## If you wrote your own Mojo module
+
+Mojo modules now run on float32 and bfloat16 tapes with one `__call__`, so every custom `Module`
+needs a new signature. Without it, your code no longer compiles. Before:
+
+```mojo
+def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+```
+
+Now:
+
+```mojo
+def __call__[d: DType, //](self, mut tape: Tape[d], x: Value) raises -> Value:
+```
+
+Calls stay the same. If the module adds its own float32 `Parameter`, use `tape.param_cast` instead
+of `tape.param`. To train in bfloat16, pass a `Tape[DType.bfloat16]` and cast the input. The
+parameters, their gradients and the optimizer stay float32. See
+[In bfloat16](../guide/training.md#in-bfloat16).
 
 ## What is new
 

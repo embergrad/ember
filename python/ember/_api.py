@@ -92,8 +92,9 @@ def _host_array(data, dtype=None) -> np.ndarray:
             # A list that mixes integers and floats became float64 above,
             # which rounds wide integers. Go back to the original numbers.
             a = np.asarray(data, dtype=object)
-        if a.dtype.kind == "O":
-            values = [_integer(v, dtype) for v in a.flat]
+            kind = "O"
+        if kind not in "biuf":  # objects, and strings such as CSV labels
+            values = [_integer(v, dtype) for v in a.astype(object).flat]
             return np.array(values, dtype=dtype).reshape(a.shape)
         if kind in "iuf" and a.size and not np.can_cast(a.dtype, dtype):
             _integer(a.min(), dtype)

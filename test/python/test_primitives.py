@@ -93,6 +93,9 @@ def test_integers_within_limits(device):
         ("int32", np.array([0, 2**32 + 1], object)),
         ("int32", np.array([0, np.int64(2**32 + 1)], object)),
         ("int64", np.array([0, 2**63], object)),
+        ("int32", ["0", "4294967297"]),
+        ("int32", np.array([b"0", b"4294967297"])),
+        ("int64", ["0", str(2**63)]),
         # Floats: NumPy 1.26 wraps these lists, and casts arrays undefined.
         ("int32", [0, 4294967297.0]),
         ("int32", [0.5, 2**32 + 1]),
@@ -108,7 +111,7 @@ def test_integers_within_limits(device):
 def test_numbers_that_do_not_fit(device, dtype, values):
     with pytest.raises(OverflowError):
         ember.Tensor(values, device, dtype=dtype)
-    if dtype == "int32" and np.asarray(values).dtype.kind != "f":
+    if dtype == "int32" and np.asarray(values).dtype.kind in "iuO":
         with pytest.raises(OverflowError):
             ember.Tensor(values, device)
     x = ember.Tensor([3, 4], device, dtype=dtype)
@@ -125,6 +128,8 @@ def test_floats_truncate_and_mixed_lists_stay_exact(device):
     mixed = [[0.5, 2**53 + 1], [-1.5, 2**63 - 1]]
     x = ember.Tensor(mixed, device, dtype="int64")
     np.testing.assert_array_equal(x.numpy(), [[0, 2**53 + 1], [-1, 2**63 - 1]])
+    x = ember.Tensor([["0"], ["-7"]], device, dtype="int32")
+    np.testing.assert_array_equal(x.numpy(), [[0], [-7]])
     # Object arrays of integers are integers, too.
     x = ember.Tensor(np.array([[3], [HIGH]], object), device)
     assert x.dtype == "int32"

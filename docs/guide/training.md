@@ -424,6 +424,13 @@ the update, especially if you edit rates by hand.
   group. Assigning `opt.lr` changes all groups.
 - In Mojo, use `opt.group_lr_exact(1)` and `opt.set_group_lr_exact(1, 0.02)`.
   The `opt.lr` field mirrors only the first group.
+- In Mojo, `opt.scale_lr(0.5)` halves the current rate of every group and keeps
+  their ratios. Rates of 0.10 and 0.02 become 0.05 and 0.01. The factor must be
+  finite and greater than 0. If one group's new rate is invalid, no rate changes.
+
+`scale_lr` does not change the base rates of a scheduler. `StepLR` decays the
+scaled rates. `LambdaLR` and other schedules that compute each rate from the base
+replace them at the next tick.
 
 `StepLR` applies its next decay to the edited rate. In contrast,
 `LambdaLR(opt, lambda t: 1 / (1 + t))` in Python computes each new rate

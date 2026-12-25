@@ -150,6 +150,14 @@ def _mse(mut t: Tape[F32], v: List[Value]) raises -> Value:
     return mse_loss(t, v[0], v[1])
 
 
+def _mse_sum(mut t: Tape[F32], v: List[Value]) raises -> Value:
+    return mse_loss(t, v[0], v[1], reduction="sum")
+
+
+def _mse_none(mut t: Tape[F32], v: List[Value]) raises -> Value:
+    return mse_loss(t, v[0], v[1], reduction="none")
+
+
 def _reshape(mut t: Tape[F32], v: List[Value]) raises -> Value:
     return reshape(t, v[0], [6, 10])
 
@@ -431,6 +439,27 @@ def check_all_ops(mut results: TensorTestResults) raises:
         results,
         "mse",
         F.mse_loss,
+        _list(_randn(5, 37), _randn(5, 37)),
+        [True, True],
+    )
+    check_op[_mse_sum](
+        results,
+        "mse, sum",
+        ev(
+            "lambda x, y: __import__('torch').nn.functional.mse_loss(x, y,"
+            " reduction='sum')"
+        ),
+        _list(_randn(5, 37), _randn(5, 37)),
+        [True, True],
+        atol=1e-4,
+    )
+    check_op[_mse_none](
+        results,
+        "mse, none",
+        ev(
+            "lambda x, y: __import__('torch').nn.functional.mse_loss(x, y,"
+            " reduction='none')"
+        ),
         _list(_randn(5, 37), _randn(5, 37)),
         [True, True],
     )

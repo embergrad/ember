@@ -7,7 +7,7 @@ from std.sys import simd_width_of
 
 from ember.autograd import linear
 from ember.autograd.tape import Tape, Value
-from ember.nn.module import Module, _Transfer
+from ember.nn.module import Module, _check_tape, _param, _Transfer
 from ember.nn.param import Parameter, ParamRef
 from ember.ops.matmul import matmul_nt
 from ember.ops.scale import add_rows_
@@ -158,8 +158,13 @@ struct Linear[dtype_: DType](Module, Writable):
         self.weight = Parameter(_on(weight^, device))
         self.bias = Parameter(_on(Tensor[Self.dtype](1, out_features), device))
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape: [batch, in] -> [batch, out].
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -169,13 +174,15 @@ struct Linear[dtype_: DType](Module, Writable):
             The output, shape [batch, out_features].
 
         Raises:
-            An error if the input shape does not match the weight.
+            An error for an unsupported tape type, or if the input shape does
+            not match the weight.
         """
+        _check_tape[Self.dtype, d]("Linear")
         var prefix = self.name + "." if self.name else String()
-        var w = tape.param(ParamRef(self.weight), name=prefix + "weight")
+        var w = _param(tape, ParamRef(self.weight), name=prefix + "weight")
         if not self.has_bias:
             return linear(tape, x, w)
-        var b = tape.param(ParamRef(self.bias), name=prefix + "bias")
+        var b = _param(tape, ParamRef(self.bias), name=prefix + "bias")
         return linear(tape, x, w, b)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:

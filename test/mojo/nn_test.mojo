@@ -7,7 +7,7 @@ from ember.ops import gather_rows
 from ember.ops import sum as sum_all
 import ember.autograd as ag
 import ember.nn.functional as functional
-from ember.autograd import Tape
+from ember.autograd import Tape, Value
 from ember.interop import from_numpy, numpy_view
 from ember.nn import (
     Conv2d,
@@ -18,6 +18,8 @@ from ember.nn import (
     LeakyReLU,
     Linear,
     MaxPool2d,
+    Module,
+    Parameter,
     ParamRef,
     ReLU,
     Sequential,
@@ -33,6 +35,8 @@ from test.utils.compare import check_tensor as _check, to_numpy as _to_numpy
 from test.utils.test_results import TensorTestResults
 
 comptime F32 = DType.float32
+comptime F64 = DType.float64
+comptime BF16 = DType.bfloat16
 
 
 def check_mlp_against_autograd(mut results: TensorTestResults) raises:
@@ -723,8 +727,175 @@ def check_activation_modules(mut results: TensorTestResults) raises:
     results.assert_close(Float64(rejected), 3, "options checked when built")
 
 
+def _forward[
+    d: DType, //
+](model: Some[Module], mut tape: Tape[d], x: Value) raises -> Value:
+    """Call a model that is known only as a `Module`."""
+    return model(tape, x)
+
+
+def _check_rounding[
+    d: DType
+](
+    mut results: TensorTestResults,
+    model: Linear[F32],
+    y_want: Float64,
+    dw_want: Float64,
+) raises:
+    var x = Tensor[F32](1, 2)
+    x.store(0, 1.001953125)
+    x.store(1, -2.0)
+    var tape = Tape[d]()
+    var y = _forward(model, tape, tape.input(x.cast[d]()))
+    var name = String(d)
+    results.assert_close(
+        Float64(tape[y].item()), y_want, name + " output", rtol=0, atol=0
+    )
+    tape.backward(y)
+    results.assert_close(
+        Float64(model.weight.grad.load(0)),
+        dw_want,
+        name + " weight gradient",
+        rtol=0,
+        atol=0,
+    )
+    results.assert_close(
+        Float64(model.weight.value.load(0)),
+        1.0009765625,
+        name + " keeps the float32 weight",
+        rtol=0,
+        atol=0,
+    )
+
+
+def _check_refused[
+    M: Module, //, d: DType
+](mut results: TensorTestResults, model: M, name: String) raises:
+    """`model` names itself and both types, and records nothing."""
+    var tape = Tape[d]()
+    var x = tape.input(Tensor[d]([2, 1, 4, 4]))
+    var text = String()
+    try:
+        _ = model(tape, x)
+    except e:
+        text = String(e)
+    var want = String(
+        name, ": a ", M.dtype, " module cannot run on a ", d, " tape"
+    )
+    results.assert_close(Float64(Int(want in text)), 1, want)
+    results.assert_close(Float64(len(tape)), 1, name + " records nothing")
+
+
+def check_module_dtypes(mut results: TensorTestResults) raises:
+    """Float32 modules on a bfloat16 tape, and the pairs they refuse."""
+    print("\nTest: modules on tapes of another type")
+    # 1 + 2^-10 and 1 + 2^-9 are exact in float32 and round to 1 in bfloat16.
+    var fc = Linear[F32](2, 1)
+    fc.weight.value.store(0, 1.0009765625)
+    fc.weight.value.store(1, -0.5)
+    fc.bias.value.store(0, 0.25)
+    var exact = 1.0009765625 * 1.001953125 + 1.25
+    _check_rounding[BF16](results, fc, 2.25, 1)
+    # The next gradient adds to the first in float32: 1 + 1.001953125.
+    _check_rounding[F32](results, fc, Float64(Float32(exact)), 2.001953125)
+
+    # One weight in two layers: y = w (w x), dy/dw = 2 w x, all exact.
+    var a = Linear[F32](1, 1, bias=False)
+    var b = Linear[F32](1, 1, bias=False)
+    a.weight.value.store(0, 1.5)
+    b.weight = Parameter[F32](share=a.weight)
+    var weight = ParamRef(a.weight)
+    var tied = Sequential[F32]()
+    tied.append(a^)
+    tied.append(ReLU[F32]())
+    tied.append(b^)
+    var tape = Tape[BF16]()
+    var y = _forward(tied, tape, tape.input(Tensor[BF16]([1, 1], 2.0)))
+    results.assert_close(Float64(tape[y].item()), 4.5, "tied output", atol=0)
+    # The input, one weight and three outputs.
+    results.assert_close(Float64(len(tape)), 5, "a tied weight enters once")
+    tape.backward(y)
+    results.assert_close(
+        Float64(weight.grad_tensor().item()), 6, "tied gradient", atol=0
+    )
+
+    # Every layer against its function, with parameters from `param_cast`.
+    seed(5)
+    var model = Sequential[F32]()
+    model.append(Conv2d[F32](1, 4, 3, padding=1))
+    model.append(ReLU[F32](inplace=True))
+    model.append(MaxPool2d[F32](2))
+    model.append(Flatten[F32]())
+    model.append(Linear[F32](4 * 4 * 4, 8))
+    model.append(GELU[F32](approximate="tanh"))
+    model.append(LeakyReLU[F32](negative_slope=0.2))
+    model.append(SiLU[F32]())
+    model.append(ELU[F32](alpha=2.0))
+    model.append(Softplus[F32](beta=2.0, threshold=2.0))
+    model.append(Sigmoid[F32]())
+    model.append(Tanh[F32]())
+    var x = Tensor[F32]([5, 1, 8, 8])
+    x.rand()
+    x = x - 0.5
+    var params = model.parameters()
+    var t = Tape[BF16]()
+    var out = model(t, t.input(x.cast[BF16]()))
+    t.backward(ag.sum(t, out))
+    var grads = List[Tensor[F32]]()
+    for p in params:
+        grads.append(p.grad_tensor().clone())
+        p.set_has_grad(False)
+    var r = Tape[BF16]()
+    var h = r.input(x.cast[BF16]())
+    var w = r.param_cast(params[0])
+    h = ag.conv2d(r, h, w, r.param_cast(params[1]), padding=1)
+    h = ag.reshape(r, ag.max_pool2d(r, ag.relu(r, h), 2), [5, 64])
+    w = r.param_cast(params[2])
+    h = ag.linear(r, h, w, r.param_cast(params[3]))
+    h = functional.gelu(r, h, approximate="tanh")
+    h = functional.leaky_relu(r, h, negative_slope=0.2)
+    h = functional.elu(r, functional.silu(r, h), alpha=2.0)
+    h = functional.softplus(r, h, beta=2.0, threshold=2.0)
+    h = ag.tanh(r, ag.sigmoid(r, h))
+    results.assert_close(
+        _max_diff(t[out].cast[F32](), r[h].cast[F32]()),
+        0,
+        "every layer on a bfloat16 tape",
+        atol=0,
+    )
+    r.backward(ag.sum(r, h))
+    for i in range(len(params)):
+        results.assert_close(
+            _max_diff(grads[i], params[i].grad_tensor()),
+            0,
+            "bfloat16 gradient of parameter " + String(i),
+            atol=0,
+        )
+
+    _check_refused[F32](results, Linear[F64](16, 2), "Linear")
+    _check_refused[F32](results, Conv2d[F64](1, 2, 3), "Conv2d")
+    _check_refused[F32](results, ReLU[F64](), "ReLU")
+    _check_refused[F32](results, Sigmoid[F64](), "Sigmoid")
+    _check_refused[F32](results, Tanh[F64](), "Tanh")
+    _check_refused[F32](results, GELU[F64](), "GELU")
+    _check_refused[F32](results, LeakyReLU[F64](), "LeakyReLU")
+    _check_refused[F32](results, SiLU[F64](), "SiLU")
+    _check_refused[F32](results, ELU[F64](), "ELU")
+    _check_refused[F32](results, Softplus[F64](), "Softplus")
+    _check_refused[F32](results, MaxPool2d[F64](2), "MaxPool2d")
+    _check_refused[F32](results, Flatten[F64](), "Flatten")
+    # The first layer has no parameters: it must not run before the refusal.
+    var wide = Sequential[F64]()
+    wide.append(ReLU[F64]())
+    wide.append(Linear[F64](4, 2))
+    _check_refused[F32](results, wide, "Sequential")
+    # Only float32 parameters are cast, and only to bfloat16.
+    _check_refused[F32](results, Linear[BF16](4, 2), "Linear")
+    _check_refused[F64](results, Linear[F32](4, 2), "Linear")
+
+
 def check_module_state() raises:
-    from ember.nn import Buffers, ModuleState, Parameter, get_rng_state
+    from ember.nn import Buffers, ModuleState, get_rng_state
     from ember.tensor import Device
 
     var a = Linear[F32](2, 2)
@@ -804,6 +975,7 @@ def nn_test() raises:
     check_sequential(results)
     check_gelu_module(results)
     check_activation_modules(results)
+    check_module_dtypes(results)
     results.print_summary()
     if results.failed > 0:
         raise Error(String(results.failed) + " nn checks failed")

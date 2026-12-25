@@ -17,7 +17,9 @@ trait Module:
         var fc1: Linear[Self.dtype]
         var fc2: Linear[Self.dtype]
 
-        def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+        def __call__[d: DType, //](
+            self, mut tape: Tape[d], x: Value
+        ) raises -> Value:
             return self.fc2(tape, relu(tape, self.fc1(tape, x)))
 
         def parameters(self) -> List[ParamRef[Self.dtype]]:
@@ -25,13 +27,25 @@ trait Module:
             params.extend(self.fc2.parameters())
             return params^
     ```
+
+    `dtype` is the type of the parameters, and the tape's type is the type of
+    the computation. The layers of `ember.nn` run on a tape of their own type,
+    and float32 layers also run on a bfloat16 tape: their parameters, gradients
+    and optimizer stay float32. Cast the input to the tape's type. A module
+    that holds a float32 `Parameter` itself adds it with `Tape.param_cast`,
+    which works on both tapes.
     """
 
     comptime dtype: DType
     """The element type of the parameters."""
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the module on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -41,7 +55,8 @@ trait Module:
             The output.
 
         Raises:
-            An error if the input does not fit the module.
+            An error for an unsupported tape type, or if the input does not
+            fit the module.
         """
         ...
 
@@ -52,6 +67,36 @@ trait Module:
             The parameters, in a fixed order.
         """
         ...
+
+
+def _check_tape[dtype: DType, d: DType](name: StaticString) raises:
+    """Reject a tape that a `dtype` module cannot run on. Each module calls
+    this before it records anything."""
+    comptime if dtype != d and not (
+        dtype == DType.float32 and d == DType.bfloat16
+    ):
+        raise Error(
+            name,
+            ": a ",
+            dtype,
+            " module cannot run on a ",
+            d,
+            " tape; use a ",
+            dtype,
+            " tape, or a float32 module on a bfloat16 tape",
+        )
+
+
+def _param[
+    dtype: DType, d: DType, //
+](mut tape: Tape[d], p: ParamRef[dtype], *, name: String) raises -> Value:
+    """Add a layer's parameter to a tape that passed `_check_tape`."""
+    comptime if dtype == d:
+        return tape.param(rebind[ParamRef[d]](p), name=name)
+    elif dtype == DType.float32:
+        return tape.param_cast(rebind[ParamRef[DType.float32]](p), name=name)
+    else:
+        raise Error("unsupported tape type")
 
 
 struct Buffers[dtype: DType](Defaultable):

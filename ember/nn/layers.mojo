@@ -19,7 +19,7 @@ from ember.autograd import (
     tanh,
 )
 from ember.autograd.tape import Tape, Value
-from ember.nn.module import Module
+from ember.nn.module import Module, _check_tape
 from ember.nn.param import ParamRef
 from ember.ops.activation import relu as relu_eager
 from ember.ops.activation import sigmoid as sigmoid_eager
@@ -76,8 +76,13 @@ struct ReLU[dtype_: DType](Copyable, Module, Writable):
         self.training = True
         self.inplace = inplace
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -87,8 +92,10 @@ struct ReLU[dtype_: DType](Copyable, Module, Writable):
             The output.
 
         Raises:
-            An error if `inplace` is True and `relu_` refuses `x`.
+            An error for an unsupported tape type, or if `inplace` is True and
+            `relu_` refuses `x`.
         """
+        _check_tape[Self.dtype, d]("ReLU")
         if self.inplace:
             return relu_(tape, x)
         return relu(tape, x)
@@ -153,8 +160,13 @@ struct Sigmoid[dtype_: DType](Copyable, Defaultable, Module, Writable):
         """Create the layer."""
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -164,8 +176,9 @@ struct Sigmoid[dtype_: DType](Copyable, Defaultable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("Sigmoid")
         return sigmoid(tape, x)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -228,8 +241,13 @@ struct Tanh[dtype_: DType](Copyable, Defaultable, Module, Writable):
         """Create the layer."""
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -239,8 +257,9 @@ struct Tanh[dtype_: DType](Copyable, Defaultable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("Tanh")
         return tanh(tape, x)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -316,8 +335,13 @@ struct GELU[dtype_: DType](Copyable, Module, Writable):
         self.approximate = approximate
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -327,8 +351,9 @@ struct GELU[dtype_: DType](Copyable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("GELU")
         return gelu(tape, x, approximate=self.approximate)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -404,8 +429,13 @@ struct LeakyReLU[dtype_: DType](Copyable, Module, Writable):
         self.negative_slope = negative_slope
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -415,8 +445,9 @@ struct LeakyReLU[dtype_: DType](Copyable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("LeakyReLU")
         return leaky_relu(tape, x, negative_slope=self.negative_slope)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -479,8 +510,13 @@ struct SiLU[dtype_: DType](Copyable, Defaultable, Module, Writable):
         """Create the layer."""
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -490,8 +526,9 @@ struct SiLU[dtype_: DType](Copyable, Defaultable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("SiLU")
         return silu(tape, x)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -567,8 +604,13 @@ struct ELU[dtype_: DType](Copyable, Module, Writable):
         self.alpha = alpha
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -578,8 +620,9 @@ struct ELU[dtype_: DType](Copyable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("ELU")
         return elu(tape, x, alpha=self.alpha)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -662,8 +705,13 @@ struct Softplus[dtype_: DType](Copyable, Module, Writable):
         self.threshold = threshold
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -673,8 +721,9 @@ struct Softplus[dtype_: DType](Copyable, Module, Writable):
             The output.
 
         Raises:
-            An error if `x` is not on the tape.
+            An error for an unsupported tape type, or if `x` is not on the tape.
         """
+        _check_tape[Self.dtype, d]("Softplus")
         return softplus(tape, x, beta=self.beta, threshold=self.threshold)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -757,8 +806,13 @@ struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):
         self.kernel = kernel
         self.stride = stride if stride > 0 else kernel
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -768,8 +822,10 @@ struct MaxPool2d[dtype_: DType](Copyable, Module, Writable):
             The output, [batch, channels, out_h, out_w].
 
         Raises:
-            An error if `x` is not 4D or smaller than a window.
+            An error for an unsupported tape type, or if `x` is not 4D or
+            smaller than a window.
         """
+        _check_tape[Self.dtype, d]("MaxPool2d")
         return max_pool2d(tape, x, self.kernel, self.stride)
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:
@@ -841,8 +897,13 @@ struct Flatten[dtype_: DType](Copyable, Defaultable, Module, Writable):
         """Create the layer."""
         self.training = True
 
-    def __call__(self, mut tape: Tape[Self.dtype], x: Value) raises -> Value:
+    def __call__[
+        d: DType, //
+    ](self, mut tape: Tape[d], x: Value) raises -> Value:
         """Apply the layer on a tape.
+
+        Parameters:
+            d: The element type of the tape.
 
         Args:
             tape: The tape.
@@ -852,8 +913,9 @@ struct Flatten[dtype_: DType](Copyable, Defaultable, Module, Writable):
             The output, [batch, features].
 
         Raises:
-            An error if `x` has no dimensions.
+            An error for an unsupported tape type, or if `x` has no dimensions.
         """
+        _check_tape[Self.dtype, d]("Flatten")
         return reshape(tape, x, _flat_shape(tape.shape(x)))
 
     def forward(self, input: Tensor[Self.dtype]) raises -> Tensor[Self.dtype]:

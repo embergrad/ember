@@ -142,6 +142,30 @@ note = "On arrays it returns a float, or an array of row losses with `reduction=
 status = "bound"
 python = "nn.NLLLoss"
 
+["ember.nn.CrossEntropyLoss"]
+status = "bound"
+python = "nn.CrossEntropyLoss"
+
+["ember.nn.MSELoss"]
+status = "bound"
+python = "nn.MSELoss"
+
+["ember.nn.BCEWithLogitsLoss"]
+status = "bound"
+python = "nn.BCEWithLogitsLoss"
+
+["ember.nn.L1Loss"]
+status = "bound"
+python = "nn.L1Loss"
+
+["ember.nn.HuberLoss"]
+status = "bound"
+python = "nn.HuberLoss"
+
+["ember.nn.KLDivLoss"]
+status = "bound"
+python = "nn.KLDivLoss"
+
 ["ember.nn.clip_grad_norm_"]
 status = "bound"
 python = "nn.utils.clip_grad_norm_"

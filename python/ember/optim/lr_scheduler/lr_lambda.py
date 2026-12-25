@@ -12,7 +12,8 @@ class LambdaLR(_Schedule):
 
     Construction evaluates epoch zero. Recreate callbacks and their external
     state when resuming. Snapshots contain no code, and neither inspecting nor
-    restoring rates calls the functions. Callbacks must not edit the optimizer.
+    restoring rates calls the functions. Ember cannot detect a changed function.
+    Callbacks must not edit the optimizer.
 
     :param optimizer: Ember optimizer with fixed parameter groups.
     :param lr_lambda: A callable shared across groups or one per group, each

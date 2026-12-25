@@ -81,7 +81,9 @@ gradients and the optimizer stay in float32. A float32 `Module` runs on this tap
 changes: its layers call `Tape.param_cast`, which adds a float32 parameter as a bfloat16 copy,
 rounded to nearest by a cast kernel queued on the stream. At the end of the backward pass the
 tape widens the bfloat16 gradient and writes it, or adds it, to the parameter's float32
-gradient. Products and convolutions sum in float32, as do the reductions:
+gradient. A parameter that a step uses more than once, such as a tied weight, enters the tape
+once: its contributions add in bfloat16, and the tape widens their sum. Separate backward
+passes add in float32. Products and convolutions sum in float32, as do the reductions:
 `sum_rows` (the bias gradient of `linear`), `channel_sums` (that of `conv2d`), and the softmax
 of the cross-entropy.
 

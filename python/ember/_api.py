@@ -3190,10 +3190,19 @@ class _Optimizer:
 
     @property
     def lr(self) -> float:
-        """Read the first group's learning rate. Assign a finite nonnegative
+        """The learning rate that all groups share. Assign a finite nonnegative
         value to update all groups, including the next replay of existing graphs.
+
+        :raises RuntimeError: On a read while the groups have different rates.
+            Read each rate through ``param_groups``.
         """
-        return self._settings[0]["lr"]
+        rates = [group["lr"] for group in self._settings]
+        if any(rate != rates[0] for rate in rates):
+            raise RuntimeError(
+                f"the parameter groups have different learning rates {rates};"
+                ' read opt.param_groups[i]["lr"]'
+            )
+        return rates[0]
 
     @lr.setter
     def lr(self, value: float) -> None:

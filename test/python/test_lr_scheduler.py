@@ -296,7 +296,8 @@ def test_failed_constructor_is_optimizer_owned():
     opt._opt._fail_after(1)
     with pytest.raises(Exception, match="injected"):
         _Schedule(opt, (0.2, 0.3), (0.7, 0.0), (0.4, 0.5))
-    assert opt._bases == (0.1, 0.25) and opt.lr == 0.1
+    assert opt._bases == (0.1, 0.25)
+    assert [group["lr"] for group in opt.param_groups] == [0.1, 0.25]
     with pytest.raises(Exception, match="incomplete"):
         graph.replay()
     with pytest.raises(RuntimeError, match="no matching"):
@@ -320,7 +321,8 @@ def test_failed_enqueue_recovery(kind, after):
     opt._opt._fail_after(after)
     with pytest.raises(Exception, match="injected"):
         s.step()
-    assert s.last_epoch == 0 and opt.lr == 0.1
+    assert s.last_epoch == 0
+    assert [group["lr"] for group in opt.param_groups] == [0.1, 0.25]
     for action in [
         opt.step,
         graph.replay,

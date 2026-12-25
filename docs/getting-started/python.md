@@ -306,8 +306,9 @@ opt.param_groups[1]["lr"] = 0.0005
 ```
 
 Each parameter belongs to exactly one group. Group membership stays fixed.
-Learning rates must be finite and nonnegative. Reading `opt.lr` returns the
-first rate. Assigning to it sets every rate.
+Learning rates must be finite and nonnegative. Assigning to `opt.lr` sets
+every rate. Reading it works while all groups have the same rate and raises
+`RuntimeError` otherwise. Read `opt.param_groups[i]["lr"]` then.
 
 Adam groups also accept `betas`, `eps`, `weight_decay` and
 `decoupled_weight_decay`, with the names and meanings of

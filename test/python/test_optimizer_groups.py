@@ -69,8 +69,12 @@ def test_group_updates_and_clipping_match_torch(kind, device):
             second["lr"] = 0.3
         elif i == 3:
             opt.lr = 0.01
-        assert opt.lr == rates[0]
         assert (first["lr"], second["lr"]) == rates
+        if rates[0] == rates[1]:
+            assert opt.lr == rates[0]
+        else:
+            with pytest.raises(RuntimeError, match="param_groups"):
+                opt.lr
         slope = (3.0, -0.5, 0.0, 9.0)[i]
         gradient.copy_from([slope])
         run()
@@ -149,7 +153,7 @@ def test_group_checkpoint_roundtrip(kind, tmp_path):
     for bad in (np.array([0.3, np.nan]), np.array(0.1), np.array([0.3, -1.0])):
         with pytest.raises(ValueError):
             other.load_state_dict(dict(state, lr=bad))
-        assert other.lr == 0.1 and view["lr"] == 0.03
+        assert [group["lr"] for group in other.param_groups] == [0.1, 0.03]
 
 
 @pytest.mark.parametrize("kind", [ember.optim.SGD, ember.optim.Adam])

@@ -14,9 +14,10 @@ Both languages use `import ember.nn.functional as F`. In Mojo, pass the tape fir
 | `F.binary_cross_entropy_with_logits`, `nn.BCEWithLogitsLoss` | Raw scores of any shape | Probabilities from 0 to 1 in the same shape |
 | `F.l1_loss`, `nn.L1Loss`, `F.huber_loss`, `nn.HuberLoss` | Any shape | Same shape as the input |
 | `F.kl_div`, `nn.KLDivLoss` | Log-probabilities of any shape | Probabilities, or their logarithms with `log_target=True` |
-| `F.mse_loss` | Any shape | Same shape as the input |
+| `F.mse_loss`, `nn.MSELoss` | Any shape | Same shape as the input |
 
-The options on this page need Ember 0.5.5 or later. `F.mse_loss` always returns the mean.
+The options on this page need Ember 0.5.5 or later. The `reduction` of `F.mse_loss` and the loss
+classes other than `nn.NLLLoss` need 0.6.0.
 
 ## Choose a reduction
 

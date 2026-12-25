@@ -17,6 +17,7 @@ TARGET = np.array([[0.25, 1, 0.5], [0.5, 0.375, 0.125]], np.float32)
 # Each option changes the result, so a module that drops one fails.
 ELEMENTWISE = [
     (nn.BCEWithLogitsLoss, F.binary_cross_entropy_with_logits, {}),
+    (nn.MSELoss, F.mse_loss, {}),
     (nn.L1Loss, F.l1_loss, {}),
     (nn.HuberLoss, F.huber_loss, {}),
     (nn.HuberLoss, F.huber_loss, {"delta": 1.5}),
@@ -121,6 +122,7 @@ def test_cross_entropy_module_moves_its_weights():
 def test_invalid_options_fail_at_construction():
     for module in (
         nn.BCEWithLogitsLoss,
+        nn.MSELoss,
         nn.L1Loss,
         nn.HuberLoss,
         nn.KLDivLoss,

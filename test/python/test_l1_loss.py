@@ -76,7 +76,7 @@ def test_elementwise_operands(loss):
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-@pytest.mark.parametrize("loss", LOSSES)
+@pytest.mark.parametrize("loss", [*LOSSES, F.mse_loss])
 def test_elementwise_target_only_and_update(device, loss):
     torch = pytest.importorskip("torch")
     if device == "gpu" and not ember.gpu_count():
@@ -111,6 +111,7 @@ def test_elementwise_target_only_and_update(device, loss):
     "loss,options",
     [
         (F.l1_loss, {}),
+        (F.mse_loss, {}),
         (F.huber_loss, {"delta": 1.5}),
         (F.kl_div, {}),
         (F.kl_div, {"log_target": True}),

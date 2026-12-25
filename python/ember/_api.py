@@ -1677,24 +1677,30 @@ def kl_div(input, target, *, reduction: str = "mean", log_target: bool = False):
     return _elementwise_loss("kl_div", input, target, reduction, bool(log_target))
 
 
-def mse_loss(prediction, target):
-    """The mean squared error.
+def mse_loss(prediction, target, *, reduction: str = "mean"):
+    """The squared difference of each element, as
+    `torch.nn.functional.mse_loss`.
 
-    :param prediction: Predicted array or tape value.
-    :param target: Matching array, or a tensor or value for a taped prediction.
-    :return: Scalar tape value for a taped prediction, or a float for arrays.
+    The operands follow `binary_cross_entropy_with_logits`: if one is a tape
+    value, the other can be a value, `Parameter`, float32 `Tensor` or array of
+    the same shape, and both can get gradients.
+
+    :param prediction: Predictions of any shape.
+    :param target: Values of the same shape.
+    :param reduction: ``"mean"`` over all elements, ``"sum"`` or ``"none"``.
+    :return: Tape value if an operand is one. For arrays, a float, or a float32
+        array with ``reduction="none"``.
     """
-    if isinstance(prediction, Value):
-        if not isinstance(target, Value):
-            if not isinstance(target, Tensor) and prediction.device != "cpu":
-                target = Tensor(np.asarray(target, np.float32), prediction.device)
-            target = prediction._tape.input(target)
-        return prediction._op2("mse", target)
+    if isinstance(prediction, Value) or isinstance(target, Value):
+        return _elementwise_loss("mse_loss", prediction, target, reduction)
+    _loss_reduction("mse_loss", reduction)
     p, t = _f32(prediction), _f32(target)
     if p.shape != t.shape or not p.size:
         raise ValueError("mse_loss requires matching, non-empty shapes")
     d = p - t
-    return float(np.mean(d * d))
+    if reduction == "none":
+        return np.asarray(d * d)
+    return float(np.sum(d * d) if reduction == "sum" else np.mean(d * d))
 
 
 def seed(value: int) -> None:
@@ -2266,6 +2272,24 @@ class BCEWithLogitsLoss(Module):
         :param target: Probabilities from 0 to 1, of the same shape.
         """
         return binary_cross_entropy_with_logits(input, target, reduction=self.reduction)
+
+
+class MSELoss(Module):
+    """`nn.functional.mse_loss` with a fixed reduction, as `torch.nn.MSELoss`.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(self, *, reduction: str = "mean") -> None:
+        self.reduction = _loss_reduction("MSELoss", reduction)
+
+    def forward(self, input, target):
+        """The squared error of the predictions.
+
+        :param input: Predictions of any shape.
+        :param target: Values of the same shape.
+        """
+        return mse_loss(input, target, reduction=self.reduction)
 
 
 class L1Loss(Module):

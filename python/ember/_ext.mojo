@@ -2052,7 +2052,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         a: PythonObject,
         b: PythonObject,
     ) raises -> PythonObject:
-        """Record a binary arithmetic operation or a mean squared loss."""
+        """Record a binary arithmetic operation."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
         var name = String(op)
         if name == "add":
@@ -2065,8 +2065,6 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
             return _id(ag.div(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         if name == "pow":
             return _id(ag.pow(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
-        if name == "mse":
-            return _id(ag.mse(t, t._handle(Int(py=a)), t._handle(Int(py=b))))
         raise Error("Tape.op2: unknown operation ", name)
 
     @staticmethod
@@ -2302,6 +2300,8 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
                     t, x, y, reduction=reduction
                 )
             )
+        if name == "mse_loss":
+            return _id(ag.mse(t, x, y, reduction=reduction))
         if name == "l1_loss":
             return _id(ag.l1_loss(t, x, y, reduction=reduction))
         if name == "huber_loss":

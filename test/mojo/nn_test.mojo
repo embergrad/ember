@@ -78,9 +78,9 @@ def check_mlp_against_autograd(mut results: TensorTestResults) raises:
     var x = tape.leaf(from_numpy[F32](x_np), name="x")
     var logits = fc2(tape, functional.relu(tape, fc1(tape, x)))
     var loss = functional.cross_entropy(tape, logits, labels)
+    _check(results, "logits", tape[logits], t_logits)
     tape.backward(loss)
 
-    _check(results, "logits", tape[logits], t_logits)
     results.assert_close(
         Float64(tape[loss].item()), Float64(py=t_loss.item()), "loss", rtol=1e-5
     )

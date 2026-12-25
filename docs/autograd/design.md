@@ -148,8 +148,8 @@ pass uses this to free memory, as PyTorch frees its saved tensors:
 - After each node, it frees the gradient of the node's output, and the values that no later
   node reads.
 - Inputs, leaves, parameters and the loss stay. `tape.retain(v)` keeps a value and its
-  gradient, as `retain_grad` does in PyTorch. `tape.shape(v)` gives the shape of a freed
-  value.
+  gradient, as `retain_grad` does in PyTorch. Reading a freed value
+  raises an error, but `tape.shape(v)` still gives its shape.
 
 `ag.relu_(tape, x)` overwrites `x` in place, as `torch.relu_`, so a convolution and its ReLU
 hold one tensor instead of two. It frees `x`. It raises an error if `x` is an input, a

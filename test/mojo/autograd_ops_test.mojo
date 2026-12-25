@@ -670,6 +670,15 @@ def _conv_relu_(mut t: Tape[F32], v: List[Value]) raises -> Value:
     return relu_(t, conv2d(t, v[0], v[1], v[2], padding=1))
 
 
+def _freed(tape: Tape[F32], v: Value) -> Bool:
+    """Whether reading `v` raises the error for freed values."""
+    try:
+        _ = tape[v].size
+    except e:
+        return "retain()" in String(e)
+    return False
+
+
 def check_relu_inplace(mut results: TensorTestResults) raises:
     """relu_ against torch, the memory it saves and the uses it refuses."""
     print("\nTest: relu_ in place")
@@ -705,7 +714,7 @@ def check_relu_inplace(mut results: TensorTestResults) raises:
     results.assert_close(
         Float64(tape.peak_bytes()), Float64(before), "no extra memory"
     )
-    results.assert_close(Float64(tape[z].size), 0, "input freed")
+    results.assert_close(Float64(_freed(tape, z)), 1, "input freed")
     results.assert_close(Float64(tape[y].load(3)), 0, "output relu'd")
 
     # Refused: an input or leaf, a kept value, a retained value, a used one.
@@ -805,14 +814,16 @@ def check_freeing(mut results: TensorTestResults) raises:
     var made = tape.value_bytes()
     tape.backward(loss)
 
-    results.assert_close(Float64(tape[z].size), 0, "unread value freed")
-    results.assert_close(Float64(tape[h].size), 0, "kept value freed")
+    results.assert_close(Float64(_freed(tape, z)), 1, "unread value freed")
+    results.assert_close(Float64(_freed(tape, h)), 1, "kept value freed")
     results.assert_close(Float64(tape.has_grad(h)), 0, "gradient freed")
     results.assert_shape_equal(tape.shape(h), [6, 8], "shape after free")
     results.assert_close(Float64(tape[kept].size), 18, "retained value")
     results.assert_close(Float64(tape.grad(kept).load(7)), 1, "retained grad")
     results.assert_close(Float64(tape[loss].size), 1, "loss stays")
     results.assert_close(Float64(tape[x].size), 30, "input stays")
+    var empty = tape.input(Tensor[F32]([0, 3]))
+    results.assert_close(Float64(tape[empty].size), 0, "empty value reads")
     results.assert_close(Float64(tape[w1].size), 40, "leaf stays")
     results.assert_close(
         Float64(tape.peak_bytes() < made + tape.grad_bytes()),

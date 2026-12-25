@@ -1668,12 +1668,13 @@ def _large_values[dtype: DType](t: Tape[dtype]) raises -> Int:
 
     An operation that makes or reads such a value runs as a parallel
     region, so the number is a measure of the regions of a step. GPU work
-    stays on the thread that made the launches before it."""
+    stays on the thread that made the launches before it. Freed values
+    count as empty."""
     var large = 0
     for i in range(len(t)):
-        if t[t._handle(i)].device().is_gpu():
+        if t._devices[i].is_gpu():
             return -1
-        if t[t._handle(i)].size >= PARALLEL_GRAIN:
+        if t._values[i].size >= PARALLEL_GRAIN:
             large += 1
     return large
 
@@ -1743,26 +1744,6 @@ def _run_layers[
 
 def _id(v: Value) -> PythonObject:
     return PythonObject(v.id)
-
-
-def _readable[
-    dtype: DType, //
-](t: Tape[dtype], v: PythonObject, reader: StaticString) raises -> Value:
-    """The handle of a value; it raises an error if the backward pass freed
-    the value. A freed value has no data, but its shape still has elements."""
-    var id = t._handle(Int(py=v))
-    if t[id].size == 0:
-        var n = 1
-        for d in t.shape(id):
-            n *= d
-        if n > 0:
-            raise Error(
-                reader,
-                ": the backward pass freed ",
-                t.name(id),
-                "; call retain() before backward() to keep it",
-            )
-    return id
 
 
 def _class_weight(weight: PythonObject) raises -> Optional[Tensor[F32]]:
@@ -1855,13 +1836,15 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         ref s = dst.downcast_value_ptr[PyTensor]()[]
         if s.is_int:
             raise Error("Tensor.copy_from: the tensor must be float32")
-        s.f.copy_from(_wide(t[_readable(t, v, "Tensor.copy_from")]))
+        s.f.copy_from(_wide(t[t._handle(Int(py=v))]))
         return PythonObject(None)
 
     @staticmethod
     def device(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return PythonObject(String(t[t._handle(Int(py=v))].device()))
+        var id = t._handle(Int(py=v))
+        t._check(id)
+        return PythonObject(String(t._devices[id.id]))
 
     @staticmethod
     def leaf(
@@ -2519,7 +2502,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         """A copy of a value; it raises an error if the backward pass freed
         the value."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        return _to_numpy(_wide(t[_readable(t, v, "Value.numpy")]))
+        return _to_numpy(_wide(t[t._handle(Int(py=v))]))
 
     @staticmethod
     def grad(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
@@ -2543,7 +2526,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     @staticmethod
     def item(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = _readable(t, v, "Value.item")
+        var id = t._handle(Int(py=v))
         if t[id].size != 1:
             raise Error(
                 "Value.item: ", t.name(id), " has ", t[id].size, " elements"

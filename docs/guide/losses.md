@@ -139,13 +139,9 @@ To get the mean over the rows that count, divide the sum by their number or by t
 summed weights. `rows.mean()` also counts the ignored rows.
 
 **Read the losses of the rows before `backward`**, for example to log them. If you reduce
-`rows` to a scalar first, the backward pass frees `rows`:
-
-- In Python, `rows.numpy()` then raises an error that tells you to call `retain()`.
-- In Mojo, `tape[rows]` does not raise. It is an empty tensor, and **a sum over it is 0**, so
-  check your code for such reads.
-
-The same applies to a one-element loss that you add to another before `backward`.
+`rows` to a scalar first, the backward pass frees `rows`.
+`rows.numpy()` in Python and `tape[rows]` in Mojo then raise an error that tells you to call
+`retain()`. The same applies to a one-element loss that you add to another before `backward`.
 
 To read them afterwards, call `rows.retain()` in Python or `tape.retain(rows)` in Mojo before
 `backward`. In Mojo, `tape.backward(rows, factors)` keeps `rows`, because it starts there.

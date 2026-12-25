@@ -1,9 +1,9 @@
 # Moving to 0.6.0
 
 Ember 0.6.0 adds a class for every loss function, learning-rate scaling across parameter
-groups, and checkpoints that include the scheduler. Three silent mistakes in Python now raise
-an error: integers that do not fit a tensor, reading `opt.lr` when groups have different
-rates, and reading a one-element loss that the backward pass freed.
+groups, and checkpoints that include the scheduler. Silent mistakes now raise an
+error: in Python, integers that do not fit a tensor and reading `opt.lr` when groups have
+different rates, and in both languages, reading a value that the backward pass freed.
 
 **If you wrote your own Mojo `Module`, change the signature of its `__call__`**, as shown below.
 
@@ -47,8 +47,9 @@ at its next step.
 
 ## If you read a loss after backward
 
-In Python, `numpy()` now raises an error for a one-element value that the backward pass freed.
-Before, it returned an empty array. This happens to a loss that you combine with others:
+Reading a value that the backward pass freed now always raises an error. Before, `tape[value]` in
+Mojo gave an empty tensor, so a sum over it was 0, and `numpy()` in Python gave an empty array for
+a one-element value. This happens to a loss that you combine with others:
 
 ```python
 ce = F.cross_entropy(logits, labels)
@@ -57,8 +58,8 @@ ce.retain()  # keeps ce readable after backward
 print(ce.item())
 ```
 
-The value you call `backward` on always stays readable. `item()` and `copy_from` already raised
-an error and now also tell you to call `retain()`.
+In Mojo, call `tape.retain(ce)`. The value you call `backward` on always stays readable. The same
+error appears if you read the input of `relu_`, which overwrites it: use the result instead.
 
 ## If you wrote your own Mojo module
 

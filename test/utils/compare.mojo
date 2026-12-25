@@ -42,7 +42,7 @@ def check_tensor(
     var want_np = to_np(want)
     var flat = want_np.flatten()
     if got.size != Int(py=flat.size):
-        # A value that the backward pass freed is empty.
+        # The loop below compares only the elements of `got`.
         results.assert_close(
             Float64(got.size),
             Float64(py=flat.size),

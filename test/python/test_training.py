@@ -336,7 +336,7 @@ def test_freed_scalar_raises_and_empty_values_read(device):
         if retain:
             loss.retain()
         (loss * 2).backward()
-        assert loss.shape == ()
+        assert loss.shape == () and loss.device.startswith(device)
         if retain:
             assert loss.numpy().shape == () and loss.numpy() == loss.item() == 2.5
             out.copy_from(loss)

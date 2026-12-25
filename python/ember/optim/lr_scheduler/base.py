@@ -19,6 +19,9 @@ class _Progress:
 
 class _Schedule:
     _history_keys = ()
+    _in_sequence = False
+    """Whether a SequentialLR advances this schedule. Its own state is then
+    only part of the schedule."""
 
     def __init__(
         self, optimizer, rates=None, momentum=(), bases=None, *, integers=(), floats=()

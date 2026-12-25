@@ -72,6 +72,7 @@ class SequentialLR(_Schedule):
             floats=initial.floats,
         )
         for i, child in enumerate(children):
+            child._in_sequence = True
             child._progress = (
                 initial if i == active else replace(child._progress, epoch=-1)
             )

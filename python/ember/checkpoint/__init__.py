@@ -76,6 +76,8 @@ def _check_scheduler(scheduler, optimizer):
         raise TypeError("expected an Ember learning-rate scheduler")
     if scheduler.optimizer is not optimizer:
         raise ValueError("scheduler belongs to another optimizer")
+    if scheduler._in_sequence:
+        raise ValueError("scheduler is a child of a SequentialLR: pass the sequence")
 
 
 def _detached(scheduler, optimizer, settings):
@@ -137,7 +139,8 @@ def save(path, model, optimizer, *, step: int, scheduler=None) -> None:
     :param scheduler: Learning-rate scheduler of this optimizer to save in the
         same file. For ``SequentialLR`` pass the sequence, not a child.
     :raises ValueError: If the step does not fit a nonnegative signed 64-bit
-        integer or the scheduler belongs to another optimizer.
+        integer, or the scheduler belongs to another optimizer or is a child
+        of a ``SequentialLR``.
     """
     if type(step) is not int or not 0 <= step < 2**63:
         raise ValueError("step must be a nonnegative signed 64-bit integer")
@@ -264,8 +267,9 @@ def load(path, model, optimizer, *, scheduler=None) -> int:
         progress. Omit it for a file without one. Load a separately saved
         state afterwards with the scheduler's ``load_state_dict``.
     :return: Number of completed steps.
-    :raises ValueError: If the checkpoint is invalid or incompatible, or only
-        one of the file and the call has a scheduler.
+    :raises ValueError: If the checkpoint is invalid or incompatible, only one
+        of the file and the call has a scheduler, or the scheduler is a child
+        of a ``SequentialLR``.
     """
     try:
         expected = _expected(path, model, optimizer)

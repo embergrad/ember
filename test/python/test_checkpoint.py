@@ -692,6 +692,55 @@ def test_scheduler_argument_must_match_the_optimizer_and_file(tmp_path):
     same_bits(run.state(3), before)
 
 
+def test_child_of_a_sequence_is_refused(tmp_path):
+    # Without the sequence's own progress, its next tick would start again.
+    run = Run.start("warmup_cosine-Adam", "cpu")
+    run.advance(1)
+    run.save(tmp_path / "run", 1)
+    path = tmp_path / "run-joint.npz"
+    good, before = path.read_bytes(), run.state(1)
+    active, inactive = run.schedule._schedulers
+    assert (active.last_epoch, inactive.last_epoch) == (1, -1)
+    for child in (active, inactive):
+        with pytest.raises(ValueError, match="pass the sequence"):
+            ember.checkpoint.save(path, run.model, run.opt, step=1, scheduler=child)
+        assert path.read_bytes() == good
+        with pytest.raises(ValueError, match="pass the sequence"):
+            ember.checkpoint.load(path, run.model, run.opt, scheduler=child)
+        same_bits(run.state(1), before)
+    assert run.load_joint(path) == 1
+    same_bits(run.state(1), before)
+
+
+@DEVICES
+def test_start_a_new_schedule_from_a_joint_file(tmp_path, device):
+    source = Run.start("step-SGD", device)
+    for k in range(1, 5):
+        source.advance(k)
+    source.save(tmp_path / "run", 4)
+
+    run = Run("step-SGD", device, rates=(0.7, 0.3))
+    assert run.load_joint(tmp_path / "run-joint.npz") == 4
+    # The old schedule brings its bases, 0.1 and 0.02. The rates are halved.
+    assert run.opt._bases == RATES
+    if device == "replay":
+        stale = ember.capture(run._update)
+    saved = run.opt.state_dict()
+    run.opt.load_state_dict(saved)
+    same_bits(run.opt.state_dict(), saved)
+    if device == "replay":
+        with pytest.raises(Exception, match="recapture"):
+            stale.replay()
+
+    # LambdaLR sets the rates from the bases, already when it is built.
+    run.schedule = lambdas(run.opt)
+    assert run.schedule.state_dict(step=4)["bases"].tolist() == [0.05, 0.01]
+    run.ready()
+    # This case ticks after update 6.
+    used = [tuple(run.advance(k)[f"{k}.update.used"]) for k in (5, 6, 7)]
+    assert used == [(0.05, 0.01), (0.05, 0.01), (0.025, 0.005)]
+
+
 def test_mismatched_or_damaged_sidecar_never_resumes(tmp_path):
     def saved(case, *updates):
         run = Run.start(case, "cpu")

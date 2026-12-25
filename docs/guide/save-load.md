@@ -227,7 +227,8 @@ raises a `ValueError` for a mismatch or a damaged file. This happens **before
 anything changes**: the model, optimizer, scheduler and random state stay as
 they were. The checks cannot tell two runs with identical configurations
 apart. Loading also raises a `ValueError` if the file has a scheduler and you
-pass none, or the reverse. Ember 0.5.7 and earlier cannot read a file that
+pass none, or the reverse. With `SequentialLR`, pass the sequence: both calls
+refuse one of its children. Ember 0.5.7 and earlier cannot read a file that
 contains a scheduler. Files saved without one keep their layout.
 
 ### Load a separate scheduler file
@@ -258,9 +259,11 @@ damaged file a `ValueError` or `zipfile.BadZipFile`, and a missing one a
 To replace the schedule, restore the optimizer first and then construct the
 new scheduler. If the file contains a scheduler, load it with that one, then
 call `opt.load_state_dict(opt.state_dict())` so that the new schedule does not
-take over its base rates. Optimizer state v3 keeps the current rates but
-no scheduler progress or PyTorch `initial_lr`. The restored rates become
-the new bases unless the schedule supplies its own, as `OneCycleLR` does.
+take over its base rates. This call copies the optimizer buffers to the host
+and back, and GPU graphs must be recaptured afterwards. Optimizer state v3
+keeps the current rates but no scheduler progress or PyTorch `initial_lr`. The
+restored rates become the new bases unless the schedule supplies its own, as
+`OneCycleLR` does.
 
 ## Optimizer state format
 

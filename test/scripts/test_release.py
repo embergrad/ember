@@ -4,6 +4,7 @@ Runs without Mojo or the extension: python3 -m unittest discover -s test/scripts
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,37 @@ GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
 }
+
+PROJECT = """\
+[project]
+name = "ember-mojo"
+version = "0.5.3"
+description = "Tensors"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+ember-build = "ember_build:main"
+
+[project.urls]
+Source = "https://github.com/nico-byte/ember"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/ember"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"ember" = "ember"
+"python/ember_backend.py" = "ember_backend.py"
+"python/ember_build.py" = "ember_build.py"
+"scripts/map_generic.mojo.in" = "ember/map_generic.mojo.in"
+
+[tool.uv]
+package = false
+"""
 
 
 class MappingTest(unittest.TestCase):
@@ -133,10 +165,8 @@ class RepositoryTest(unittest.TestCase):
         self.saved = release.ROOT, release.PYPROJECT
         release.ROOT, release.PYPROJECT = self.root, self.root / "pyproject.toml"
         self.git("init", "-q", "-b", "master")
-        release.PYPROJECT.write_text(
-            '[project]\nname = "ember-mojo"\nversion = "0.5.3"\n\n'
-            '[project.urls]\nSource = "https://github.com/nico-byte/ember"\n'
-        )
+        release.PYPROJECT.write_text(PROJECT)
+        self.git("add", "pyproject.toml")
         for subject, tag in [
             ("First", "v0.4.6"),
             ("Second", "v0.5.0"),
@@ -241,6 +271,149 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("--prerelease", cmd)
         self.assertIn("dist/ember_mojo-0.5.4a1-*.whl dist/ember_mojo-0.5.4a1.tar.gz", cmd)
         self.assertNotIn("--prerelease", release.github_release_command(parse_version("0.5.4")))
+
+
+class PostReleaseTest(unittest.TestCase):
+    """Dry runs and real releases of a copy of the script in a throwaway repository."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.env = {**os.environ, **GIT_ENV, "UV_OFFLINE": "1"}
+        self.git("init", "-q", "-b", "master")
+        (self.root / "scripts").mkdir()
+        shutil.copy(SCRIPTS / "release.py", self.root / "scripts")
+        for path in [
+            "ember/ops.mojo",
+            "python/ember/__init__.py",
+            "python/ember/optim.py",
+            "python/ember_backend.py",
+            "python/ember_build.py",
+            "python/README.md",
+            "scripts/map_generic.mojo.in",
+            "docs/guide.md",
+        ]:
+            self.write(path, "# first\n")
+        self.write(".gitignore", "__pycache__/\n")
+        self.write("pyproject.toml", PROJECT)
+        self.commit("First")
+        self.git("tag", "-a", "v0.5.3", "-m", "v0.5.3")
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.root, env=self.env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def write(self, path, text):
+        """Write a file, or delete it if the text is None."""
+        file = self.root / path
+        if text is None:
+            file.unlink()
+        else:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+
+    def commit(self, subject):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", subject)
+
+    def release(self, *args):
+        return subprocess.run(
+            [sys.executable, "scripts/release.py", *args],
+            cwd=self.root,
+            env=self.env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def state(self):
+        return self.git("rev-parse", "HEAD"), self.git("tag"), self.git("status", "--porcelain")
+
+    def assert_refused(self, version, *reasons):
+        before = self.state()
+        for args in ([version, "--dry-run"], [version]):
+            result = self.release(*args)
+            self.assertEqual(result.returncode, 1, (args, result.stdout, result.stderr))
+            for reason in reasons:
+                self.assertIn(reason, result.stderr)
+            self.assertEqual(self.state(), before, args)
+
+    def assert_released(self, version, package):
+        before = self.state()
+        dry = self.release(version, "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(self.state(), before)
+        real = self.release(version)
+        self.assertEqual(real.returncode, 0, real.stderr)
+        self.assertEqual(self.git("rev-parse", f"v{version}^{{commit}}"), self.git("rev-parse", "HEAD"))
+        self.assertIn(f'version = "{package}"', self.git("show", "HEAD:pyproject.toml"))
+
+    def test_base_version_must_be_released(self):
+        self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "v0.5.4-alpha.1")
+        self.write("docs/guide.md", "# second\n")
+        self.commit("Guide")
+        self.assert_refused("0.5.4.post1", "needs the release 0.5.4")
+        self.assert_refused("0.6.0.post1", "needs the release 0.6.0")
+
+    def test_changed_package_is_refused(self):
+        def project(old, new):
+            self.assertEqual(PROJECT.count(old), 1, old)
+            return PROJECT.replace(old, new)
+
+        cases = [
+            ("ember/ops.mojo", "# second\n", "ember/ops.mojo"),
+            ("ember/nn/new.mojo", "# new\n", "ember/nn/new.mojo"),
+            ("python/ember/optim.py", None, "python/ember/optim.py"),
+            ("python/ember_backend.py", "# second\n", "python/ember_backend.py"),
+            ("python/ember_build.py", "# second\n", "python/ember_build.py"),
+            ("scripts/map_generic.mojo.in", "# second\n", "scripts/map_generic.mojo.in"),
+            (".gitignore", "python/ember/optim.py\n", ".gitignore"),
+            ("hatch.toml", "[build.targets.wheel]\nexclude = ['optim.py']\n", "hatch.toml"),
+        ]
+        for old, new, field in [
+            ("dependencies = []", 'dependencies = ["numpy"]', "project.dependencies"),
+            ('">=3.10"', '">=3.11"', "project.requires-python"),
+            ("ember_build:main", "ember_build:other", "project.scripts"),
+            ("hatchling>=1.26", "hatchling>=1.27", "build-system"),
+            ('packages = ["python/ember"]', 'packages = ["python/ember"]\nexclude = ["optim.py"]', "tool.hatch"),
+        ]:
+            cases.append(("pyproject.toml", project(old, new), f"pyproject.toml: {field}"))
+        for path, text, reason in cases:
+            with self.subTest(reason):
+                self.write(path, text)
+                self.commit("Change")
+                self.assert_refused("0.5.3.post1", "same code as 0.5.3", f"  {reason}\n")
+                self.git("reset", "-q", "--hard", "v0.5.3")
+
+    def test_metadata_and_docs_are_released(self):
+        text = PROJECT.replace("Tensors", "Tensors in Mojo").replace("nico-byte", "embergrad")
+        self.write("pyproject.toml", text)
+        self.write("python/README.md", "# second\n")
+        self.write("docs/guide.md", "# second\n")
+        self.write("scripts/other.py", "# new\n")
+        self.commit("New links")
+        self.assert_released("0.5.3.post1", "0.5.3.post1")
+        self.write("docs/guide.md", "# third\n")
+        self.commit("Guide")
+        self.assert_released("0.5.3.post2", "0.5.3.post2")
+
+    def test_later_post_release_compares_with_the_base(self):
+        self.write("ember/ops.mojo", "# second\n")
+        self.commit("Code in a post-release tagged by hand")
+        self.git("tag", "-a", "v0.5.3.post1", "-m", "v0.5.3.post1")
+        self.write("docs/guide.md", "# second\n")
+        self.commit("Guide")
+        self.assert_refused("0.5.3.post2", "differ from v0.5.3:", "ember/ops.mojo")
+
+    def test_other_releases_may_change_code(self):
+        self.write("ember/ops.mojo", "# second\n")
+        self.commit("Code")
+        self.assert_released("0.5.4-alpha.1", "0.5.4a1")
+        self.write("ember/ops.mojo", "# third\n")
+        self.commit("More code")
+        self.assert_released("0.5.4", "0.5.4")
 
 
 class CommandLineTest(unittest.TestCase):

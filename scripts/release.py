@@ -18,7 +18,9 @@ for pyproject.toml, uv.lock, the wheel, the sdist and PyPI. Either spelling is
 accepted as input; tags always use the first.
 
 A post-release such as 0.5.7.post1 republishes a release with new metadata or
-docs and the same code. It is spelled the same way everywhere.
+docs and the same code. It is spelled the same way everywhere. It needs the tag of
+its base version (v0.5.7), and the installed code, dependencies and packaging rules
+must be the same as in that tag. This holds for .post2 and later too.
 
 A release:
 
@@ -325,6 +327,45 @@ def github_release_command(version: Version) -> str:
 # Release
 # --------------------------------------------------------------------------- #
 
+# [project] fields that only describe the package. A post-release may change them.
+DESCRIPTIVE = {
+    "version", "description", "readme", "license", "license-files",
+    "authors", "maintainers", "keywords", "classifiers", "urls",
+}  # fmt: skip
+
+
+def package_rules(rev: str) -> dict:
+    """The parts of pyproject.toml at a commit that decide what gets installed."""
+    config = tomllib.loads(git("show", f"{rev}:pyproject.toml"))
+    rules = {f"project.{k}": v for k, v in config["project"].items() if k not in DESCRIPTIVE}
+    rules["build-system"] = config["build-system"]
+    rules["tool.hatch"] = config["tool"]["hatch"]
+    return rules
+
+
+def check_post_release(version: Version) -> None:
+    """The base version is released, and HEAD installs the same code as its tag."""
+    base = f"refs/tags/v{version.base}"
+    if not git("rev-parse", "-q", "--verify", base, check=False):
+        raise ReleaseError(
+            f"{version.git} needs the release {version.base}, "
+            f"but there is no tag v{version.base}."
+        )
+    old, new = package_rules(base), package_rules("HEAD")
+    changed = [f"pyproject.toml: {k}" for k in sorted(old | new) if old.get(k) != new.get(k)]
+    wheel = old["tool.hatch"]["build"]["targets"]["wheel"]
+    # Hatchling leaves out files that .gitignore lists, and hatch.toml overrides tool.hatch.
+    paths = [*wheel["packages"], *wheel["force-include"], ".gitignore", "hatch.toml"]
+    changed += git("diff-tree", "-r", "--name-only", base, "HEAD", "--", *paths).splitlines()
+    if changed:
+        shown = "".join(f"\n  {name}" for name in changed[:10])
+        more = f"\n  ... and {len(changed) - 10} more" if len(changed) > 10 else ""
+        raise ReleaseError(
+            f"{version.git} must install the same code as {version.base}, "
+            f"but these differ from v{version.base}:{shown}{more}\n"
+            "Release the changes as a new version."
+        )
+
 
 def check_can_release(version: str) -> Version:
     check_repo_state()
@@ -342,6 +383,8 @@ def check_version(text: str) -> Version:
         raise ReleaseError(
             f"{version.git} is not higher than the last release {tags[0][1:]}."
         )
+    if version.post:
+        check_post_release(version)
     return version
 
 

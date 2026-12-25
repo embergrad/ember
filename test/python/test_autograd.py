@@ -32,6 +32,25 @@ def test_accumulate_and_reset(device):
             Tape().backward(tape.param(p))
 
 
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_dense_product_retains_rounded_seed_and_accumulates(device, dtype):
+    torch = pytest.importorskip("torch")
+    a = np.array([1.25, -3, 7, 0, 2.5, -0.5], np.float32)
+    b = np.array([-2, 4, 0.5, 3, -1.5, 8], np.float32)
+    p, q = (ember.nn.Parameter(x, device=device) for x in (a, b))
+    tape = Tape(dtype)
+    for step in (1, 2):
+        y = (tape.param(p) * tape.param(q)).retain()
+        y.mean().backward()
+        # Round the sixth to the tape type *before* each multiplication.
+        seed = torch.full((6,), 1 / 6, dtype=getattr(torch, dtype))
+        np.testing.assert_array_equal(y.grad, seed.float().numpy())
+        for param, other in ((p, b), (q, a)):
+            grad = seed * torch.tensor(other, dtype=seed.dtype)
+            np.testing.assert_array_equal(param.grad, step * grad.float().numpy())
+        tape.reset()
+
+
 def test_saved_alias_and_unreachable_branch(device):
     data = ember.Tensor(np.ones((3, 4), dtype=np.float32), device=device)
     p = ember.nn.Parameter(np.ones((2, 2)), device=device)

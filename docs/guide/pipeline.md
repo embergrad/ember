@@ -33,6 +33,9 @@ repository root in a shell with Ember installed.
 
 - Write every element in `fill`. The NumPy arrays are borrowed for the
   callback only. Never retain, resize or access them outside it.
+- Give labels that need more than 32 bits an `int64` slot. `fill` writes
+  into NumPy arrays of the slot's dtype, so NumPy can wrap a wide label
+  in an `int32` slot before Ember sees it.
 - Return owned results from `read` if you need them after slot reuse.
   Keep all model updates in `launch`. The next batch may already be
   staged when a result arrives. If staging fails, the current step may

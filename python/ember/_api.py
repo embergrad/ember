@@ -60,19 +60,23 @@ def _f32(x) -> np.ndarray:
     return np.asarray(x, dtype=np.float32, order="C")
 
 
-def _check_integers(values, dtype) -> None:
-    limits = np.iinfo(dtype)
-    for value in values:
-        if not limits.min <= value <= limits.max:
-            raise OverflowError(
-                f"integer {value} does not fit in {dtype}"
-                + ("; use an int64 tensor" if dtype == "int32" else "")
-            )
+def _integer(value, dtype) -> int:
+    """A host number truncated to an integer that fits `dtype`."""
+    if isinstance(value, (float, np.floating)) and not math.isfinite(value):
+        raise OverflowError(f"{value} does not fit in {dtype}")
+    value = int(value)
+    bits = 31 if dtype == "int32" else 63
+    if not -(1 << bits) <= value < 1 << bits:
+        raise OverflowError(
+            f"integer {value} does not fit in {dtype}"
+            + ("; use an int64 tensor" if dtype == "int32" else "")
+        )
+    return value
 
 
 def _host_array(data, dtype=None) -> np.ndarray:
     """A C-ordered host array of `dtype`, inferred from the data if omitted.
-    Integers outside an integer `dtype` raise instead of wrapping."""
+    Numbers outside an integer `dtype` raise. NumPy 1.26 would wrap some."""
     a = np.asarray(data)
     kind = a.dtype.kind
     if dtype is None:
@@ -84,12 +88,16 @@ def _host_array(data, dtype=None) -> np.ndarray:
         else:
             dtype = "bool" if kind == "b" else "float32"
     if dtype in ("int32", "int64"):
-        if kind in "iu" and a.size and not np.can_cast(a.dtype, dtype):
-            _check_integers((int(a.min()), int(a.max())), dtype)
-        elif kind == "f":
-            # A list such as [2**63, -1] became float64 above. Convert the
-            # original integers, so NumPy reports the overflow.
-            a = data
+        if kind == "f" and isinstance(data, (list, tuple)):
+            # A list that mixes integers and floats became float64 above,
+            # which rounds wide integers. Go back to the original numbers.
+            a = np.asarray(data, dtype=object)
+        if a.dtype.kind == "O":
+            values = [_integer(v, dtype) for v in a.flat]
+            return np.array(values, dtype=dtype).reshape(a.shape)
+        if kind in "iuf" and a.size and not np.can_cast(a.dtype, dtype):
+            _integer(a.min(), dtype)
+            _integer(a.max(), dtype)
     return np.asarray(a, dtype=dtype, order="C")
 
 
@@ -631,7 +639,7 @@ class Tensor(_Layout):
     :param data: Array-like data to copy.
     :param device: Destination CPU or GPU.
     :param dtype: Optional element type, inferred from the data if omitted.
-    :raises OverflowError: If an integer does not fit an integer element type.
+    :raises OverflowError: If a number does not fit an integer element type.
     """
 
     __slots__ = ("_t", "_shape", "_dtype")
@@ -786,7 +794,7 @@ class Tensor(_Layout):
         with the step: the way to keep the loss of each replay.
 
         :param src: Array, tensor or tape value with the same shape.
-        :raises OverflowError: If a host integer does not fit an integer element
+        :raises OverflowError: If a host number does not fit an integer element
             type. The tensor keeps its contents.
         """
         if isinstance(src, Value):
@@ -3680,10 +3688,12 @@ def full(shape, fill_value, *, device="cpu", dtype="float32"):
     :param device: Destination device.
     :param dtype: Element type.
     :rtype: Tensor
-    :raises OverflowError: If an integer does not fit an integer element type.
+    :raises OverflowError: If the value does not fit an integer element type.
     """
     if _dtype(dtype) != "float32":
-        return Tensor(np.full(shape, fill_value), device, dtype=dtype)
+        dtype = _dtype(dtype)
+        value = _host_array(fill_value, dtype)
+        return Tensor(np.full(shape, value, dtype=dtype), device, dtype=dtype)
     return _factory("full", shape, device, float(fill_value))
 
 
@@ -3714,7 +3724,8 @@ def arange(start, stop=None, step=1, *, device="cpu", dtype="int64"):
     if step and dtype in ("int32", "int64"):
         values = range(start, stop, step)
         if values:  # the exclusive stop may lie outside the limits
-            _check_integers((values[0], values[-1]), dtype)
+            _integer(values[0], dtype)
+            _integer(values[-1], dtype)
     return _factory("arange", (start, stop, step), device).cast(dtype)
 
 

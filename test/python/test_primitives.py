@@ -90,12 +90,25 @@ def test_integers_within_limits(device):
         ("int64", np.array([0, 2**63], np.uint64)),
         ("int64", [2**63, -1]),
         ("int64", [0, 2**64]),
+        ("int32", np.array([0, 2**32 + 1], object)),
+        ("int32", np.array([0, np.int64(2**32 + 1)], object)),
+        ("int64", np.array([0, 2**63], object)),
+        # Floats: NumPy 1.26 wraps these lists, and casts arrays undefined.
+        ("int32", [0, 4294967297.0]),
+        ("int32", [0.5, 2**32 + 1]),
+        ("int32", np.array([0, 2**31], np.float32)),
+        ("int32", np.array([0, -(2.0**31) - 1])),
+        ("int64", np.array([0, 2.0**63])),
+        ("int64", [0.5, -(2**63) - 1]),
+        ("int32", np.array([0, np.nan])),
+        ("int32", [0, np.inf]),
+        ("int64", np.array([0, -np.inf], np.float32)),
     ],
 )
-def test_integers_that_do_not_fit(device, dtype, values):
+def test_numbers_that_do_not_fit(device, dtype, values):
     with pytest.raises(OverflowError):
         ember.Tensor(values, device, dtype=dtype)
-    if dtype == "int32":
+    if dtype == "int32" and np.asarray(values).dtype.kind != "f":
         with pytest.raises(OverflowError):
             ember.Tensor(values, device)
     x = ember.Tensor([3, 4], device, dtype=dtype)
@@ -104,7 +117,25 @@ def test_integers_that_do_not_fit(device, dtype, values):
     np.testing.assert_array_equal(x.numpy(), [3, 4])
 
 
+def test_floats_truncate_and_mixed_lists_stay_exact(device):
+    for values in ([-1.75, HIGH + 0.5], np.array([-1.75, HIGH + 0.5])):
+        x = ember.Tensor(values, device, dtype="int32")
+        np.testing.assert_array_equal(x.numpy(), [-1, HIGH])
+    # float64 rounds both integers, the second one out of range.
+    mixed = [[0.5, 2**53 + 1], [-1.5, 2**63 - 1]]
+    x = ember.Tensor(mixed, device, dtype="int64")
+    np.testing.assert_array_equal(x.numpy(), [[0, 2**53 + 1], [-1, 2**63 - 1]])
+    # Object arrays of integers are integers, too.
+    x = ember.Tensor(np.array([[3], [HIGH]], object), device)
+    assert x.dtype == "int32"
+    np.testing.assert_array_equal(x.numpy(), [[3], [HIGH]])
+
+
 def test_full_rejects_integers_that_do_not_fit(device):
+    for dtype in ("int32", "int64", "bool"):
+        x = ember.ones((2, 1), device=device, dtype=dtype)
+        assert x.dtype == dtype
+        np.testing.assert_array_equal(x.numpy(), [[1], [1]])
     for value in (2**32 + 1, np.int64(2**32 + 1)):
         with pytest.raises(OverflowError):
             ember.full(2, value, device=device, dtype="int32")

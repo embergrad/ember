@@ -15,6 +15,11 @@ from ember.tensor import Tensor
 from ember.tensor._gpu import is_recording
 
 
+def _check_smoothing(name: String, smoothing: Float64) raises:
+    if not (smoothing >= 0 and smoothing <= 1):
+        raise Error(name, ": label_smoothing must be in [0, 1]")
+
+
 def _default_mean[
     d: DType
 ](
@@ -26,8 +31,7 @@ def _default_mean[
 ) raises -> Bool:
     if tape._backward_done:
         raise Error("cross_entropy: call reset() after backward")
-    if not (smoothing >= 0 and smoothing <= 1):
-        raise Error("cross_entropy: label_smoothing must be in [0, 1]")
+    _check_smoothing("cross_entropy", smoothing)
     var fast = (
         not weight
         and not ignore_index

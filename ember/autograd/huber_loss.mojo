@@ -27,6 +27,12 @@ def _dt[
     return -_dx(x, t, delta)
 
 
+def _check_delta(name: String, delta: Float64) raises:
+    var limit = Float32(delta)
+    if not (limit > 0 and math.isfinite(limit)):
+        raise Error(name, ": delta must be finite and positive in Float32")
+
+
 def huber_loss[
     d: DType, //
 ](
@@ -55,9 +61,7 @@ def huber_loss[
     Raises:
         An error for invalid inputs, reduction or delta.
     """
-    var limit = Float32(delta)
-    if not (limit > 0 and math.isfinite(limit)):
-        raise Error("huber_loss: delta must be finite and positive in Float32")
+    _check_delta("huber_loss", delta)
     return _elementwise_loss[_value, _dx, _dt](
         tape, "huber_loss", input, target, reduction, delta
     )

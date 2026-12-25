@@ -2,7 +2,7 @@
 
 from ember.autograd.nll_loss import nll_loss
 from ember.autograd.tape import Tape, Value
-from ember.nn.loss import _check_reduction
+from ember.nn.loss import _check_reduction, _class_weights
 from ember.tensor import Tensor
 
 
@@ -38,15 +38,7 @@ struct NLLLoss(Movable):
             An error for an invalid reduction or weight layout.
         """
         _check_reduction("NLLLoss", reduction)
-        self.weight = None
-        if weight:
-            if (
-                weight[].rank() != 1
-                or not weight[].is_contiguous()
-                or not weight[].size
-            ):
-                raise Error("NLLLoss: expected nonempty contiguous class weights")
-            self.weight = weight[].view()
+        self.weight = _class_weights("NLLLoss", weight)
         self.ignore_index = ignore_index
         self.reduction = reduction.copy()
 

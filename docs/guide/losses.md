@@ -88,18 +88,29 @@ Each function has a class in `ember.nn` that keeps its options, so a training lo
 the scores and the targets. The classes check their options when you create them. The options
 are keyword-only and have the same defaults as the functions.
 
-```python
---8<-- "examples/losses.py:criterion"
-```
+=== "Python"
 
-**Keep the criterion beside the model, as here.** If you store it in the model or append it to a
-`Sequential`, its class weights become part of the model's saved state. A checkpoint from
-before that change then no longer loads.
+    ```python
+    --8<-- "examples/losses.py:criterion"
+    ```
 
-`CrossEntropyLoss` and `NLLLoss` take class weights as a float32 `Tensor`, also if you call them
-on arrays. The weights are a buffer without a gradient. They share the memory of the tensor
-you pass, so the next call sees a change you make with `copy_from`. `criterion.to("gpu")` moves
-them to a separate copy.
+    **Keep the criterion beside the model, as here.** If you store it in the model or append it
+    to a `Sequential`, its class weights become part of the model's saved state. A checkpoint
+    from before that change then no longer loads.
+
+    `CrossEntropyLoss` and `NLLLoss` take class weights as a float32 `Tensor`, also if you call
+    them on arrays. The weights are a buffer without a gradient. They share the memory of the
+    tensor you pass, so the next call sees a change you make with `copy_from`.
+    `criterion.to("gpu")` moves them to a separate copy.
+
+=== "Mojo"
+
+    ```mojo
+    --8<-- "examples/losses.mojo:criterion"
+    ```
+
+    Pass the tape first. The same criterion works on float32 and bfloat16 tapes. It has no
+    trainable parameters, so create it beside the model.
 
 ## Backward through unreduced losses
 

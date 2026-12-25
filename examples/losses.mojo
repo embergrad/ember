@@ -6,7 +6,7 @@ from std.testing import assert_true
 from ember import Device, Tensor, gpu_count
 from ember.autograd import Tape, Value
 import ember.autograd as ag
-from ember.nn import NLLLoss
+from ember.nn import CrossEntropyLoss, NLLLoss
 import ember.nn.functional as F
 from ember.tensor import capture
 
@@ -43,6 +43,20 @@ def weighted_mean() raises:
     # --8<-- [end:weights]
     close(tape[loss].item(), 74 * log(Float64(3)) / 75)
     print("weighted mean", tape[loss].item())
+
+
+def criterion_calls() raises:
+    var weight = class_weights()
+    # --8<-- [start:criterion]
+    var criterion = CrossEntropyLoss(
+        weight=weight.view(), ignore_index=-100, label_smoothing=0.2
+    )
+    var tape = Tape[F32]()
+    var logits = tape.leaf(Tensor[F32](4, 3))
+    var loss = criterion(tape, logits, [2, -100, 0, -100])
+    # --8<-- [end:criterion]
+    close(tape[loss].item(), 74 * log(Float64(3)) / 75)
+    print("CrossEntropyLoss", tape[loss].item())
 
 
 def seeded_rows() raises:
@@ -137,6 +151,7 @@ def replayed() raises:
 
 def main() raises:
     weighted_mean()
+    criterion_calls()
     seeded_rows()
     nll_class()
     if gpu_count() == 0:

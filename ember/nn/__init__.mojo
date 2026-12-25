@@ -20,4 +20,12 @@ from .module import Buffers, Module, ModuleState
 from .sequential import Layer, Sequential
 from .param import Parameter, ParamRef
 from .loss import cross_entropy
+from .losses import (
+    BCEWithLogitsLoss,
+    CrossEntropyLoss,
+    HuberLoss,
+    KLDivLoss,
+    L1Loss,
+    MSELoss,
+)
 from .nll_loss import NLLLoss

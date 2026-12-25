@@ -43,6 +43,10 @@ def mse[
 
     Matches `torch.nn.functional.mse_loss` for operands of equal shape.
 
+    On a GPU BFloat16 tape, `mean` rounds each difference and each square to
+    BFloat16. `sum` and `none` compute in Float32 and round the result once,
+    so `mean` can differ slightly from `sum` divided by the element count.
+
     Parameters:
         dtype: The element type. `none` and `sum` need Float32 or BFloat16.
 

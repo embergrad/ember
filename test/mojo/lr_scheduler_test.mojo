@@ -1,6 +1,6 @@
 """Scheduler transitions, paired resume and optimizer graph lifetime."""
 
-from std.math import inf, nan
+from std.math import inf, nan, sqrt
 from std.sys import size_of
 from std.testing import assert_equal, assert_raises, assert_true
 
@@ -549,11 +549,16 @@ def _scale(device: Device) raises:
     _scale_groups(ada)
 
 
-def _scale_updates(device: Device, replay: Bool) raises:
-    var p = _parameter(device)
-    var q = _parameter(device)
-    var opt = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.5)
-    opt.set_groups([1, 1], [Float32(0.5), Float32(0.125)])
+def _scale_replay(
+    mut opt: Some[_Schedulable],
+    p: Parameter[F32],
+    q: Parameter[F32],
+    replay: Bool,
+    first: Float64,
+    second: Float64,
+) raises:
+    """Halve the rates before each of two updates. `first` and `second` are
+    the updates that a rate of 1 gives for a constant gradient of 1."""
     var graph = Optional[StepGraph]()
     if replay:
         graph = _capture(opt)
@@ -563,8 +568,38 @@ def _scale_updates(device: Device, replay: Bool) raises:
             graph.value().replay()
         else:
             opt.step()
-    assert_equal(p.value.cpu().load(0), Float32(-0.375))
-    assert_equal(q.value.cpu().load(0), Float32(-0.09375))
+    # Rates of 0.5 and 0.125 become 0.25 and 0.0625, then 0.125 and 0.03125.
+    var expected = 0.25 * first + 0.125 * second
+    var x = Float64(p.value.cpu().load(0))
+    var y = Float64(q.value.cpu().load(0))
+    assert_true(abs(x + expected) < 1e-5)
+    assert_true(abs(y + expected / 4) < 1e-5)
+
+
+def _scale_updates(device: Device, replay: Bool) raises:
+    var rates: List[Float32] = [0.5, 0.125]
+    var p = _parameter(device)
+    var q = _parameter(device)
+    var sgd = SGD[F32]([ParamRef(p), ParamRef(q)], lr=0.5)
+    sgd.set_groups([1, 1], rates)
+    _scale_replay(sgd, p, q, replay, 1, 1)
+    p = _parameter(device)
+    q = _parameter(device)
+    var rms = RMSprop[F32]([ParamRef(p), ParamRef(q)])
+    rms.set_groups([1, 1], rates)
+    # The mean square is 0.01, then 0.0199, with the default alpha of 0.99.
+    _scale_replay(rms, p, q, replay, 10, 1 / sqrt(Float64(0.0199)))
+    p = _parameter(device)
+    q = _parameter(device)
+    var adam = Adam[F32]([ParamRef(p), ParamRef(q)])
+    adam.set_groups([1, 1], rates)
+    _scale_replay(adam, p, q, replay, 1, 1)
+    p = _parameter(device)
+    q = _parameter(device)
+    var ada = Adagrad[F32]([ParamRef(p), ParamRef(q)])
+    ada.set_groups([1, 1], rates)
+    # The sum of squares is 1, then 2.
+    _scale_replay(ada, p, q, replay, 1, 1 / sqrt(Float64(2)))
 
 
 def _scale_failure(after: Int) raises:

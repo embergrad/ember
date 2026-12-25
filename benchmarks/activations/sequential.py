@@ -1,4 +1,8 @@
-"""Compare native Linear/ReLU/Linear on the release and the frozen candidate."""
+"""Compare native Linear/ReLU/Linear on the release and the frozen candidate.
+
+`--mixed` compares two calls of the candidate on a bfloat16 tape instead: the
+operations written with `param_cast` (baseline) and the module (candidate).
+"""
 
 import argparse
 import hashlib
@@ -16,13 +20,13 @@ import spark_run as spark
 from compare import distribution
 from gate import OUT, RUNS, SPARK
 
-BASE = "7fc4ed61b0c206e43a1d6d5d222205d793a89d33"
-GROUP = "ember-056-sequential-" + os.environ["EMBER_QUEUE_JOB"]
+BASE = "996ad781a201f7039aaab50cea9203dbf7ce925d"
+GROUP = "ember-060-sequential-" + os.environ["EMBER_QUEUE_JOB"]
 MODES = ("cpu", "eager", "graph")
 SOURCE = HERE / "sequential.mojo"
 
 
-def build(rev):
+def build(rev, source):
     tree = OUT / rev
     revision = pairs.checkout(rev, tree)
     compiler, env = spark.mojo_compiler(shutil.which("mojo"), stock=True,
@@ -30,7 +34,7 @@ def build(rev):
     assert compiler["version"] == "1.3.0" and compiler["max_version"] == "26.8.0"
     env["EMBER_MAP_BACKEND"] = "generated"
     binary = tree / "sequential"
-    subprocess.run([compiler["path"], "build", "-I", tree, SOURCE, "-o", binary],
+    subprocess.run([compiler["path"], "build", "-I", tree, source, "-o", binary],
                    env=env, cwd=tree, check=True)
     print(revision, compiler, spark.sha256(binary), flush=True)
     return revision, compiler, env, binary
@@ -70,17 +74,24 @@ def verify(run):
 
 def session(args):
     harness = spark.repo_state(Path.cwd())["commit"]
-    baseline = build(BASE)
-    arms = dict(baseline=baseline, candidate=baseline if args.control else build(harness))
+    source = SOURCE.with_name("sequential_mixed.mojo") if args.mixed else SOURCE
+    baseline = build(harness if args.mixed else BASE, source)
+    arms = dict(baseline=baseline,
+                candidate=baseline if args.control or args.mixed else build(harness, source))
+    # With --mixed both arms run one binary and differ in the model call.
+    call = dict(baseline=["manual"], candidate=["manual" if args.control else "module"]
+                ) if args.mixed else dict(baseline=[], candidate=[])
     hw = spark.hardware("/usr/local/cuda")
     assert "5060 Ti" in hw["gpus"][0]["name"]
     assert not subprocess.check_output(["nvidia-smi", "--query-compute-apps=pid",
                                         "--format=csv,noheader"]).strip(), "GPU in use"
     settings = dict(model="Sequential(Linear(16,32),ReLU,Linear(32,8))", batch=16,
-                    dtype="float32", warmup=64, iterations=args.iterations,
+                    dtype="bfloat16" if args.mixed else "float32", calls=call,
+                    warmup=64, iterations=args.iterations,
                     affinity=sorted(os.sched_getaffinity(0)), hardware=hw,
-                    worker=spark.sha256(SOURCE), control=args.control,
-                    candidate=arms["candidate"][0]["state"]["commit"], baseline=BASE)
+                    worker=spark.sha256(source), control=args.control,
+                    candidate=arms["candidate"][0]["state"]["commit"],
+                    baseline=harness if args.mixed else BASE)
     expected, targets, headers = {}, {}, {}
     for role, (revision, compiler, env, binary) in arms.items():
         config = dict(settings, session=args.session, harness=harness,
@@ -93,7 +104,7 @@ def session(args):
         headers[role] = h
         with spark.Run(RUNS, GROUP, role + "-bits", h) as run:
             with spark.telemetry(run.path("gpu.jsonl"), SPARK, 0.1):
-                outcome = spark.execute([binary, "1", "1"], env)
+                outcome = spark.execute([binary, "1", "1", *call[role]], env)
             run.path("bits.log").write_bytes(outcome.stdout)
             read(outcome, expected)
             run.log("point", phase="check", step=1, bits=expected)
@@ -111,7 +122,7 @@ def session(args):
             label = f"{role}-{i+1}"
             gpu = OUT / (label + ".jsonl")
             with spark.telemetry(gpu, SPARK, 0.1):
-                outcome = spark.execute([binary, "64", str(args.iterations)], env)
+                outcome = spark.execute([binary, "64", str(args.iterations), *call[role]], env)
 
             def record(run):
                 elapsed = read(outcome, expected)
@@ -157,6 +168,7 @@ if __name__ == "__main__":
     action.add_argument("--session", type=int, choices=(1, 2))
     action.add_argument("--compare", type=Path, nargs=2)
     parser.add_argument("--control", action="store_true")
+    parser.add_argument("--mixed", action="store_true")
     parser.add_argument("--iterations", type=int, default=1024)
     args = parser.parse_args()
     if args.compare:

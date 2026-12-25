@@ -19,9 +19,10 @@ before timing and after each window. CPU and GPU have separate references;
 GPU eager and replay must agree exactly.
 
 First run these commands in order, each in its own job. `--control` uses the
-same 0.5.5 binary in both positions. Repeat without `--control` on the frozen
-candidate. Each session uses fresh processes and five alternating pairs,
-64 warmup steps and 1,024 timed steps. The final GPU wait counts toward time.
+same baseline binary in both positions. Repeat without `--control` on the frozen
+candidate. The baseline is `BASE` in `sequential.py`, 0.5.7 for the 0.6.0
+checks. Each session uses fresh processes and five alternating pairs, 64 warmup
+steps and 1,024 timed steps. The final GPU wait counts toward time.
 
 ```sh
 uv run python benchmarks/activations/sequential.py --control --session 1
@@ -35,6 +36,11 @@ to a masked check job:
 uv run python benchmarks/activations/sequential.py --compare \
   "$FIRST/session.json" "$SECOND/session.json"
 ```
+
+`--mixed` runs the model on a bfloat16 tape. Both positions use one binary of
+the candidate: the baseline adds the float32 parameters with `param_cast` and
+calls the functions, and the candidate calls the `Sequential`. The bits must
+agree here too. Pass it to all four jobs, also with `--control`.
 
 `report.json` includes all pairs in ns/step, paired percentage changes,
 session and pooled medians, ranges, IQRs and outlier indices. Compare the

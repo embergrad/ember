@@ -34,6 +34,32 @@ def weights():
     # --8<-- [end:weights]
 
 
+def criterion_beside_model():
+    images = np.random.default_rng(0).random((4, 8), dtype=np.float32)
+    labels = [2, -100, 0, 1]
+    ember.seed(0)
+    # --8<-- [start:criterion]
+    model = ember.nn.Linear(8, 3)
+    criterion = ember.nn.CrossEntropyLoss(
+        weight=ember.Tensor([1, 2, 4], dtype="float32"),
+        ignore_index=-100,
+        label_smoothing=0.1,
+    )
+    opt = ember.optim.SGD(model.parameters(), lr=0.1)
+    tape = ember.autograd.Tape()
+    losses = []
+    for _ in range(3):
+        opt.zero_grad()
+        loss = criterion(model(tape.input(images)), labels)
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+        tape.reset()
+    # --8<-- [end:criterion]
+    assert losses[0] > losses[1] > losses[2]
+    assert set(model.state_dict(named=True)) == {"weight", "bias"}
+
+
 def seeded_rows():
     # --8<-- [start:rows]
     tape = ember.autograd.Tape()
@@ -198,6 +224,7 @@ if __name__ == "__main__":
     examples = [
         padding,
         weights,
+        criterion_beside_model,
         seeded_rows,
         extreme_logits,
         binary,

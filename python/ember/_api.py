@@ -2135,7 +2135,39 @@ class Linear(Module):
         return f"Linear({self.in_features}, {self.out_features}, bias={self.bias is not None}{dev})"
 
 
-class NLLLoss(Module):
+def _loss_reduction(name, reduction, allowed=("none", "sum", "mean")) -> str:
+    if reduction not in allowed:
+        raise ValueError(f"{name}: invalid loss reduction: {reduction}")
+    return reduction
+
+
+class _ClassLoss(Module):
+    """The options that `NLLLoss` and `CrossEntropyLoss` share."""
+
+    def __init__(self, weight, ignore_index, reduction) -> None:
+        name = type(self).__name__
+        self.reduction = _loss_reduction(name, reduction)
+        _, self.ignore_index = _class_options(name, True, None, ignore_index)
+        if weight is None:
+            self.weight = None
+            return
+        if not isinstance(weight, Tensor) or weight.dtype != "float32":
+            raise TypeError(f"{name} needs weight as a float32 Tensor")
+        if len(weight.shape) != 1 or not weight.shape[0]:
+            raise ValueError(f"{name}: expected nonempty class weights [classes]")
+        # A second wrapper, so moving the module leaves the caller's tensor.
+        self.register_buffer("weight", Tensor(weight._t))
+
+    def _options(self, input) -> dict:
+        weight = self.weight
+        if weight is not None and not isinstance(input, Value):
+            weight = weight.numpy()
+        return dict(
+            weight=weight, ignore_index=self.ignore_index, reduction=self.reduction
+        )
+
+
+class NLLLoss(_ClassLoss):
     """`nn.functional.nll_loss` with fixed options, as `torch.nn.NLLLoss`.
 
     The weights are the buffer `weight`. It shares the memory of the tensor
@@ -2154,27 +2186,7 @@ class NLLLoss(Module):
         ignore_index: int | None = None,
         reduction: str = "mean",
     ) -> None:
-        if reduction not in ("none", "sum", "mean"):
-            raise ValueError(f"NLLLoss: invalid loss reduction: {reduction}")
-        self.weight = None
-        if weight is not None:
-            if not isinstance(weight, Tensor) or weight.dtype != "float32":
-                raise TypeError("NLLLoss needs weight as a float32 Tensor")
-            if len(weight.shape) != 1 or not weight.shape[0]:
-                raise ValueError("NLLLoss: expected nonempty class weights [classes]")
-            del self.weight
-            # A second wrapper, so moving the module leaves the caller's tensor.
-            self.register_buffer("weight", Tensor(weight._t))
-        self.ignore_index = ignore_index
-        self.reduction = reduction
-
-    def __call__(self, input, target):
-        """The loss of log-probabilities and integer labels.
-
-        :param input: Log-probabilities of shape (n, classes).
-        :param target: Vector of n integer class indices.
-        """
-        return self.forward(input, target)
+        super().__init__(weight, ignore_index, reduction)
 
     def forward(self, input, target):
         """The loss of log-probabilities and integer labels.
@@ -2182,15 +2194,138 @@ class NLLLoss(Module):
         :param input: Log-probabilities of shape (n, classes).
         :param target: Vector of n integer class indices.
         """
-        weight = self.weight
-        if weight is not None and not isinstance(input, Value):
-            weight = weight.numpy()
-        return nll_loss(
+        return nll_loss(input, target, **self._options(input))
+
+
+class CrossEntropyLoss(_ClassLoss):
+    """`nn.functional.cross_entropy` with fixed options, as
+    `torch.nn.CrossEntropyLoss` with class indices.
+
+    The weights are the buffer `weight`. It shares the memory of the tensor
+    you pass until `to` moves the module.
+
+    :param weight: Optional float32 `Tensor` with the weight of each class.
+    :param ignore_index: Label whose rows add no loss, gradient or weight.
+        Unlike PyTorch, no label is ignored by default.
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    :param label_smoothing: Share of each target spread evenly over all
+        classes, from 0 to 1.
+    """
+
+    def __init__(
+        self,
+        *,
+        weight: Tensor | None = None,
+        ignore_index: int | None = None,
+        reduction: str = "mean",
+        label_smoothing: float = 0.0,
+    ) -> None:
+        super().__init__(weight, ignore_index, reduction)
+        self.label_smoothing = _finite_option(
+            "CrossEntropyLoss", "label_smoothing", label_smoothing
+        )
+        if not 0 <= self.label_smoothing <= 1:
+            raise ValueError("CrossEntropyLoss: label_smoothing must be in [0, 1]")
+
+    def forward(self, input, target):
+        """The loss of raw scores and integer labels.
+
+        :param input: Scores of shape (n, classes).
+        :param target: Vector of n integer class indices.
+        """
+        return cross_entropy(
             input,
             target,
-            weight=weight,
-            ignore_index=self.ignore_index,
-            reduction=self.reduction,
+            label_smoothing=self.label_smoothing,
+            **self._options(input),
+        )
+
+
+class BCEWithLogitsLoss(Module):
+    """`nn.functional.binary_cross_entropy_with_logits` with a fixed
+    reduction, as `torch.nn.BCEWithLogitsLoss` without its weights.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(self, *, reduction: str = "mean") -> None:
+        self.reduction = _loss_reduction("BCEWithLogitsLoss", reduction)
+
+    def forward(self, input, target):
+        """The loss of raw scores and target probabilities.
+
+        :param input: Raw scores of any shape.
+        :param target: Probabilities from 0 to 1, of the same shape.
+        """
+        return binary_cross_entropy_with_logits(input, target, reduction=self.reduction)
+
+
+class L1Loss(Module):
+    """`nn.functional.l1_loss` with a fixed reduction, as `torch.nn.L1Loss`.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    """
+
+    def __init__(self, *, reduction: str = "mean") -> None:
+        self.reduction = _loss_reduction("L1Loss", reduction)
+
+    def forward(self, input, target):
+        """The absolute error of the predictions.
+
+        :param input: Predictions of any shape.
+        :param target: Values of the same shape.
+        """
+        return l1_loss(input, target, reduction=self.reduction)
+
+
+class HuberLoss(Module):
+    """`nn.functional.huber_loss` with fixed options, as `torch.nn.HuberLoss`.
+
+    :param reduction: ``"mean"``, ``"sum"`` or ``"none"``.
+    :param delta: Error at which the loss turns linear, finite and positive in
+        float32.
+    """
+
+    def __init__(self, *, reduction: str = "mean", delta: float = 1.0) -> None:
+        self.reduction = _loss_reduction("HuberLoss", reduction)
+        self.delta = _finite_option("HuberLoss", "delta", delta)
+        if not np.float32(self.delta) > 0:
+            raise ValueError("HuberLoss: delta must be positive in float32")
+
+    def forward(self, input, target):
+        """The Huber loss of the predictions.
+
+        :param input: Predictions of any shape.
+        :param target: Values of the same shape.
+        """
+        return huber_loss(input, target, reduction=self.reduction, delta=self.delta)
+
+
+class KLDivLoss(Module):
+    """`nn.functional.kl_div` with fixed options, as `torch.nn.KLDivLoss`.
+
+    :param reduction: ``"mean"`` over all elements, ``"batchmean"`` to divide
+        the sum by the first dimension, ``"sum"`` or ``"none"``.
+    :param log_target: Whether the target holds log-probabilities.
+    """
+
+    def __init__(self, *, reduction: str = "mean", log_target: bool = False) -> None:
+        self.reduction = _loss_reduction(
+            "KLDivLoss", reduction, ("none", "sum", "mean", "batchmean")
+        )
+        if not isinstance(log_target, (bool, np.bool_)):
+            raise TypeError("KLDivLoss: log_target must be a bool")
+        self.log_target = bool(log_target)
+
+    def forward(self, input, target):
+        """The divergence of the input from the target.
+
+        :param input: Log-probabilities of any shape.
+        :param target: Probabilities of the same shape, or log-probabilities
+            with `log_target`.
+        """
+        return kl_div(
+            input, target, reduction=self.reduction, log_target=self.log_target
         )
 
 

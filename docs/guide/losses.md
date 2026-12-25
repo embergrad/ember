@@ -138,6 +138,15 @@ factors are -3 and 7.
 To get the mean over the rows that count, divide the sum by their number or by their
 summed weights. `rows.mean()` also counts the ignored rows.
 
+**Read the losses of the rows before `backward`**, for example to log them. If you reduce
+`rows` to a scalar first, the backward pass frees `rows`:
+
+- In Python, `rows.numpy()` then raises an error that tells you to call `retain()`.
+- In Mojo, `tape[rows]` does not raise. It is an empty tensor, so check your code for such reads.
+
+To read them afterwards, call `rows.retain()` in Python or `tape.retain(rows)` in Mojo before
+`backward`. In Mojo, `tape.backward(rows, factors)` keeps `rows`, because it starts there.
+
 ## Keep the operands unchanged until backward
 
 Losses that compare elements, such as `binary_cross_entropy_with_logits` and `mse_loss`,

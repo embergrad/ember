@@ -528,6 +528,73 @@ def check_module_dtypes[d: DType](mut results: TensorTestResults) raises:
         _same(results, eager[1][i], captured[1][i], at + " replayed", 1e-7)
 
 
+def _tied_weight[
+    d: DType
+](mut results: TensorTestResults, *, captured: Bool, passes: Int) raises:
+    """One weight w in two layers: y = w (w x) and dy/dw = 2 w x, exact in
+    bfloat16. The backward passes after the first add to the gradient."""
+    var gpu = Device.gpu()
+    var first = Linear[F32](1, 1, bias=False, device=gpu)
+    var second = Linear[F32](1, 1, bias=False, device=gpu)
+    first.weight.value.fill(1.5)
+    second.weight = Parameter[F32](share=first.weight)
+    var weight = ParamRef(first.weight)
+    var model = Sequential[F32]()
+    model.append(first^)
+    model.append(ReLU[F32]())
+    model.append(second^)
+    var tape = Tape[d]()
+    var x = Tensor[F32].zeros([1, 1], gpu)
+    var output = Tensor[F32].zeros([1, 1], gpu)
+
+    def step() raises {
+        mut tape, imm model, imm weight, imm x, imm output, imm passes
+    }:
+        weight.set_has_grad(False)
+        for _ in range(passes):
+            var y = _forward(model, tape, tape.input(x.cast[d]()))
+            var out = output.view()
+            out.copy_from(tape[y].cast[F32]())
+            tape.backward(y)
+            tape.reset()
+
+    var graph = Optional[StepGraph]()
+    if captured:
+        graph = capture(gpu, step)
+    var name = String(
+        d, " tied weight, ", passes, " passes, captured=", captured
+    )
+    # The second input shows that a step starts from a new gradient.
+    for value in [Float32(2), Float32(4)]:
+        x.copy_from(Tensor[F32]([1, 1], value))
+        if captured:
+            graph.value().replay()
+        else:
+            step()
+        results.assert_close(
+            Float64(output.cpu().item()),
+            2.25 * Float64(value),
+            name + ": output",
+            rtol=0,
+            atol=0,
+        )
+        results.assert_close(
+            Float64(weight.grad_tensor().cpu().item()),
+            3.0 * Float64(value) * Float64(passes),
+            name + ": gradient",
+            rtol=0,
+            atol=0,
+        )
+
+
+def check_tied_weight(mut results: TensorTestResults) raises:
+    print("\nTest: a tied weight on the GPU, eager and captured")
+    for captured in [False, True]:
+        for passes in [1, 2]:
+            _tied_weight[F32](results, captured=captured, passes=passes)
+            _tied_weight[BF16](results, captured=captured, passes=passes)
+
+
 def _orphan_graph(
     adam: Bool,
     x: Tensor[F32],
@@ -889,6 +956,7 @@ def training_gpu_test() raises:
         check_bf16_steps(results)
         check_module_dtypes[F32](results)
         check_module_dtypes[BF16](results)
+        check_tied_weight(results)
         check_float64_conv(results)
         check_capture_errors(results)
         check_captured_slices(results)

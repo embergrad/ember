@@ -840,6 +840,7 @@ def check_module_dtypes(mut results: TensorTestResults) raises:
     var params = model.parameters()
     var t = Tape[BF16]()
     var out = model(t, t.input(x.cast[BF16]()))
+    var got = t[out].cast[F32]()  # the backward pass frees the output
     t.backward(ag.sum(t, out))
     var grads = List[Tensor[F32]]()
     for p in params:
@@ -858,7 +859,7 @@ def check_module_dtypes(mut results: TensorTestResults) raises:
     h = functional.softplus(r, h, beta=2.0, threshold=2.0)
     h = ag.tanh(r, ag.sigmoid(r, h))
     results.assert_close(
-        _max_diff(t[out].cast[F32](), r[h].cast[F32]()),
+        _max_diff(got, r[h].cast[F32]()),
         0,
         "every layer on a bfloat16 tape",
         atol=0,

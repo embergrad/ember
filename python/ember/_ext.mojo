@@ -1745,6 +1745,26 @@ def _id(v: Value) -> PythonObject:
     return PythonObject(v.id)
 
 
+def _readable[
+    dtype: DType, //
+](t: Tape[dtype], v: PythonObject, reader: StaticString) raises -> Value:
+    """The handle of a value; it raises an error if the backward pass freed
+    the value. A freed value has no data, but its shape still has elements."""
+    var id = t._handle(Int(py=v))
+    if t[id].size == 0:
+        var n = 1
+        for d in t.shape(id):
+            n *= d
+        if n > 0:
+            raise Error(
+                reader,
+                ": the backward pass freed ",
+                t.name(id),
+                "; call retain() before backward() to keep it",
+            )
+    return id
+
+
 def _class_weight(weight: PythonObject) raises -> Optional[Tensor[F32]]:
     """A view of the class weights in a float32 `PyTensor`, or None."""
     if weight is None:
@@ -1835,7 +1855,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         ref s = dst.downcast_value_ptr[PyTensor]()[]
         if s.is_int:
             raise Error("Tensor.copy_from: the tensor must be float32")
-        s.f.copy_from(_wide(t[t._handle(Int(py=v))]))
+        s.f.copy_from(_wide(t[_readable(t, v, "Tensor.copy_from")]))
         return PythonObject(None)
 
     @staticmethod
@@ -2499,18 +2519,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
         """A copy of a value; it raises an error if the backward pass freed
         the value."""
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = t._handle(Int(py=v))
-        if t[id].size == 0 and t.shape(id).__len__() > 0:
-            var n = 1
-            for d in t.shape(id):
-                n *= d
-            if n > 0:
-                raise Error(
-                    "Value.numpy: the backward pass freed ",
-                    t.name(id),
-                    "; call retain() before backward() to keep it",
-                )
-        return _to_numpy(_wide(t[id]))
+        return _to_numpy(_wide(t[_readable(t, v, "Value.numpy")]))
 
     @staticmethod
     def grad(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
@@ -2534,7 +2543,7 @@ struct PyTape[dtype: DType](Defaultable, Movable, Writable):
     @staticmethod
     def item(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
         ref t = py_self.downcast_value_ptr[Self]()[].tape
-        var id = t._handle(Int(py=v))
+        var id = _readable(t, v, "Value.item")
         if t[id].size != 1:
             raise Error(
                 "Value.item: ", t.name(id), " has ", t[id].size, " elements"

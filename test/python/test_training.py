@@ -319,6 +319,35 @@ def test_freed_and_retained_values():
     assert "linear" in tape.summary()
 
 
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_freed_scalar_raises_and_empty_values_read(device):
+    if device == "gpu" and not ember.gpu_count():
+        pytest.skip("requires a GPU")
+    p = ember.nn.Parameter([3.0, 1.0], device=device)
+    target = ember.Tensor([1.0, 2.0], device)
+    out = ember.zeros((), device=device)
+    for retain in (False, True):
+        tape = ember.autograd.Tape()
+        empty = [
+            tape.input(ember.zeros(shape, device=device)) for shape in ((0,), (0, 3))
+        ]
+        empty.append(empty[1].permute(1, 0))  # an output that backward may free
+        loss = F.mse_loss(tape.param(p), target)
+        if retain:
+            loss.retain()
+        (loss * 2).backward()
+        assert loss.shape == ()
+        if retain:
+            assert loss.numpy().shape == () and loss.numpy() == loss.item() == 2.5
+            out.copy_from(loss)
+            assert out.item() == 2.5
+        else:
+            for read in (loss.numpy, loss.item, lambda: out.copy_from(loss)):
+                with pytest.raises(Exception, match=r"freed.*call retain\(\)"):
+                    read()
+        assert [v.numpy().shape for v in empty] == [(0,), (0, 3), (3, 0)]
+
+
 def forced_tape(dtype="float32"):
     """A tape that sends every CPU step to a thread of the Mojo runtime.
     Without this, only a step with two or more large values goes there."""

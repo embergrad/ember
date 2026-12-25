@@ -150,7 +150,7 @@ bias correction, as in PyTorch. See
 | `nn.ReLU`, `nn.GELU`, `nn.SiLU`, `nn.LeakyReLU`, `nn.ELU`, `nn.Softplus`, `nn.Sigmoid`, `nn.Tanh`, `nn.MaxPool2d`, `nn.Flatten`, `nn.Sequential` | Building blocks for models. `ReLU(inplace=True)` uses `relu_` on a tape. |
 | `nn.Module` | Base class for your own models: write `forward` with the arguments it needs, and `model(...)` passes all of them on. `parameters()`, `state_dict()` and `load_state_dict()` work on sub-modules too. [Save and load a model](../guide/save-load.md) shows them. |
 | `nn.Parameter` | A trainable tensor. `numpy()`, `grad`, `shape`, `assign(array)`. |
-| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.AdamW(params, lr, betas, eps, weight_decay)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()` and `zero_grad()`. |
+| `ember.optim.SGD(params, lr)`, `ember.optim.Adam(params, lr, betas, eps)`, `ember.optim.AdamW(params, lr, betas, eps, weight_decay)`, `ember.optim.RMSprop(params, lr, alpha, eps)`, `ember.optim.Adagrad(params, lr, lr_decay)` | Optimizers. `step()`, `zero_grad()` and `scale_lr(factor)`. |
 | `seed(n)` | Seeds the initialization of new layers. |
 | `Tensor(array, device, dtype=...)`, `Tensor.zeros(shape, dtype, device)` | CPU or GPU data in float32, int32, int64 or bool. Integers default to int32, and one that does not fit raises `OverflowError`. Use `cast(dtype)` or `to(device, dtype=...)` for conversions. |
 | `zeros`, `ones`, `full`, `arange`, `rand`, `randn`, `zeros_like` | Create tensors directly. See [tensor operations](../guide/tensors.md#masks-indexing-and-matrix-products) for indexing, masks and gradients. |
@@ -309,6 +309,11 @@ Each parameter belongs to exactly one group. Group membership stays fixed.
 Learning rates must be finite and nonnegative. Assigning to `opt.lr` sets
 every rate. Reading it works while all groups have the same rate and raises
 `RuntimeError` otherwise. Read `opt.param_groups[i]["lr"]` then.
+
+To halve all rates and keep their ratios, call `opt.scale_lr(0.5)`. Rates of
+0.10 and 0.02 become 0.05 and 0.01. The factor must be finite and greater
+than 0. The base rates of a scheduler do not change, so `StepLR` continues
+from the scaled rates, and `LambdaLR` replaces them at its next step.
 
 Adam groups also accept `betas`, `eps`, `weight_decay` and
 `decoupled_weight_decay`, with the names and meanings of

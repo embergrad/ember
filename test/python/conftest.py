@@ -37,6 +37,7 @@ FAULT_REASON = "requires -D EMBER_OPTIM_TEST=1"
 # flagged build in the stable gate runs them.
 FAULT_TESTS = {
     "test_lr_scheduler.py::test_failed_constructor_is_optimizer_owned",
+    "test_lr_scheduler.py::test_failed_scale_recovers_once",
     "test_lr_scheduler.py::test_failed_enqueue_recovery[SGD-1]",
     "test_lr_scheduler.py::test_failed_enqueue_recovery[Adam-1]",
     "test_lr_scheduler.py::test_failed_enqueue_recovery[Adam-2]",

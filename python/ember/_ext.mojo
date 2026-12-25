@@ -182,6 +182,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PySGD.restore]("restore")
             .def_method[PySGD.set_lr]("set_lr")
             .def_method[PySGD.set_group_lr]("set_group_lr")
+            .def_method[PySGD.scale_lr]("scale_lr")
             .def_method[PySGD.set_group]("set_group")
             .def_method[PySGD.step]("step")
             .def_method[PySGD.zero_grad]("zero_grad")
@@ -198,6 +199,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdam.restore]("restore")
             .def_method[PyAdam.set_lr]("set_lr")
             .def_method[PyAdam.set_group_lr]("set_group_lr")
+            .def_method[PyAdam.scale_lr]("scale_lr")
             .def_method[PyAdam.set_group]("set_group")
             .def_method[PyAdam.step]("step")
             .def_method[PyAdam.zero_grad]("zero_grad")
@@ -214,6 +216,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyRMSprop.restore]("restore")
             .def_method[PyRMSprop.set_lr]("set_lr")
             .def_method[PyRMSprop.set_group_lr]("set_group_lr")
+            .def_method[PyRMSprop.scale_lr]("scale_lr")
             .def_method[PyRMSprop.set_group]("set_group")
             .def_method[PyRMSprop.step]("step")
             .def_method[PyRMSprop.zero_grad]("zero_grad")
@@ -230,6 +233,7 @@ def PyInit__ext() abi("C") -> PythonObject:
             .def_method[PyAdagrad.restore]("restore")
             .def_method[PyAdagrad.set_lr]("set_lr")
             .def_method[PyAdagrad.set_group_lr]("set_group_lr")
+            .def_method[PyAdagrad.scale_lr]("scale_lr")
             .def_method[PyAdagrad.set_group]("set_group")
             .def_method[PyAdagrad.step]("step")
             .def_method[PyAdagrad.zero_grad]("zero_grad")
@@ -2680,6 +2684,15 @@ trait _PyOptimizer(Deinitable, Movable, Writable):
     ) raises -> PythonObject:
         py_self.downcast_value_ptr[Self]()[]._native().set_group_lr_exact(
             Int(py=index), Float64(py=rate)
+        )
+        return PythonObject(None)
+
+    @staticmethod
+    def scale_lr(
+        py_self: PythonObject, factor: PythonObject
+    ) raises -> PythonObject:
+        py_self.downcast_value_ptr[Self]()[]._native().scale_lr(
+            Float64(py=factor)
         )
         return PythonObject(None)
 

@@ -78,7 +78,8 @@ opt = ember.optim.Adam([
 
 Set `opt.param_groups[1]["lr"] = 0.0005` between steps or CUDA graph
 replays to change only the bias rate. Assigning to `opt.lr` changes every
-group. Restore checkpoints with the original group order and sizes.
+group. `opt.scale_lr(0.5)` halves every rate and keeps their ratios. Restore
+checkpoints with the original group order and sizes.
 
 After `tape.backward(loss)` and before `opt.step()`, use
 `ember.nn.utils.clip_grad_norm_(layer.parameters(), 1.0)` to limit the

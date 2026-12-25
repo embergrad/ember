@@ -3232,7 +3232,7 @@ class _Optimizer:
         if any(rate != rates[0] for rate in rates):
             raise RuntimeError(
                 f"the parameter groups have different learning rates {rates};"
-                ' read opt.param_groups[i]["lr"]'
+                ' read opt.param_groups[i]["lr"], or use opt.scale_lr(factor)'
             )
         return rates[0]
 
@@ -3241,6 +3241,29 @@ class _Optimizer:
         rate = _rate(value)
         staged = [self._check({**group, "lr": rate}) for group in self._settings]
         self._transition(staged, self._opt.set_lr, rate)
+
+    def scale_lr(self, factor: float) -> None:
+        """Multiply the current learning rate of every group by one factor, so
+        that the groups keep their ratios. The next step and the next replay of
+        existing graphs use the new rates.
+
+        The base rates of a scheduler do not change. A schedule that decays
+        the current rate, such as `StepLR`, continues from the scaled rates. A
+        schedule that computes rates from the bases, such as `LambdaLR`,
+        replaces them at its next tick.
+
+        :param factor: Finite positive multiplier.
+        :raises ValueError: If the factor or a scaled rate is invalid. No group
+            changes then.
+        """
+        factor = float(factor)
+        if not 0 < factor < math.inf:
+            raise ValueError("scale_lr: factor must be finite and positive")
+        staged = [
+            self._check({**group, "lr": group["lr"] * factor})
+            for group in self._settings
+        ]
+        self._transition(staged, self._opt.scale_lr, factor)
 
     def _group_template(self):
         """Zeroed arrays of the per-group settings of version 3."""

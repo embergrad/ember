@@ -310,6 +310,96 @@ def test_failed_constructor_is_optimizer_owned():
     graph.replay()
 
 
+def _rates(opt):
+    """The group rates, after checking that Python and native agree exactly."""
+    rates = [group["lr"] for group in opt.param_groups]
+    assert opt._opt.rates() == rates
+    return rates
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_scale_lr_keeps_ratios_and_bases(kind, device):
+    if device == "gpu" and not ember.gpu_count():
+        pytest.skip("requires a GPU")
+    _, opt, _ = _build(kind, device)
+    opt.param_groups[1]["lr"] = 0.02
+    s = StepLR(opt, 1, 0.3)
+    opt.scale_lr(0.5)
+    assert _rates(opt) == [0.05, 0.01]
+    assert opt._bases == (0.1, 0.02) and s.get_last_lr() == [0.1, 0.02]
+    s.step()
+    assert _rates(opt) == s.get_last_lr() == [0.05 * 0.3, 0.01 * 0.3]
+    # A factor that does not scale exactly rounds once in both languages.
+    opt.scale_lr(1 / 3)
+    before = [0.05 * 0.3 * (1 / 3), 0.01 * 0.3 * (1 / 3)]
+    assert _rates(opt) == before
+    for factor in (0, -0.5, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="factor"):
+            opt.scale_lr(factor)
+    assert _rates(opt) == before
+    # Only the second group overflows, first in float32 and then in float64.
+    opt.param_groups[1]["lr"] = 1e30
+    for factor in (1e20, 1e300):
+        with pytest.raises(ValueError):
+            opt.scale_lr(factor)
+    assert _rates(opt) == [before[0], 1e30]
+    opt.lr = 0.5
+    opt.scale_lr(0.5)
+    assert opt.lr == 0.25 and _rates(opt) == [0.25, 0.25]
+
+
+def test_scale_lr_yields_to_a_schedule_computed_from_the_bases():
+    _, opt, _ = _build(SGD)
+    s = ember.optim.lr_scheduler.LambdaLR(opt, lambda t: 1 / (1 + t))
+    opt.scale_lr(0.25)
+    assert _rates(opt) == [0.025, 0.0625]
+    s.step()
+    assert _rates(opt) == [0.05, 0.125]
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_scale_lr_reaches_the_next_update(device):
+    if device == "gpu" and not ember.gpu_count():
+        pytest.skip("requires a GPU")
+    model, opt, update = _build(SGD, device)
+    weight, bias = model.weight.numpy().copy(), model.bias.numpy().copy()
+    run = ember.capture(update).replay if device == "gpu" else update
+    for scale in (0.5, 0.25):
+        opt.scale_lr(0.5)
+        run()
+        weight -= 0.1 * scale
+        bias -= 0.25 * scale
+        np.testing.assert_allclose(model.weight.numpy(), weight, atol=1e-6)
+        np.testing.assert_allclose(model.bias.numpy(), bias, atol=1e-6)
+    if device == "gpu":
+        with pytest.raises(Exception, match="capture"):
+            ember.capture(lambda: opt.scale_lr(0.5))
+        assert _rates(opt) == [0.025, 0.0625]
+
+
+@FAULT_INJECTION
+@pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
+def test_failed_scale_recovers_once():
+    model, opt, update = _build(Adam, "gpu")
+    s = StepLR(opt, 1, 0.5)
+    graph = ember.capture(update)
+    opt._opt._fail_after(1)
+    with pytest.raises(Exception, match="injected"):
+        opt.scale_lr(0.5)
+    assert [group["lr"] for group in opt.param_groups] == [0.1, 0.25]
+    for action in (lambda: opt.scale_lr(0.5), graph.replay, s.step):
+        with pytest.raises(Exception, match="incomplete"):
+            action()
+    with pytest.raises(RuntimeError, match="no matching"):
+        s.recover()
+    opt.recover()
+    assert _rates(opt) == [0.05, 0.125] and s.last_epoch == 0
+    before = model.bias.numpy().copy()
+    graph.replay()
+    np.testing.assert_allclose(model.bias.numpy(), before - 0.125, atol=1e-6)
+
+
 @FAULT_INJECTION
 @pytest.mark.skipif(not ember.gpu_count(), reason="GPU")
 @pytest.mark.parametrize("kind,after", [(SGD, 1), (Adam, 1), (Adam, 2)])

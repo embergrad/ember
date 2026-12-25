@@ -421,7 +421,9 @@ function. To log the rate actually used, read the optimizer **before**
 the update, especially if you edit rates by hand.
 
 - In Python, `opt.param_groups[1]["lr"] = 0.02` changes just the second
-  group. Assigning `opt.lr` changes all groups.
+  group. Assigning `opt.lr` changes all groups. Reading it raises
+  `RuntimeError` if the groups have different rates. `opt.scale_lr(0.5)`
+  halves every rate and keeps the ratios.
 - In Mojo, use `opt.group_lr_exact(1)` and `opt.set_group_lr_exact(1, 0.02)`.
   The `opt.lr` field mirrors only the first group.
 - In Mojo, `opt.scale_lr(0.5)` halves the current rate of every group and keeps

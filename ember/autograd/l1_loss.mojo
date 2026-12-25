@@ -55,6 +55,6 @@ def l1_loss[
     Raises:
         An error for invalid inputs or reduction.
     """
-    return _elementwise_loss[_value, _dx, _dt](
+    return _elementwise_loss[_value, _dx, _dt, opposite=True](
         tape, "l1_loss", input, target, reduction
     )

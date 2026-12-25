@@ -107,6 +107,36 @@ def test_elementwise_target_only_and_update(device, loss):
         np.testing.assert_allclose(actual.numpy(), expected.numpy(), atol=1e-6)
 
 
+@pytest.mark.parametrize("loss", [F.l1_loss, F.huber_loss])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_difference_loss_accumulates_after_replay(loss, dtype):
+    if not ember.gpu_count():
+        pytest.skip("requires a GPU")
+    x = np.array([-2, -1, -0.5, 0, 1, 2], np.float32)
+    slope = np.sign(x) if loss == F.l1_loss else np.clip(x, -1, 1)
+    p, q = (Parameter(a, device="gpu") for a in (x, np.zeros_like(x)))
+    seed = ember.Tensor(np.array(3, np.float32), "gpu")
+    tape = Tape(dtype)
+
+    def step():
+        value = loss(tape.param(p), tape.param(q))
+        (value * tape.input(seed)).backward()
+
+    graph = ember.capture(step)
+    for scale in (3, -6):
+        seed.copy_from(ember.Tensor(np.array(scale, np.float32), "gpu"))
+        graph.replay()
+        np.testing.assert_array_equal(p.grad, slope * (scale / x.size))
+        np.testing.assert_array_equal(q.grad, -p.grad)
+
+    # A new tape must add to both buffers, even when only one was cleared.
+    ember.optim.SGD([p], lr=0.125).zero_grad()
+    tape.reset()
+    loss(tape.param(p), tape.param(q), reduction="sum").backward()
+    np.testing.assert_array_equal(p.grad, slope)
+    np.testing.assert_array_equal(q.grad, np.zeros_like(x))
+
+
 @pytest.mark.parametrize(
     "loss,options",
     [

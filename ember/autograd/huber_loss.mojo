@@ -62,6 +62,6 @@ def huber_loss[
         An error for invalid inputs, reduction or delta.
     """
     _check_delta("huber_loss", delta)
-    return _elementwise_loss[_value, _dx, _dt](
+    return _elementwise_loss[_value, _dx, _dt, opposite=True](
         tape, "huber_loss", input, target, reduction, delta
     )

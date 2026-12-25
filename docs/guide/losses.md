@@ -102,7 +102,8 @@ are keyword-only and have the same defaults as the functions.
     `CrossEntropyLoss` and `NLLLoss` take class weights as a float32 `Tensor`, also if you call
     them on arrays. The weights are a buffer without a gradient. They share the memory of the
     tensor you pass, so the next call sees a change you make with `copy_from`.
-    `criterion.to("gpu")` moves them to a separate copy.
+    `criterion.to("gpu")` copies weights from the CPU, so later changes to your tensor no longer
+    reach the criterion. Move it before you capture a step.
 
 === "Mojo"
 

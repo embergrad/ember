@@ -95,24 +95,24 @@ else:
 ## If a compiled formula failed on the GPU
 
 0.6.0 fixes a cache error in `ember.compile` that 0.5.7.post1 and earlier versions have. If a formula
-first ran in a process that saw no GPU, for example with `CUDA_VISIBLE_DEVICES=""`, later GPU runs
-of it raised `Ember was compiled without GPU support`. Ember now caches the two builds separately, and
+was first compiled where Mojo found no GPU, for example in a container started without it, later GPU
+runs of it raised `Ember was compiled without GPU support`. Ember now caches the two builds separately, and
 you need no change after the upgrade.
 
-If you stay on an earlier version, delete the cache once. Then give every process without a GPU its
+If you stay on an earlier version, delete the cache once. Then give every environment without a GPU its
 own cache, or the error can return with the next formula:
 
 ```sh
 rm -r "${EMBER_COMPILE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ember-mojo/compiled}"
-CUDA_VISIBLE_DEVICES="" EMBER_COMPILE_CACHE="$HOME/.cache/ember-mojo/compiled-cpu" python script.py
+EMBER_COMPILE_CACHE="$HOME/.cache/ember-mojo/compiled-cpu" python script.py
 ```
 
 ## If Ember ignored your GPU
 
-Earlier versions also kept the main package without GPU code if the first `import ember` saw no GPU.
-`ember.gpu_count()` then returned 0 in every later process. 0.6.0 compiles the package again when a
-GPU becomes visible. If you stay on an earlier version, delete the compiled file and import Ember with
-the GPU visible:
+Earlier versions also kept the main package without GPU code if Mojo found no GPU at the first
+`import ember`. `ember.gpu_count()` then returned 0 in every later process. 0.6.0 compiles the package
+again when a GPU becomes visible. If you stay on an earlier version, delete the compiled file and
+import Ember with the GPU visible:
 
 ```sh
 rm "$(python -c 'import ember; print(ember._ext.__file__)')"

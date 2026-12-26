@@ -203,7 +203,10 @@ def test_cache_is_reused(tmp_path, monkeypatch):
 @pytest.mark.skipif(not ember.gpu_count(), reason="requires a GPU")
 def test_cache_separates_processes_without_a_gpu(tmp_path):
     # Mojo leaves out the GPU code when it sees no GPU. The module built by
-    # the first process must not serve the second.
+    # the first process must not serve the second. Mojo's compiler asks NVML,
+    # which ignores CUDA_VISIBLE_DEVICES, so an empty file replaces the library.
+    (tmp_path / "libnvidia-ml.so.1").touch()
+    libraries = f"{tmp_path}:{os.environ.get('LD_LIBRARY_PATH', '')}"
     script = """
 import numpy as np
 import ember
@@ -219,7 +222,7 @@ np.testing.assert_array_equal(y.numpy(), [4.375, 0.625, 9.375])
 print(device)
 """
     visible = dict(os.environ, EMBER_COMPILE_CACHE=str(tmp_path))
-    hidden = dict(visible, CUDA_VISIBLE_DEVICES="")
+    hidden = dict(visible, CUDA_VISIBLE_DEVICES="", LD_LIBRARY_PATH=libraries)
     for env, device in ((hidden, "cpu"), (visible, "gpu"), (hidden, "cpu")):
         run = subprocess.run(
             [sys.executable, "-c", script],

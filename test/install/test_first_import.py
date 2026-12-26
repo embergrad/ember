@@ -43,11 +43,19 @@ def python(tmp_path):
     return env / "bin/python"
 
 
-def start(python, cuda=None, **extra):
+def start(python, hide=None, **extra):
+    """Import Ember in a new process, without a GPU if `hide` is a value for
+    CUDA_VISIBLE_DEVICES that hides them all."""
     skip = ("CUDA_VISIBLE_DEVICES", "PYTHONPATH", "VIRTUAL_ENV")
     env = {k: v for k, v in os.environ.items() if k not in skip} | extra
-    if cuda is not None:
-        env["CUDA_VISIBLE_DEVICES"] = cuda
+    if hide is not None:
+        env["CUDA_VISIBLE_DEVICES"] = hide
+        # Mojo's compiler asks NVML, which ignores that variable. An empty file
+        # in place of the library hides the GPU from it, as in a container.
+        empty = python.parent / "no-nvml"
+        empty.mkdir(exist_ok=True)
+        (empty / "libnvidia-ml.so.1").touch()
+        env["LD_LIBRARY_PATH"] = f"{empty}:{env.get('LD_LIBRARY_PATH', '')}"
     pipe = subprocess.PIPE
     return subprocess.Popen(
         [python, "-c", CODE],
@@ -70,7 +78,7 @@ def finish(process, limit=BUILD_LIMIT):
 
 
 def assert_cpu(result):
-    assert result["gpus"] == 0 and not result["warned"]
+    assert result["gpus"] == 0 and not result["build"] and not result["warned"]
 
 
 def assert_gpu(result):
@@ -87,14 +95,13 @@ def test_repaired_once_by_processes_started_together(python):
     assert list(library.parent.glob("*.so")) == [library]
     # The GPU build also serves a process without a GPU.
     hidden = finish(start(python, ""), IMPORT_LIMIT)
-    assert_cpu(hidden)
-    assert hidden["build"]
+    assert hidden["gpus"] == 0 and hidden["build"] and not hidden["warned"]
     assert_gpu(finish(start(python), IMPORT_LIMIT))
     assert library.stat().st_mtime_ns == built
 
 
 def test_first_import_with_device_minus_one(python):
-    finish(start(python, "-1"))
+    assert_cpu(finish(start(python, "-1")))
     assert_gpu(finish(start(python)))
 
 
@@ -105,7 +112,9 @@ needs_permissions = pytest.mark.skipif(
 
 @needs_permissions
 def test_read_only_build_warns(python):
-    library = Path(finish(start(python, ""))["file"])
+    first = finish(start(python, ""))
+    assert_cpu(first)
+    library = Path(first["file"])
     # The lock and the marker exist already, so make them read-only as well.
     for path in library.parent.iterdir():
         path.chmod(0o444)

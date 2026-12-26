@@ -632,7 +632,8 @@ The compiled file goes into a cache, so later imports are fast. A new version of
 compiles again.
 
 If Mojo finds no GPU at the first import, for example in `docker build` or in a container started
-without the GPU, that file runs on the CPU only. The first later import that sees an
+without the GPU, that file runs on the CPU only. Mojo looks for the GPU with NVIDIA's management
+library, `libnvidia-ml.so.1`, so a container needs that library too. The first later import that sees an
 NVIDIA GPU compiles it once more. Processes that are already running stay on the CPU. If Ember
 cannot replace the file, it warns and names it. A container starts from its image each time, so
 import Ember with the GPU visible once and save the image, or every new container compiles again.

@@ -206,7 +206,8 @@ def test_cache_separates_processes_without_a_gpu(tmp_path):
     # the first process must not serve the second. Mojo's compiler asks NVML,
     # which ignores CUDA_VISIBLE_DEVICES, so an empty file replaces the library.
     (tmp_path / "libnvidia-ml.so.1").touch()
-    libraries = f"{tmp_path}:{os.environ.get('LD_LIBRARY_PATH', '')}"
+    paths = [str(tmp_path), os.environ.get("LD_LIBRARY_PATH")]
+    libraries = ":".join(filter(None, paths))
     script = """
 import numpy as np
 import ember

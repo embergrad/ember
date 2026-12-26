@@ -124,11 +124,12 @@ See [autograd design](autograd/design.md#how-mojo-affects-the-design) and
 | 47 | Destruction occurs after last use. | Preserve pointer origins and explicitly retain asynchronous resources. |
 | 48 | SIMD widths are powers of two. | Pad argument storage. The public arity limits are Ember choices. |
 | 49 | Ember cannot inspect arbitrary compiled function bodies for differentiation. | Supply derivatives or trace Python expressions. |
+| 61 | A constructor can destroy a field before its first assignment. | Set fields after nested loops from local variables. See [the example](#a-constructor-can-destroy-a-field-it-has-not-set). |
 
 ### A constructor can destroy a field it has not set
 
-Mojo 1.3.0 (`421b1046`) compiles a wrong constructor when a loop inside
-another loop uses `self` and a later statement sets another field for the
+Mojo 1.3.0 (`421b1046`) compiles a wrong constructor when the inner of two
+nested loops uses `self` and a later statement sets another field for the
 first time. The program destroys that field before the assignment. If the
 field owns memory, the program can crash or free memory it does not own.
 The compiler reports nothing.
@@ -159,13 +160,14 @@ struct Holder(Movable):
 ```
 
 It happens with `-O0` and `-O3`, with `for` and `while`, and in constructors
-that do not raise. A single loop, or nested loops that do not use `self`,
-compiled correctly. An `Adam` field set after such a loop crashed a training
-program at start.
+that do not raise. A single loop, or nested loops where only the outer loop
+or neither uses `self`, compiled correctly. An `Adam` field set after such a
+loop crashed a training program at start.
 
 Build the parts in local variables and set the fields after the loops. Moving
 only the affected field into a local variable does not help. No constructor
-in Ember 0.6.0 has this form.
+in Ember 0.6.0 has this form. `OptimizerState` and `OneCycleLR` set fields
+after nested loops, so do not use `self` in their inner loops.
 
 ## Python and development tools
 

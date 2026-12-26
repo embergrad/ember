@@ -55,7 +55,8 @@ def start(python, hide=None, **extra):
         empty = python.parent / "no-nvml"
         empty.mkdir(exist_ok=True)
         (empty / "libnvidia-ml.so.1").touch()
-        env["LD_LIBRARY_PATH"] = f"{empty}:{env.get('LD_LIBRARY_PATH', '')}"
+        paths = [str(empty), env.get("LD_LIBRARY_PATH")]
+        env["LD_LIBRARY_PATH"] = ":".join(filter(None, paths))
     pipe = subprocess.PIPE
     return subprocess.Popen(
         [python, "-c", CODE],

@@ -49,6 +49,8 @@ with warnings.catch_warnings():
         _spec = _PathFinder.find_spec(__name__ + "._ext", __path__)
         if not _spec or not _spec.origin or _Path(_spec.origin) != _library:
             raise ImportError("Cannot resolve the selected Ember extension")
+    else:
+        _failure = _backend.repair_cpu_build()
     # Python 3.12+ warns that the Mojo types (Tape, Parameter, ...) have no
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
@@ -70,6 +72,8 @@ with warnings.catch_warnings():
 
     if _library is not None and _Path(_ext.__file__) != _library:
         raise ImportError("Ember loaded an extension built for another SDK")
+if _library is None and not _ext._gpu_build():
+    _backend.check_cpu_build(_Path(_ext.__file__), _failure)
 from . import autograd, checkpoint, data, gpu, nn, onnx, optim
 from ._api import (
     zeros,

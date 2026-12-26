@@ -12,7 +12,7 @@ BATCH ?= 1
 MOJO_DOC_TOLERATED := is deprecated, use |warning: Use `[^`]*` instead|has AnyOrigin, which the closure does not track
 .PHONY: test-benchmarks bench-inference visualize clean-build clean-cache clean-docs
 
-.PHONY: help test test-python test-python-optim wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
+.PHONY: help test test-python test-python-optim test-install wheel release changelog hooks list-tests run bench bench-gpu mnist-data mnist sd19-data sd19 fused docs-api docs docs-serve format clean
 
 help:
 	@echo "Ember Build System"
@@ -76,6 +76,14 @@ test-python-optim: wheel
 	status=0; cd "$$stage"; EMBER_OPTIM_TEST=1 EMBER_REQUIRE_ONNX=1 uv run --isolated --no-project \
 		--with "ember-mojo[onnx] @ file://$$wheel" $(PYTHON_TEST_DEPS) python -m pytest -q -rs "$(CURDIR)/test/python" \
 		|| status=$$?; rm -rf "$$stage"; exit $$status
+
+# Checks on fresh installs that Ember finds the GPU after a first import without
+# one. Needs a GPU and a normal user, because root skips the read-only tests.
+# Compiles Ember about seven times. Run it before a release
+# and after each change of the Mojo version.
+test-install: wheel
+	@EMBER_WHEEL=$$(realpath "$$(ls -t dist/*.whl | head -1)") uv run --isolated --no-project \
+		--with pytest python -m pytest -q -s -rs test/install
 
 # Makes the commit and the tag v$(VERSION). It does not push. Without
 # VERSION it asks for the version interactively.

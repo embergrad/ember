@@ -631,6 +631,12 @@ The package contains the Mojo source of Ember, not compiled code. The first
 The compiled file goes into a cache, so later imports are fast. A new version of the package
 compiles again.
 
+If no GPU is visible at the first import, for example in `docker build` or with
+`CUDA_VISIBLE_DEVICES=""`, that file runs on the CPU only. The first later import that sees an
+NVIDIA GPU compiles it once more. Processes that are already running stay on the CPU. If Ember
+cannot replace the file, it warns and names it. A container starts from its image each time, so
+import Ember with the GPU visible once and save the image, or every new container compiles again.
+
 This method has two advantages:
 
 - The kernel uses the vector instructions of your CPU, for example AVX-512 or NEON.

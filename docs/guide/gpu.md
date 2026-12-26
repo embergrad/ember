@@ -15,8 +15,9 @@ The [install page](../getting-started/install.md) gives the requirements.
 ```
 
 `gpu_count()` returns 0 in two cases: Mojo found no GPU when it compiled Ember, or there is no
-GPU at run time. Ember then compiles none of its GPU code, and a move to a GPU raises an
-error. Thus a program that checks `gpu_count()` also runs on a machine without a GPU.
+GPU at run time. A move to a GPU then raises an error. Thus a program that checks `gpu_count()`
+also runs on a machine without a GPU. Python compiles Ember again when a GPU
+[becomes visible later](../getting-started/python.md#the-first-import-compiles-the-kernel).
 
 ## Move tensors
 

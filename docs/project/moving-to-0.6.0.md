@@ -107,6 +107,18 @@ rm -r "${EMBER_COMPILE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ember-mojo/compile
 CUDA_VISIBLE_DEVICES="" EMBER_COMPILE_CACHE="$HOME/.cache/ember-mojo/compiled-cpu" python script.py
 ```
 
+## If Ember ignored your GPU
+
+Earlier versions also kept the main package without GPU code if the first `import ember` saw no GPU.
+`ember.gpu_count()` then returned 0 in every later process. 0.6.0 compiles the package again when a
+GPU becomes visible. If you stay on an earlier version, delete the compiled file and import Ember with
+the GPU visible:
+
+```sh
+rm "$(python -c 'import ember; print(ember._ext.__file__)')"
+python -c 'import ember; print(ember.gpu_count())'
+```
+
 ## What is new
 
 - `ember.nn` has a class for every loss function, in Python and Mojo. Its options are

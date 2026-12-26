@@ -5,8 +5,12 @@ Kept outside the ember package so native builds never import the extension.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import fcntl
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -14,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -313,3 +318,123 @@ def extension(selected: Selection) -> Path:
             )
             output.replace(library)
     return library
+
+
+@functools.cache
+def _gpu_visible() -> bool:
+    """Whether CUDA reports a GPU, asked in a child process.
+
+    `cuInit` in this process would break a later fork, and can hang.
+    """
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+        return False
+    try:
+        ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        return False
+    probe = """
+import ctypes
+cuda, count = ctypes.CDLL("libcuda.so.1"), ctypes.c_int()
+if cuda.cuInit(0) == 0:
+    cuda.cuDeviceGetCount(ctypes.byref(count))
+print(count.value)
+"""
+    command = [sys.executable, "-I", "-S", "-c", probe]
+    return int(subprocess.check_output(command, timeout=30)) > 0
+
+
+# Mojo leaves out the GPU code when it sees no GPU, and its importer reuses that
+# file in later processes that do see one. An empty marker beside the file means
+# "built while no GPU was visible". Text in it says how the one repair ended.
+# Later processes add it to their warning and do not build again.
+def _marker(library: Path) -> Path:
+    return library.with_name(library.name + ".cpu")
+
+
+def _mark(library: Path) -> str | None:
+    """The marker's text, or None if there is none for this build of the file."""
+    marker = _marker(library)
+    try:
+        if marker.stat().st_mtime_ns >= library.stat().st_mtime_ns:
+            return marker.read_text()
+    except OSError:
+        pass
+    return None
+
+
+def _lock(library: Path):
+    return library.with_name(library.name + ".lock").open("a")
+
+
+def repair_cpu_build() -> str:
+    """Compile a CPU-only extension again once a GPU is visible.
+
+    Return the reason if it could not try. The existing file then stays in use.
+    """
+    # The importer compiles a missing extension here, without loading it.
+    spec = importlib.util.find_spec("ember._ext")
+    if not spec or not spec.origin:
+        return ""
+    library = Path(spec.origin)
+    try:
+        if _mark(library) != "" or not _gpu_visible():
+            return ""
+        from mojo.run import subprocess_run_mojo
+
+        with _lock(library) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if _mark(library) != "":  # another process has just repaired it
+                return ""
+            outcome = (
+                "Mojo built it again with the GPU visible and found no GPU it supports."
+            )
+            try:
+                with tempfile.TemporaryDirectory(dir=library.parent) as tmp:
+                    output = Path(tmp) / library.name
+                    source = str(_HERE / "ember/_ext.mojo")
+                    subprocess_run_mojo(
+                        ["build", source, "--emit", "shared-lib", "-o", str(output)],
+                        capture_output=True,
+                        check=True,
+                    )
+                    output.replace(library)
+            except Exception as error:
+                details = (getattr(error, "stderr", None) or b"").decode(
+                    errors="replace"
+                )
+                outcome = (
+                    f"Building it again with the GPU visible failed: {error}\n"
+                    f"{details[-2000:]}\nDelete this file to try again."
+                )
+            _marker(library).write_text(outcome)
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return ""
+
+
+def check_cpu_build(library: Path, failure: str) -> None:
+    """Mark a loaded CPU-only extension, or warn if a GPU is visible."""
+    if not failure:
+        try:
+            visible = _gpu_visible()
+        except Exception as error:
+            failure = f"{type(error).__name__}: {error}"
+        else:
+            if not visible:
+                # Only the importer's own files can be built again. A read-only
+                # install gets no marker; a process with a GPU then warns.
+                if ".hash-" in library.name and _mark(library) is None:
+                    with contextlib.suppress(OSError), _lock(library) as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if _mark(library) is None:
+                            _marker(library).write_text("")
+                return
+    message = f"Ember runs on the CPU only: {library} was compiled without GPU code."
+    if failure:
+        message += f" Ember did not build it again ({failure})."
+    message += " " + (
+        _mark(library)
+        or "Delete this file and restart Python with the GPU visible. If this warning "
+        "returns, Mojo does not support the GPU."
+    )
+    warnings.warn(message, RuntimeWarning, stacklevel=3)

@@ -78,8 +78,8 @@ GPU skip, `EMBER_REQUIRE_TORCH=1` on a missing torch, and `EMBER_OPTIM_TEST=1`
 on a fault-injection skip; any other skip outside the reviewed list in
 `conftest.py` always fails. Queue jobs set `EMBER_REQUIRE_GPU` from `--gpu`
 and require torch unless `--env EMBER_REQUIRE_TORCH=0`. The stable gate also
-runs the optimizer test build: `EMBER_OPTIM_TEST=1 make test` and
-`make test-python-optim`.
+runs the optimizer test build, `EMBER_OPTIM_TEST=1 make test` and
+`make test-python-optim`, and the first-import check, `make test-install`.
 
 - For hot paths, compare warmed, synchronized before/after runs on the RTX
   5060 Ti. Alternate order, avoid competing builds and GPU jobs, and check

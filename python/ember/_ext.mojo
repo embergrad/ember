@@ -22,6 +22,7 @@ from std.memory import ArcPointer, unsafe_memcpy
 from std.os import abort
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
+from std.sys import has_accelerator
 from std.sys.defines import get_defined_int
 from max.algorithm import parallelize
 
@@ -99,6 +100,7 @@ def PyInit__ext() abi("C") -> PythonObject:
         m.def_function[set_rng_state]("set_rng_state")
         # Devices, tensors and step capture.
         m.def_function[gpus]("gpu_count")
+        m.def_function[_gpu_build]("_gpu_build")
         m.def_function[_formula_context]("_formula_context")
         m.def_function[set_precision]("set_float32_matmul_precision")
         m.def_function[get_precision]("get_float32_matmul_precision")
@@ -1479,6 +1481,11 @@ def tensor_zeros(
 def gpus() raises -> PythonObject:
     """The number of GPUs Ember can use."""
     return PythonObject(gpu_count())
+
+
+def _gpu_build() raises -> PythonObject:
+    # Fixed at compile time. `gpu_count` would create a CUDA context to answer.
+    return PythonObject(has_accelerator())
 
 
 def set_precision(precision: PythonObject) raises -> PythonObject:

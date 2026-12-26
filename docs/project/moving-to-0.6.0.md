@@ -92,6 +92,21 @@ else:
     raise Error("Scale needs a ", Self.dtype, " tape")
 ```
 
+## If a compiled formula failed on the GPU
+
+0.6.0 fixes a cache error in `ember.compile` that 0.5.7.post1 and earlier versions have. If a formula
+first ran in a process that saw no GPU, for example with `CUDA_VISIBLE_DEVICES=""`, later GPU runs
+of it raised `Ember was compiled without GPU support`. Ember now caches the two builds separately, and
+you need no change after the upgrade.
+
+If you stay on an earlier version, delete the cache once. Then give every process without a GPU its
+own cache, or the error can return with the next formula:
+
+```sh
+rm -r "${EMBER_COMPILE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ember-mojo/compiled}"
+CUDA_VISIBLE_DEVICES="" EMBER_COMPILE_CACHE="$HOME/.cache/ember-mojo/compiled-cpu" python script.py
+```
+
 ## What is new
 
 - `ember.nn` has a class for every loss function, in Python and Mojo. Its options are

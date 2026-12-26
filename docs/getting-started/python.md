@@ -553,7 +553,8 @@ tape.backward(loss)
   fixed at the value it had at the first call.
 - The first call compiles a formula. A bfloat16 tape compiles its own form.
   Later processes reuse the cache in `~/.cache/ember-mojo/compiled` or `EMBER_COMPILE_CACHE`.
-  A new version of the package compiles the formulas again.
+  A new version of the package compiles the formulas again. A process that sees no GPU keeps
+  its own copies. Set `EMBER_COMPILE_CACHE` per machine if machines share a home directory.
 - `fn.source(*args)` returns the Mojo code that a call compiles.
 
 See [fused formulas](../experiments/fused.md) for the benchmark workloads.

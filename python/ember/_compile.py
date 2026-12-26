@@ -1080,8 +1080,12 @@ def _build(source: str):
     """Compile a module of `_source` if the cache lacks it, and load it."""
     from mojo.run import subprocess_run_mojo
 
+    from ._api import gpu_count
+
     _select_backend().check_driver()
     include, library = _library()
+    # Without a visible GPU, Mojo leaves the GPU code out of the module.
+    library += "gpu" if gpu_count() else "cpu"
     flags = []
     if _spark_collector:
         collector, digest = _spark_collector

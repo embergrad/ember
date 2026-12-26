@@ -7,6 +7,10 @@ cache. NumPy in float64 is the reference.
 Run them against a built wheel with `make test-python`.
 """
 
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -194,6 +198,40 @@ def test_cache_is_reused(tmp_path, monkeypatch):
     assert sorted(f.name for f in tmp_path.iterdir()) == built
     assert (tmp_path / built[1]).stat().st_mtime_ns == stamp
     np.testing.assert_array_equal(first, again)
+
+
+@pytest.mark.skipif(not ember.gpu_count(), reason="requires a GPU")
+def test_cache_separates_processes_without_a_gpu(tmp_path):
+    # Mojo leaves out the GPU code when it sees no GPU. The module built by
+    # the first process must not serve the second.
+    script = """
+import numpy as np
+import ember
+
+@ember.compile
+def formula(x):
+    return x * x + 0.375
+
+x = np.array([-2, 0.5, 3], np.float32)
+device = "gpu" if ember.gpu_count() else "cpu"
+y = formula(ember.autograd.Tape().input(ember.Tensor(x, device)))
+np.testing.assert_array_equal(y.numpy(), [4.375, 0.625, 9.375])
+print(device)
+"""
+    visible = dict(os.environ, EMBER_COMPILE_CACHE=str(tmp_path))
+    hidden = dict(visible, CUDA_VISIBLE_DEVICES="")
+    for env, device in ((hidden, "cpu"), (visible, "gpu"), (hidden, "cpu")):
+        run = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        assert run.returncode == 0, run.stderr
+        assert run.stdout.split() == [device]
+    assert len(list(tmp_path.glob("*.so"))) == 2
 
 
 def test_source_is_mojo():

@@ -125,6 +125,48 @@ See [autograd design](autograd/design.md#how-mojo-affects-the-design) and
 | 48 | SIMD widths are powers of two. | Pad argument storage. The public arity limits are Ember choices. |
 | 49 | Ember cannot inspect arbitrary compiled function bodies for differentiation. | Supply derivatives or trace Python expressions. |
 
+### A constructor can destroy a field it has not set
+
+Mojo 1.3.0 (`421b1046`) compiles a wrong constructor when a loop inside
+another loop uses `self` and a later statement sets another field for the
+first time. The program destroys that field before the assignment. If the
+field owns memory, the program can crash or free memory it does not own.
+The compiler reports nothing.
+
+```mojo
+struct Noisy(Movable):
+    var magic: Int
+
+    def __init__(out self) raises:
+        self.magic = 42
+
+    def __deinit__(deinit self):
+        if self.magic != 42:
+            print("destroyed a field that was never set")
+
+
+struct Holder(Movable):
+    var items: List[Int]
+    var noisy: Noisy
+
+    def __init__(out self) raises:
+        self.items = [1, 2]
+        var n = 0
+        for _ in range(2):
+            for b in range(len(self.items)):
+                n += b
+        self.noisy = Noisy()  # prints the message
+```
+
+It happens with `-O0` and `-O3`, with `for` and `while`, and in constructors
+that do not raise. A single loop, or nested loops that do not use `self`,
+compiled correctly. An `Adam` field set after such a loop crashed a training
+program at start.
+
+Build the parts in local variables and set the fields after the loops. Moving
+only the affected field into a local variable does not help. No constructor
+in Ember 0.6.0 has this form.
+
 ## Python and development tools
 
 | ID | Observation | Consequence or response |

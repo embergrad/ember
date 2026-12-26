@@ -49,8 +49,6 @@ with warnings.catch_warnings():
         _spec = _PathFinder.find_spec(__name__ + "._ext", __path__)
         if not _spec or not _spec.origin or _Path(_spec.origin) != _library:
             raise ImportError("Cannot resolve the selected Ember extension")
-    else:
-        _failure = _backend.repair_cpu_build()
     # Python 3.12+ warns that the Mojo types (Tape, Parameter, ...) have no
     # __module__; the bindings cannot set one.
     warnings.filterwarnings("ignore", "builtin type", DeprecationWarning)
@@ -62,6 +60,8 @@ with warnings.catch_warnings():
     try:
         if "MOJO_PYTHON_LIBRARY" not in _os.environ:
             _os.putenv("MOJO_PYTHON_LIBRARY", "")
+        if _library is None:
+            _failure = _backend.repair_cpu_build()
         from . import _ext  # compiled from _ext.mojo on the first import
     finally:
         for _name in _names:

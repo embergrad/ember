@@ -1,7 +1,8 @@
 # Ember 0.6.0
 
 Ember 0.6.0 adds a class for every loss function, learning-rate scaling across parameter
-groups, and checkpoints that include the scheduler. It also speeds up several GPU operations.
+groups, and checkpoints that include the scheduler. Several GPU operations are faster on an
+RTX 5090.
 
 **Eight of the 220 performance checks against 0.5.7.post1 are undecided, and five of them can't
 rule out a slowdown above 5%.** No check confirmed a regression. One of 91 convolution shapes in a
@@ -48,8 +49,13 @@ undecided. These are the main changes in median time:
 
 ### The eight undecided checks
 
-Where the interval reaches above +5%, a slowdown of that size is possible. Positive numbers mean
-that 0.6.0 took longer.
+**The measured verdict of the comparison is `UNVERIFIED`**, because these eight checks are undecided.
+We accepted these eight as named exceptions for this release.
+
+Positive numbers mean that 0.6.0 took longer. The median is as measured. The interval holds the middle
+eight of ten paired changes, corrected for the noise between runs of the same build. **It is neither a
+confidence interval nor a ceiling**: single runs can fall outside it. Where it reaches above +5%, a
+slowdown of that size is possible.
 
 | Check | Median change | Interval | Slowdown above 5% possible |
 | --- | ---: | ---: | --- |
@@ -72,7 +78,10 @@ therefore did not pass its own rule, which requires a result for every shape.
 ### What these timings don't cover
 
 - **We couldn't verify that nobody else used the rented machine.** The provider listed it as a whole
-  host, but the system we rented could not confirm that.
+  host, but the system we rented could not confirm that. It could use 15.36 CPU cores.
+- The two fixes above came after the timings. We did not time their new import, repair and caching code.
+- We did not time 0.6.0 with the optional 1.3.0+ember.1 SDK. All timings use the official Mojo 1.3.0.
+  The native and Python test suites passed with that SDK on CPU and GPU.
 - We make no speed claim for the RTX 5060 Ti or any other card.
 - We timed commit [`4f4a8b8`](https://github.com/embergrad/ember/commit/4f4a8b8264da2b7ce272541fd4e1204a77c86455).
   The release adds the two fixes above, documentation, tests and release tooling. Its kernels and

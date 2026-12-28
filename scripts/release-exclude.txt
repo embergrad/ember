@@ -165,6 +165,7 @@ ac44e39236268efeeb6d4f8e45ccae77850a9ce2  # Plan Hugging Face Hub support for 1.
 996ad781a201f7039aaab50cea9203dbf7ce925d  # Plan two post-release checks in the release script for 0.6.0
 b15cbfa58bb5dfb318e3d9bd4564997095745ad8  # Refuse post-releases without a base version or with changed package code
 7e24c5dcf446c8460d6b2006488c3af29b23ead0  # Show a written release page above the commit list on GitHub
+4d394ca9d573fc06c6743fd9742ddd9f338ae10e  # Join wrapped lines of the release page and stop the release when its notes fail
 
 # 0.6.0: tests, bindings and fixes before the release, and sections of its guides
 19b13112ee6795b409303624337122f8730e7dc4  # Check integer tensor input in Ember instead of relying on NumPy

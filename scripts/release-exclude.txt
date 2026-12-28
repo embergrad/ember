@@ -160,3 +160,31 @@ ac44e39236268efeeb6d4f8e45ccae77850a9ce2  # Plan Hugging Face Hub support for 1.
 # 0.5.7.post1: YOLOv1 plan
 1f1f8bd2a26df06a98822861ad4d8ee4c1e8f61e  # Decide on non-commercial terms for the published YOLOv1 weights
 5f7e28c3271a98fd3a91f8def6d32b4fd364e6ad  # Identify which original YOLOv1 weights match the paper
+
+# 0.6.0: roadmap plan and release tooling
+996ad781a201f7039aaab50cea9203dbf7ce925d  # Plan two post-release checks in the release script for 0.6.0
+b15cbfa58bb5dfb318e3d9bd4564997095745ad8  # Refuse post-releases without a base version or with changed package code
+7e24c5dcf446c8460d6b2006488c3af29b23ead0  # Show a written release page above the commit list on GitHub
+
+# 0.6.0: tests, bindings and fixes before the release, and sections of its guides
+19b13112ee6795b409303624337122f8730e7dc4  # Check integer tensor input in Ember instead of relying on NumPy
+7442fb0e266cd9462ab0bf175da32054a4188d3d  # Mention joint checkpoints and changed LambdaLR functions in the scheduler docstrings
+390ef657131f39f9218836c1f7355ff5791ae622  # Restart in a fresh process after scaling every group rate
+f4a65b3c2b7be14809819df2bda255b59dd1ca81  # Refuse a child of SequentialLR in checkpoints and test starting a new schedule
+16b65dd327a2e108a716563782ebbb773dd555cc  # Check strings and other host types that become integer tensors
+b8b6b46e0ee79d9709f486ab508b9ba4b5694a2a  # List the Python bindings of the six new loss classes
+0a46d679dcad652421d9c62ec73141bab19a0b13  # Test scale_lr replay for every optimizer and document MSE rounding
+38cb4ebcee26bc6e581d637e66ff5817b6f80d67  # Read the compared losses before backward frees them in the criterion test
+a9b2ae6539eea896f7b681876308e78b2cf715a9  # Correct the loss module and arange tests
+e883a4ee816bf8c4613dd85f3a39215719ff45ce  # Compare a bfloat16 Sequential with its param_cast form
+d83dc1416c9ba8cbdad7bba533617e23de3f73d8  # Test tied module weights exactly on the GPU
+356a76f4a7f03e3425e75e7b9a7826bfe17547a4  # Refuse float32 parameters on other tapes in the shared helper
+33ced410464541f8fa49e9545ef1a83d6127daf2  # Explain how a reused parameter adds its bfloat16 gradients
+9ff25364ff39e86f8badb4b14b95ef9db23555ed  # Show the new signature of a custom Mojo module in the 0.6.0 guide
+ca52ff3da39380ba2ca74bcb973f235ec13acea4  # Explain when the backward pass frees unreduced losses
+e678c4b3bcf8edff6bb3e59f4679eea4cea25dbd  # Explain freed scalar losses and non-float32 module parameters in the 0.6.0 guide
+76a9ae234c53e90757518f8c511fc53f3b14af66  # Compare the MLP logits before backward frees them, and reject size mismatches in tests
+7a902b9ebb595f920c2db95212148a1f6c5e57e6  # Keep row copies for short or very wide slice gradients
+fd5e282d1be5ee5703e6d522ac66354cf9ffbda1  # Hide the GPU from Mojo in the tests of CPU-only builds
+df8bf035266fa021f3907bc3089048e5cb163ac3  # Correct the notes on the constructor bug and GPU detection
+5ecf2a254371e11fa57327252d9f221093069fcf  # Restore the environment when finding the extension fails

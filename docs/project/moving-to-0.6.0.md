@@ -142,4 +142,5 @@ If anything in a file does not match, `load` raises a `ValueError` before it cha
 model, optimizer, scheduler or random state. Ember does not save `LambdaLR` functions and
 cannot detect that one changed. See [Resume a schedule](../guide/save-load.md#resume-a-schedule).
 
+The [release notes](release-0.6.0.md) list the timings and the checks that are still undecided.
 See the [changelog](../changelog.md) for every change.

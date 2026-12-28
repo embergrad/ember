@@ -419,10 +419,17 @@ versioned results after verification.
   and load only the weights [for evaluation](guide/save-load.md#evaluate-a-checkpoint).
   See [Moving to 0.6.0](project/moving-to-0.6.0.md) for these changes.
 - [ ] Repeat the grouped MNIST and SD19 comparison on an idle GPU, with several
-  alternating runs per setup.
-- [ ] Before the release, make `scripts/release.py` refuse a post-release whose base
+  alternating runs per setup. The RTX 5090 session ran each setup only once,
+  for three epochs.
+- [x] Compare the release candidate with 0.5.7.post1 in the full suite on an RTX 5090.
+  No check confirmed a regression.
+- [ ] Settle the [eight undecided checks](project/release-0.6.0.md#the-eight-undecided-checks)
+  and the [undecided convolution shape](project/release-0.6.0.md#the-undecided-shape-of-the-rtx-5090-profile)
+  of the RTX 5090 profile.
+- [ ] Publish a versioned benchmark report measured with the released package.
+- [x] Before the release, make `scripts/release.py` refuse a post-release whose base
   version was never released, such as `0.5.8.post1` without 0.5.8.
-- [ ] Make it also refuse a post-release that changes package code since its base
+- [x] Make it also refuse a post-release that changes package code since its base
   version. The wheel comparison for 0.5.7.post1 was a separate check.
 
 The API review approved a starting gradient for outputs with several elements in

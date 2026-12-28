@@ -301,14 +301,22 @@ def build_changelog(new_version: str | None = None) -> tuple[str, str]:
 
 
 def release_notes(version: str) -> str:
-    """The notes of a tagged release, without the heading (for GitHub)."""
+    """The notes of a tagged release, without the heading (for GitHub).
+
+    If docs/project/release-<version>.md exists, its text comes before the commit list.
+    """
     tag = find_tag(version)
     tags = release_tags()
     i = tags.index(tag)
     older = tags[i + 1] if i + 1 < len(tags) else None
     items = commits(f"{older}..{tag}" if older else tag)
     text = section("", items, repo_url())
-    return text.split("\n", 2)[2]  # drop the "## " heading and the blank line
+    notes = text.split("\n", 2)[2]  # drop the "## " heading and the blank line
+    page = ROOT / f"docs/project/release-{tag[1:]}.md"
+    if page.exists():
+        body = page.read_text(encoding="utf-8").split("\n", 2)[2]  # GitHub shows its own title
+        notes = f"{body.rstrip()}\n\n## All changes\n\n{notes}"
+    return notes
 
 
 def github_release_command(version: Version) -> str:

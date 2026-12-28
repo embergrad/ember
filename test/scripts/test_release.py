@@ -229,6 +229,18 @@ class RepositoryTest(unittest.TestCase):
         self.assertNotIn("post1", notes)
         self.assertEqual(release.check_version("0.5.4").tag, "v0.5.4")
 
+    def test_release_page_comes_before_the_commits(self):
+        self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "v0.5.4-alpha.1")
+        commits = release.release_notes("0.5.4-alpha.1")
+        page = self.root / "docs/project/release-0.5.4-alpha.1.md"
+        page.parent.mkdir(parents=True)
+        page.write_text("# Ember 0.5.4-alpha.1\n\nTwo checks are open.\n\n## Speed\n\nText.\n")
+        self.assertEqual(
+            release.release_notes("0.5.4a1"),
+            "Two checks are open.\n\n## Speed\n\nText.\n\n## All changes\n\n" + commits,
+        )
+        self.assertNotIn("Two checks", release.release_notes("0.5.3"))
+
     def test_duplicate_aliases_fail(self):
         self.git("tag", "-a", "v0.5.4-alpha.1", "-m", "x")
         self.git("tag", "-a", "v0.5.4a1", "-m", "x")

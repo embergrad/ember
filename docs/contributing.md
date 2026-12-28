@@ -188,6 +188,10 @@ git tag -d v0.3.0 && git reset --hard HEAD~1
 the last release. The commit subjects are the release notes, so write them for readers:
 say what changed, in the imperative ("Add matmul_nt", not "added stuff").
 
+For more than a commit list, write `docs/project/release-0.3.0.md` before the release. The GitHub
+release then shows its text above the commits, without the title line. GitHub does not resolve
+paths between docs pages, so use full URLs in it.
+
 ## Documentation site
 
 The site uses Zensical with its classic theme and the configuration in `mkdocs.yml`.

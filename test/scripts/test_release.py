@@ -234,11 +234,22 @@ class RepositoryTest(unittest.TestCase):
         commits = release.release_notes("0.5.4-alpha.1")
         page = self.root / "docs/project/release-0.5.4-alpha.1.md"
         page.parent.mkdir(parents=True)
-        page.write_text("# Ember 0.5.4-alpha.1\n\nTwo checks are open.\n\n## Speed\n\nText.\n")
+        # GitHub shows each line break in a release, so wrapped lines are joined.
+        page.write_text(
+            "# Ember 0.5.4-alpha.1\n\nTwo checks\n**are** open. Shape\n8-9-11 too.\n\n"
+            "## Speed\n\n- One item\n  goes on.\n- `b`\n  1. c\n\n| A |\n| --- |\n| 1 |\n\n"
+            "```sh\na\nb\n```\n"
+        )
         self.assertEqual(
             release.release_notes("0.5.4a1"),
-            "Two checks are open.\n\n## Speed\n\nText.\n\n## All changes\n\n" + commits,
+            "Two checks **are** open. Shape 8-9-11 too.\n\n"
+            "## Speed\n\n- One item goes on.\n- `b`\n  1. c\n\n| A |\n| --- |\n| 1 |\n\n"
+            "```sh\na\nb\n```\n\n## All changes\n\n" + commits,
         )
+        for text in ("", "# Title\n", "No title\n\nText.\n"):
+            page.write_text(text)
+            with self.subTest(text), self.assertRaisesRegex(ReleaseError, "title line"):
+                release.release_notes("0.5.4a1")
         self.assertNotIn("Two checks", release.release_notes("0.5.3"))
 
     def test_duplicate_aliases_fail(self):
@@ -369,6 +380,15 @@ class PostReleaseTest(unittest.TestCase):
         self.assert_refused("0.5.4.post1", "needs the release 0.5.4")
         self.assert_refused("0.6.0.post1", "needs the release 0.6.0")
 
+    def test_unusable_page_stops_the_release(self):
+        self.write("docs/project/release-0.5.4.md", "No title\n")
+        self.commit("Page")
+        self.assert_refused("0.5.4", "title line")
+        self.write("docs/project/release-0.5.4.md", "# Ember 0.5.4\n\nAll\nchecks passed.\n")
+        self.commit("Title")
+        self.assertIn("All checks passed.", self.release("0.5.4", "--dry-run").stdout)
+        self.assert_released("0.5.4", "0.5.4")
+
     def test_changed_package_is_refused(self):
         def project(old, new):
             self.assertEqual(PROJECT.count(old), 1, old)
@@ -382,6 +402,7 @@ class PostReleaseTest(unittest.TestCase):
             ("python/ember_build.py", "# second\n", "python/ember_build.py"),
             ("scripts/map_generic.mojo.in", "# second\n", "scripts/map_generic.mojo.in"),
             (".gitignore", "python/ember/optim.py\n", ".gitignore"),
+            (".gitattributes", "*.mojo eol=crlf\n", ".gitattributes"),
             ("hatch.toml", "[build.targets.wheel]\nexclude = ['optim.py']\n", "hatch.toml"),
         ]
         for old, new, field in [

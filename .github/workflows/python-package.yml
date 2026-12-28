@@ -101,6 +101,7 @@ jobs:
           path: dist/
 
       - name: Take the release notes from the git history
+        shell: bash # with pipefail, so that failed notes stop the release
         run: python3 scripts/release.py --notes "${GITHUB_REF_NAME#v}" | tee notes.md
 
       - name: Create the GitHub release with the wheel and the sdist

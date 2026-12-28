@@ -300,6 +300,24 @@ def build_changelog(new_version: str | None = None) -> tuple[str, str]:
     return "\n".join(parts), new_section
 
 
+def page_text(version: str) -> str:
+    """The release page for GitHub, which shows its own title and keeps every line break.
+
+    '' if docs/project/release-<version>.md does not exist.
+    """
+    page = ROOT / f"docs/project/release-{version}.md"
+    if not page.exists():
+        return ""
+    title, _, body = page.read_text(encoding="utf-8").partition("\n")
+    if not title.startswith("# ") or not body.strip():
+        raise ReleaseError(f"{page.name} needs a title line that starts with '# ' and a text.")
+    # Join wrapped lines, except in code blocks and before headings, tables, lists and quotes.
+    parts = re.split(r"(^```.*?^```$)", body.strip(), flags=re.MULTILINE | re.DOTALL)
+    wrapped = re.compile(r"(?<=\S)\n *(?=\S)(?!#+ |\||[-*+] |\d+\. |>|```)")
+    parts[::2] = [wrapped.sub(" ", part) for part in parts[::2]]
+    return "".join(parts)
+
+
 def release_notes(version: str) -> str:
     """The notes of a tagged release, without the heading (for GitHub).
 
@@ -312,11 +330,8 @@ def release_notes(version: str) -> str:
     items = commits(f"{older}..{tag}" if older else tag)
     text = section("", items, repo_url())
     notes = text.split("\n", 2)[2]  # drop the "## " heading and the blank line
-    page = ROOT / f"docs/project/release-{tag[1:]}.md"
-    if page.exists():
-        body = page.read_text(encoding="utf-8").split("\n", 2)[2]  # GitHub shows its own title
-        notes = f"{body.rstrip()}\n\n## All changes\n\n{notes}"
-    return notes
+    page = page_text(tag[1:])
+    return f"{page}\n\n## All changes\n\n{notes}" if page else notes
 
 
 def github_release_command(version: Version) -> str:
@@ -362,8 +377,10 @@ def check_post_release(version: Version) -> None:
     old, new = package_rules(base), package_rules("HEAD")
     changed = [f"pyproject.toml: {k}" for k in sorted(old | new) if old.get(k) != new.get(k)]
     wheel = old["tool.hatch"]["build"]["targets"]["wheel"]
-    # Hatchling leaves out files that .gitignore lists, and hatch.toml overrides tool.hatch.
-    paths = [*wheel["packages"], *wheel["force-include"], ".gitignore", "hatch.toml"]
+    # Hatchling leaves out files that .gitignore lists, hatch.toml overrides tool.hatch, and
+    # .gitattributes sets the line endings of the packaged files.
+    paths = [*wheel["packages"], *wheel["force-include"]]
+    paths += [".gitignore", ".gitattributes", "hatch.toml"]
     changed += git("diff-tree", "-r", "--name-only", base, "HEAD", "--", *paths).splitlines()
     if changed:
         shown = "".join(f"\n  {name}" for name in changed[:10])
@@ -460,6 +477,7 @@ def release(text: str, dry_run: bool) -> None:
     version = check_can_release(text)
     tag = version.tag
     changelog, notes = build_changelog(new_version=version.git)
+    page = page_text(version.git)  # a page that GitHub cannot use stops the release here
 
     if dry_run:
         print(
@@ -467,7 +485,7 @@ def release(text: str, dry_run: bool) -> None:
             f"package version {version.package}"
             f"{' (a pre-release)' if version.prerelease else ''}, with these notes:\n"
         )
-        print(notes)
+        print(f"{page}\n\n{notes}" if page else notes)
         return
 
     files = [PYPROJECT, LOCKFILE, CHANGELOG]

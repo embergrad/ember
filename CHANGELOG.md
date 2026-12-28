@@ -2,6 +2,36 @@
 
 All changes to Ember, by version. `scripts/release.py` writes this file from the git history. Do not edit it by hand.
 
+## [0.6.0](https://github.com/embergrad/ember/releases/tag/v0.6.0) - 2026-12-28
+
+- Name the accepted exceptions of the 0.6.0 timings and what was not timed ([5acebe9](https://github.com/embergrad/ember/commit/5acebe919bb98824bf984827c5be95f366622908))
+- Publish the 0.6.0 timings with the checks that are still undecided ([bdc5a4f](https://github.com/embergrad/ember/commit/bdc5a4f6432ebc99765341b792ee41fb70435669))
+- Document a Mojo constructor that destroys an unset field ([d2f13d1](https://github.com/embergrad/ember/commit/d2f13d140fbd7c61f2074e38ea84fcef42bc3b16))
+- Compile Ember again once a GPU is visible ([19b0923](https://github.com/embergrad/ember/commit/19b09236f5d98923ad4481b8d6a500a1d682e0c5))
+- Keep ember.compile formulas built without a GPU apart from GPU builds ([57bcac6](https://github.com/embergrad/ember/commit/57bcac6a6c15211738ab4c327f20dc15d892ba8c))
+- Select the measured BF16 profile on the 170-SM GeForce RTX 5090 ([4f4a8b8](https://github.com/embergrad/ember/commit/4f4a8b8264da2b7ce272541fd4e1204a77c86455))
+- Consume uniform gradients directly in dense GPU multiply backward ([1d26ce7](https://github.com/embergrad/ember/commit/1d26ce7f11f55438022aef3eeab3f013a4671d84))
+- Compute fresh L1 and Huber GPU gradients in one pass ([60e577b](https://github.com/embergrad/ember/commit/60e577bda141ef70db3044a260ec882a03e21a90))
+- Share the rational division in exact GELU on SM 120 ([52c3023](https://github.com/embergrad/ember/commit/52c3023052b7361f14fdc7768c64cb4ee8dcb194))
+- Scatter rectangular slice gradients in one GPU launch ([f91d4d5](https://github.com/embergrad/ember/commit/f91d4d5b6a4d4c38762fb6204287f5425048e169))
+- Load only the model weights of a checkpoint for evaluation ([9df465c](https://github.com/embergrad/ember/commit/9df465c8cb92e81b18450978d474ebd7b3f9da70))
+- Raise when a freed tape value is read in Mojo ([d1c2807](https://github.com/embergrad/ember/commit/d1c280726579e7e91941fef10a36d0f8a6a44b37))
+- Raise when a scalar that backward freed is read in Python ([000898a](https://github.com/embergrad/ember/commit/000898a6f9681ff7a6c562025a79c2e186bf4245))
+- Document short batches, GPU inference and gradient copies, and record the API review ([a1cb547](https://github.com/embergrad/ember/commit/a1cb547f24b4f461e29a1f84a11728e6f739525f))
+- Show one Mojo model for float32 and bfloat16 training ([7fc44cb](https://github.com/embergrad/ember/commit/7fc44cb9a61b8bffd58299c410000a8257300925))
+- Run every Mojo module on float32 and bfloat16 tapes ([a77d913](https://github.com/embergrad/ember/commit/a77d913b6b3269ce03a1a6e5f8cbac41f0cd0bbd))
+- Explain how to move to 0.6.0 and list the loss classes in the reference ([2a1f353](https://github.com/embergrad/ember/commit/2a1f3530175ed1166b3cd979a707eac599ccec01))
+- Add scale_lr to the Python optimizers ([be0993c](https://github.com/embergrad/ember/commit/be0993c168390c84a74810e95b47ad0ad3f3f7a3))
+- Give Python mse_loss sum and none reductions and add MSELoss ([fbd4c17](https://github.com/embergrad/ember/commit/fbd4c17d843acfdc202b161c1e288bd83693596e))
+- Add callable losses beside NLLLoss in the Mojo nn package ([15568bb](https://github.com/embergrad/ember/commit/15568bb142a915943e68471d23ce2123d19ab179))
+- Add sum and none reductions to MSE and scale_lr to the Mojo optimizers ([5c68bd4](https://github.com/embergrad/ember/commit/5c68bd42e7e7ea8bdf6b71fb790b402a4fa5a187))
+- Raise when opt.lr is read while groups have different rates ([31ad92b](https://github.com/embergrad/ember/commit/31ad92bd9ef3b30af6367962e70066e4f879366c))
+- Save and restore the learning-rate scheduler in the training checkpoint ([08848e4](https://github.com/embergrad/ember/commit/08848e4a88d7640daf0f98c6e7120a51b214930d))
+- Add CrossEntropyLoss, BCEWithLogitsLoss, L1Loss, HuberLoss and KLDivLoss modules ([649a40f](https://github.com/embergrad/ember/commit/649a40f41718e2a40349e0a4910572555c255e3a))
+- Pass every argument of a module call to forward ([0385fde](https://github.com/embergrad/ember/commit/0385fde50435cbcfc0de9ae9cb8d2f609a7fceb3))
+- Reject arange values that do not fit the requested integer type ([9e0a743](https://github.com/embergrad/ember/commit/9e0a7432adceb324197b399fe84c442a3eb0da31))
+- Reject integers that do not fit a tensor and add ember.zeros ([01450ee](https://github.com/embergrad/ember/commit/01450ee2cb8c7810dc13a3d3b9d169320a979bcf))
+
 ## [0.5.7.post1](https://github.com/embergrad/ember/releases/tag/v0.5.7.post1) - 2026-12-24
 
 - Accept post-releases such as 0.5.7.post1 in the release script ([f727f7b](https://github.com/embergrad/ember/commit/f727f7b313bee423440bef2067b97f3d0cc3b440))
